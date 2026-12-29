@@ -107,7 +107,7 @@ it("keeps a claimed evidence task read-only at the HTTP boundary and at the edit
   expect((await send("GET", projectPath)).status).toBe(200);
   expect((await send("POST", taskPath + "/events", { type: "log", text: "Inspecting sources" })).status).toBe(200);
   // These inspections use POST. Invalid input reaches their own validation, with no download or render.
-  for (const path of ["/contact-sheet", "/timeline-pictures", "/web-captures", "/documents/read"]) {
+  for (const path of ["/contact-sheet", "/timeline-pictures", "/web-captures", "/web-search", "/documents/read"]) {
     expect((await send("POST", projectPath + path, {})).status, path).toBe(400);
   }
   for (const [method, path, body] of [

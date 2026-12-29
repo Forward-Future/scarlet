@@ -45,6 +45,7 @@ import { recordTaskFinished, recordTaskRequested } from "../telemetry/events.js"
 import { MISSING_AREA_RESULT, taskFailureReason } from "../telemetry/failureReason.js";
 import { actorFor, agentName, logActivity, quote } from "./activity.js";
 import { applyChoicesWhenDone, applySettledCuts, retireStaleSaves } from "./changes.js";
+import { reconsiderImports } from "./importedFootage.js";
 import { saveLayers } from "./layerCheck.js";
 import { skillEditEnded, startLearningCheck } from "./learnings.js";
 import { skillLead } from "./taskModels.js";
@@ -842,6 +843,7 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
     link: reviewItemPath(saved.projectId, saved.id),
   });
   finishHandOffParent(ctx, saved);
+  if (saved.state === "done" && isProjectEditTask(saved)) reconsiderImports(ctx, saved.projectId, saved);
   queueRequestedDoubleCheck(ctx, saved, changeIds);
   if (saved.state === "done" && isProjectEditTask(saved) && changeIds.length) {
     ctx.db.afterCommit(() => trimAfterEdit(ctx, saved.projectId));
@@ -1147,9 +1149,9 @@ export function rewordTask(ctx: Ctx, user: User, task: Task, text: string, skill
     agent: run.agent, model: run.model, kind: task.kind,
     allowUnavailableHelpers: task.context.allowUnavailableHelpers, fromLinkedComputer: task.context.fromLinkedComputer,
   });
-  const saved = saveTask(ctx, { ...task, instruction,
+  const saved = saveTask(ctx, { ...task, instruction, ...(task.context.mediaFollowUp && { createdBy: actorFor(user) }),
     ...(run?.agent && { agent: run.agent, model: run.model, effort: run.effort, fast: lead ? undefined : original.fast, serviceTier: run.serviceTier }),
-    context: { ...task.context, ...message, skillIds: skills, styleGuideIds: styleGuides, asked: undefined,
+    context: { ...task.context, ...message, skillIds: skills, styleGuideIds: styleGuides, asked: undefined, mediaFollowUp: undefined,
     projectChoiceAtDispatch: lead ? original : undefined,
     ...(fromLinkedComputer() && { fromLinkedComputer: true }),
     ...(editsDialogue(task.kind) && { dialogueOperation: requestedDialogue(ctx, text) ?? "none", dialogueRange: undefined, layers: undefined }) }, rewordingUntil: undefined });

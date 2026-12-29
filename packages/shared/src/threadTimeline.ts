@@ -586,6 +586,14 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
   const quietly = new Set<ThreadEdit>();
   for (const { version, named, still, resaved, putBack, versionsTook, markerSays: _markerSays, markerIds, framing, placedClips: descendants, placedSpan, savedChecks, quiet, ...edit } of edits) {
     yield;
+    // Review can load this conversation before the change that settled its To do. The current
+    // timeline already knows the outcome, even if the old time still maps onto the video.
+    if (edit.marker && !edit.rejected && markerIds?.length && markerIds.every(id => {
+      const marker = head.markers.find(m => m.id === id);
+      if (marker) return marker.resolved;
+      // Incomplete history isn't proof of removal. Confirm it existed in the original save.
+      return read(version)?.markers.some(m => m.id === id && m.kind === "todo");
+    })) continue;
     if (versionsTook) versionsOf.set(editKey(edit), versionsTook);
     let placedClips = descendants;
     const map = mapFrom(version);

@@ -10,7 +10,7 @@ const MARKER_OPS = new Set(["addMarker", "updateMarker", "removeMarker"]);
 const names = (edit: Named, ref: Ref) => edit.replaces?.changeId === ref.changeId && edit.replaces.spot === ref.spot;
 
 /** The to-do marker that the edit at `spot` of a change stands for, when the change left one there. */
-function todoMarkerOf(ctx: Ctx, change: Change, spot: number): string | undefined {
+export function todoMarkerOf(ctx: Ctx, change: Change, spot: number): string | undefined {
   const ops = change.ops ?? [];
   const todos = ops.flatMap(op => {
     const marker = op.op === "addMarker" ? op.marker as { id?: unknown; kind?: unknown; time?: unknown; end?: unknown } | undefined : undefined;

@@ -113,7 +113,7 @@ const EVIDENCE_TOOLS: ReadonlySet<string> = new Set([
   "project_get", "timeline_get", "timeline_at", "timeline_transcript", "timeline_frame", "timeline_join_audit",
   "transcript_get", "transcript_search", "media_profile", "waveform_get", "sound_picture", "source_audio", "watch_video",
   "screen_text", "screen_reading", "screen_motion", "media_frame", "frame_contact_sheet", "frame_contact_sheet_batch",
-  "color_analyze", "color_match", "color_track", "faces", "notes_list", "skills_list", "style_guide_get", "attachment_read", "web_capture",
+  "color_analyze", "color_match", "color_track", "faces", "notes_list", "skills_list", "style_guide_get", "attachment_read", "web_capture", "web_search",
 ]);
 /** A learning check reads one request for a standing rule. It can read the editor's skills and offer a rule, and nothing else. */
 const LEARNING_CHECK_TOOLS: ReadonlySet<string> = new Set(["skills_list", "learning_suggest"]);
@@ -441,6 +441,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
 
     // The editor's Keeps of edits this request flagged, which the run hears of on its next tool call, a few seconds apart at most.
     const heardKept = new Set<string>();
+    const heardImports = new Set<string>();
     const keptThread = ctx.task && ["edit", "note", "revise"].includes(ctx.task.kind) ? ctx.task.context.threadId ?? ctx.task.id : undefined;
     let keptAskedAt = 0;
     let keptFailure: string | undefined;
@@ -455,10 +456,18 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
       return [];
     }) : undefined;
     async function keptLine() {
-      if (!keptThread || Date.now() - keptAskedAt < 5000) return undefined;
+      if ((!keptThread && !guided) || Date.now() - keptAskedAt < 5000) return undefined;
       keptAskedAt = Date.now();
       try {
-        return keptEditsNote((await client.keptEdits(projectId, keptThread)).kept, heardKept);
+        const thread = keptThread ?? ctx.task?.context.threadId ?? guided!;
+        const { kept, imports } = await client.keptEdits(projectId, thread, guided ? startedAt : undefined);
+        const decisions = keptThread ? keptEditsNote(kept, heardKept) : undefined;
+        const fresh = imports?.filter(file => !heardImports.has(file.id));
+        if (!fresh?.length) return decisions;
+        for (const file of fresh) heardImports.add(file.id);
+        const listed = fresh.slice(0, 12).map(({ id, name, kind, duration }) => ({ mediaId: id, name, kind, duration }));
+        const more = fresh.length > listed.length ? ` and ${fresh.length - listed.length} more in project media` : "";
+        return [decisions, `The editor imported new files while you worked: ${JSON.stringify(listed)}${more}. Consider them within this request, including any missing footage.`].filter(Boolean).join("\n");
       } catch (err) {
         // Asked again on the next call: say why once, not every few seconds.
         const why = describeError(err);

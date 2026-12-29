@@ -1,7 +1,8 @@
 /**
- * Search and fetch public images from Wikipedia and Wikimedia Commons (with dimensions, license, attribution, and
+ * Search and fetch public images from Wikipedia, Wikimedia Commons and Openverse (with dimensions, license, attribution, and
  * preview thumbnails) and download verified public image URLs through Scarlet's public-web fetcher.
  */
+import { isAllowedPublicRequestUrl } from "@scarlet/render";
 import type { Ctx } from "../context.js";
 import { badRequest, HttpError } from "../errors.js";
 import { clip, humanDuration } from "../logText.js";
@@ -21,11 +22,11 @@ const DOWNLOAD_TIMEOUT_MS = 25_000;
 export const MAX_IMAGE_RESULTS = 8;
 export const DEFAULT_IMAGE_RESULTS = 6;
 
-export type WebImageSource = "all" | "wikipedia" | "commons";
+export type WebImageSource = "all" | "wikipedia" | "commons" | "openverse";
 
 export interface WebImageResult {
   index: number;
-  source: "wikipedia" | "commons";
+  source: "wikipedia" | "commons" | "openverse";
   title: string;
   description?: string;
   pageUrl: string;
@@ -414,7 +415,38 @@ export function sanitizeSearchQuery(raw: string): string {
   return cleaned;
 }
 
-/** Search Wikipedia and Wikimedia Commons for public images and optionally fetch small preview thumbnails. */
+/** Wikimedia's two sites share search infrastructure and can both report busy at once. */
+async function searchOpenverse(fetcher: PublicFetch, query: string, limit: number, signal: AbortSignal): Promise<Candidate[]> {
+  const params = new URLSearchParams({ q: query, page_size: String(limit), mature: "false" });
+  const response = await fetcher("https://api.openverse.org/v1/images/?" + params, {
+    headers: { Accept: "application/json" }, timeoutMs: API_TIMEOUT_MS, maxBytes: API_MAX_BYTES, signal,
+  });
+  if (response.status !== 200) throw new HttpError(502, "image_search_failed", `Openverse returned HTTP ${response.status}.`);
+  const json = JSON.parse(response.body.toString("utf8"));
+  if (!Array.isArray(json?.results)) throw new HttpError(502, "image_search_failed", "Openverse returned an unreadable response.");
+  const address = (value: unknown) => {
+    const url = typeof value === "string" && cleanImageUrl(value);
+    if (!url || !isAllowedPublicRequestUrl(url)) return;
+    const parsed = new URL(url);
+    if (!parsed.username && !parsed.password) return url;
+  };
+  const found: Candidate[] = [];
+  for (const item of json.results.slice(0, limit)) {
+    if (!item || item.mature) continue;
+    const imageUrl = address(item.url), pageUrl = address(item.foreign_landing_url);
+    if (!imageUrl || !pageUrl) continue;
+    const license = cleanWikiText(item.license, 32);
+    found.push({
+      source: "openverse", imageUrl, pageUrl, thumbUrl: address(item.thumbnail),
+      title: cleanWikiText(item.title, 240) ?? pageUrl, artist: cleanWikiText(item.creator, 160),
+      ...(license && { license: [license, cleanWikiText(item.license_version, 16)].filter(Boolean).join(" ") }),
+      ...(license?.startsWith("by") && { attributionRequired: true }),
+    });
+  }
+  return found;
+}
+
+/** Search public image collections for images and optionally fetch small preview thumbnails. */
 export async function searchWebImages(
   ctx: Ctx,
   opts: { query: string; limit?: number; source?: WebImageSource; thumbnails?: boolean },
@@ -426,12 +458,21 @@ export async function searchWebImages(
   const fetcher = ctx.options.webSearch?.fetchPublic ?? fetchPublic;
   const began = performance.now();
 
-  const sources = source === "all" ? ["wikipedia", "commons"] as const : [source];
+  const sources: Exclude<WebImageSource, "all">[] = source === "all" ? ["wikipedia", "commons"] : [source];
   const settled = await Promise.allSettled(sources.map(name =>
-    (name === "wikipedia" ? searchWikipedia : searchCommons)(fetcher, query, limit, signal)));
+    ({ wikipedia: searchWikipedia, commons: searchCommons, openverse: searchOpenverse }[name])(fetcher, query, limit, signal)));
   const unavailable = sources.filter((_, i) => settled[i]!.status === "rejected");
   if (signal.aborted) throw signal.reason;
   const fulfilled = settled.filter((r): r is PromiseFulfilledResult<Candidate[]> => r.status === "fulfilled");
+  if (source === "all" && !fulfilled.some(batch => batch.value.length)) {
+    try {
+      const value = await searchOpenverse(fetcher, query, limit, signal);
+      fulfilled.push({ status: "fulfilled", value });
+    } catch {
+      signal.throwIfAborted();
+      unavailable.push("openverse");
+    }
+  }
   if (!fulfilled.length) {
     const firstErr = (settled[0] as PromiseRejectedResult).reason;
     ctx.log(`[web-image] search failed after ${humanDuration(performance.now() - began)}: ${clip(String(firstErr))}`);

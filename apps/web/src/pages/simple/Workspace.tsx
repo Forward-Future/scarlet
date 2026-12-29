@@ -2375,14 +2375,12 @@ export function Workspace() {
       setBarTarget({ threadId: thread.id, edit, part });
     } });
   }, [showReviewBar, timeline, head, media, ordered, backgroundReview]);
-  // The red mark picks one decision, even when its row groups several edits or is already in Done.
-  const reviewingMark = !!barSelection && !!reviewingEdit && !!reviewMarks?.some(m => m.edit && editKey(m.edit) === editKey(reviewingEdit));
   /** Keep: a combined row of the column keeps every edit under it. */
   function keepShown() {
     if (!reviewingEdit || !focusThread) return;
     // A card opened from Done itself still has no Keep.
     const railRow = !openMoment ? rail.view().findForEdit(focusThread.id, reviewingEdit) : undefined;
-    if (!reviewingMark && (railRow?.section === "done" || railRow?.section === "low" || (!!openMoment && !barSelection))) { closeEdit(); return; }
+    if (railRow?.section === "done" || railRow?.section === "low" || (!!openMoment && !barSelection)) { closeEdit(); return; }
     // A card opened from a red mark keeps that one decision, also once moving its edge has taken the mark away.
     const kept = barSelection ? undefined : railRow;
     // K reaches the log as a bare key, and the button as "Keep": this says which edit was kept.
@@ -2767,15 +2765,15 @@ export function Workspace() {
   const answerEdit = !editAsks || !focusThread ? undefined
     : () => settleAim.current("take");
   const openEditRow = reviewingEdit && focusThread ? railView.findForEdit(focusThread.id, reviewingEdit) : undefined;
-  // Opening a pending red mark offers Keep on the existing card, including for automatically applied edits.
-  const editAppliedInDone = !reviewingMark && !!reviewingEdit && !!focusThread && (
+  // A red mark selects one edit. Its review state is the same as in the column.
+  const editAppliedInDone = !!reviewingEdit && !!focusThread && (
     openEditRow ? openEditRow.section === "low" || (openEditRow.section === "done" && !!openEditRow.safeEdit)
       : hereStop?.place === "optional" || (!reviewingEdit.check && !reviewingEdit.marker
         && !decidedCallEditKeys.has(editKey(reviewingEdit))
         && !(shownChange && (shownChange.appliedReview || shownChange.approvedSpots)))
   );
   // Keep on an edit that is already Done's has nothing left to keep, so the card doesn't offer it there.
-  const editAlreadyKept = !reviewingMark && !editAppliedInDone && !!reviewingEdit && !!focusThread && (!openMoment || reviewed(reviewingEdit))
+  const editAlreadyKept = !editAppliedInDone && !!reviewingEdit && !!focusThread && (!openMoment || reviewed(reviewingEdit))
     && openEditRow?.section === "done";
   const editCard = reviewingEdit && !reviewingEdit.rejected && shownChange && focusThread && (!editSentBack || !!editAsks)
     ? <AppliedEditCard projectId={current.id} focusThread={focusThread} reviewingEdit={cardEdit ?? reviewingEdit}

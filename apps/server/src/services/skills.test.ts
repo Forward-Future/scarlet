@@ -284,6 +284,11 @@ describe("the skills Scarlet comes with", () => {
       "matt-talking-head",
     ];
     expect(names).toEqual(expectedOrder);
+    expect(style.content).toContain("Always use real footage, photos, screenshots and original posts");
+    expect(style.content).toContain("only when I ask or when movement explains");
+    expect(style.content).toContain("found placement in Needs review");
+    expect(style.content).toContain("at reading size from the start");
+    expect(prompt.find(s => s.name === "b-roll")?.content).toContain("includes finding and placing it");
     // Every pass is injected in full, not as a pointer to open later. Captions are only for when they are asked for.
     expect(prompt.filter(skillLeftToRead).map(skill => skill.name)).toEqual(["add-captions"]);
   });
@@ -539,7 +544,7 @@ describe("the skills Scarlet comes with", () => {
     expect(unreadGuides(ctx, pass).filter(guide => guide.before.some(work => work.startsWith("dialogue")))).toEqual([]);
     // One that shares a tool with it and is for other work besides stays listed.
     const graphics = createTask(ctx, { ...base, kind: "edit", instruction: "/motion-graphics", context: { skillIds: [named("motion-graphics").id] } });
-    expect(unreadGuides(ctx, graphics).find(g => g.name === "b-roll")?.before).toEqual(["web_video"]);
+    expect(unreadGuides(ctx, graphics).find(g => g.name === "b-roll")?.before).toEqual(["web_search", "web_video"]);
     // A second pacing guide with one additional tool should only be offered for that tool.
     const pace = named("my-pace");
     updateSkill(ctx, editor, pace, { content: pace.content.replace("dialogue_apply_cuts", "dialogue_apply_cuts, timeline_join_audit") });

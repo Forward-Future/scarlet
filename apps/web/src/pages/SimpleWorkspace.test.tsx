@@ -1872,9 +1872,24 @@ it("seeks on the full review bar without changing the detailed timeline's zoom o
   expect(editPanel()).toBeNull();
 });
 
-it("opens a red cut on the review bar, keeps just that cut on its card, and restores its dot on undo", async () => {
+it("opens a Done cut from a red dot without offering another Keep, even after reopening", async () => {
   enableReviewBar();
   withCut();
+  const keep = vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
+  await show();
+  await pressReviewBar(200);
+  expect(editPanel()).toBeTruthy();
+  expect(editPanel()!.querySelector('[data-key="K"]')).toBeNull();
+  await reopen(bookmark());
+  expect(editPanel()).toBeTruthy();
+  expect(editPanel()!.querySelector('[data-key="K"]')).toBeNull();
+  await press("k");
+  expect(keep).not.toHaveBeenCalled();
+});
+
+it("opens a pending cut on the review bar, keeps just that cut on its card, and restores its dot on undo", async () => {
+  enableReviewBar();
+  withCut({ check: CHECK });
   const keep = vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
   vi.spyOn(api, "unkeepEdits").mockResolvedValue(undefined);
   await show();
@@ -1886,7 +1901,7 @@ it("opens a red cut on the review bar, keeps just that cut on its card, and rest
   await pressReviewBar(200);
   expect(editPanel()).toBeTruthy();
   expect(bar().querySelector('.review-bar-dot[data-kind="cut"]')).toBeTruthy();
-  // The same edit opened from Done has no Keep. A restart must remember the red mark.
+  // A restart must remember the selected red mark.
   await reopen(bookmark());
   expect(usePlayerStore.getState().playing).toBe(false);
   expect(editPanel()?.querySelector('[data-key="K"]')).toBeTruthy();
@@ -1969,13 +1984,13 @@ it("rejects and revises only the B-roll shot whose red mark was pressed, and bot
   const shots = twoShots();
   await show();
   await pressReviewBar(600);
-  onlySecondShot(9, true);
+  onlySecondShot(9, false);
   await press("x");
   await act(async () => {});
   expect(shots.out()).toEqual(["Street crowd"]);
   // ⌘Z brings the card back for that shot alone.
   await shots.undo();
-  onlySecondShot(9, true);
+  onlySecondShot(9, false);
   // Moving its edge saves the shot as the editor's own change, which has no red mark. The card stays on the shot.
   await shots.moveEdge();
   expect(shots.adjustEdit).toHaveBeenCalledOnce();
@@ -1986,7 +2001,7 @@ it("rejects and revises only the B-roll shot whose red mark was pressed, and bot
   await shots.undo();
   onlySecondShot(8, false);
   await shots.undo();
-  onlySecondShot(9, true);
+  onlySecondShot(9, false);
   await press("Escape");
   await showPart("Done");
   await click(rowNamed("City skyline"));
@@ -1999,7 +2014,7 @@ it("rejects and revises only the B-roll shot whose red mark was pressed, and bot
 
 it.each(["x", "k"])("keeps a shot opened from its red mark alone on its card when its revision lands (%s)", async key => {
   enableReviewBar();
-  const shots = twoShots();
+  const shots = twoShots({ check: CHECK });
   const keep = vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
   await show();
   await pressReviewBar(600);
@@ -2075,7 +2090,7 @@ it("restores the selected part of a review bar decision only while that part sti
   expect(selection()).toMatch(/:bar:5:5$/);
   await reopen(saved);
   expect(selection()).toMatch(/:bar:5:5$/);
-  expect(editPanel()?.querySelector('[data-key="K"]')).toBeTruthy();
+  expect(editPanel()!.querySelector('[data-key="K"]')).toBeNull();
   await reopen(saved.replace(/%3A5%3A5/, "%3A8%3A8"));
   expect(selection()).toMatch(/:bar$/);
 });

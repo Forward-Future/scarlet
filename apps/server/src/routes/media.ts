@@ -261,7 +261,7 @@ export function mediaRoutes(ctx: Ctx) {
         saveTransferredVideo: fromLinkedComputer() && (!provenance || provenance.by === "human") && !source,
         kind: kind ? MediaKind.parse(kind) : undefined,
         // Which run added it is the engine's to say, from the run's own attempt.
-        by: provenance ? { ...provenance, taskId: attempt?.taskId || undefined } : { by: "human", name: c.var.user.name, createdAt: now() },
+        by: { ...(provenance ?? { by: "human", name: c.var.user.name, createdAt: now() }), taskId: attempt?.taskId || undefined },
         source: source && { ...source, ...(capture && { capture }) },
         uploadedBy: c.var.user.id,
       });
@@ -406,7 +406,7 @@ export function mediaRoutes(ctx: Ctx) {
       forceLibraryCopy = found.storage !== "linked";
       hideSourcePath = true;
     }
-    const by = body.provenance ? { ...body.provenance, taskId: attempt?.taskId || undefined } : { by: "human" as const, name: c.var.user.name, createdAt: now() };
+    const by = { ...(body.provenance ?? { by: "human" as const, name: c.var.user.name, createdAt: now() }), taskId: attempt?.taskId || undefined };
     if (body.url && importId && !attempt) {
       const media = await importUrlRequest(ctx, {
         cloudConsent: transcription.cloudConsent,

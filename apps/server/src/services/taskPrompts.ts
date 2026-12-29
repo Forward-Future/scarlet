@@ -649,7 +649,7 @@ export function earlierRequests(ctx: Ctx, task: Task, kept?: Task, readResumeRoo
     const attempts = ctx.repos.tasks.select(run.where, run.params, "created_at, rowid");
     const first = attempts[0], last = attempts.at(-1);
     // A request the editor had Scarlet try again is said once, by the try that took its place.
-    if (!first || first.context.reviewRepair || !last || last.retryTaskId || held?.(first, last)) continue;
+    if (!first || first.context.reviewRepair || first.context.mediaFollowUp || !last || last.retryTaskId || held?.(first, last)) continue;
     // All the session that ran its last try lacks is how an earlier one had closed.
     const ran = !!kept && last.session?.id === kept.session?.id;
     const replied = ran ? "" : clipped(last.summary?.trim() || last.reply?.trim() || "", CHAT.message);
@@ -795,7 +795,8 @@ export function followUpInstruction(ctx: Ctx, projectId: string, threadId: strin
   for (let i = 0; i < requests.length; i++) {
     const tries = requests[i]!;
     const t = tries.at(-1)!, ran = !!keptSession && t.session?.id === keptSession;
-    lines.push(t.context.reviewRepair ? "- Scarlet followed up during final review." : `- Asked: ${wordsOf(t)}`);
+    lines.push(t.context.reviewRepair ? "- Scarlet followed up during final review."
+      : t.context.mediaFollowUp ? "- Scarlet checked new footage for open To dos." : `- Asked: ${wordsOf(t)}`);
     if (!ran && t.context.mediaIds?.length) {
       const refs = t.context.mediaIds.map(id => {
         const m = projectMedia.find(asset => asset.id === id);
