@@ -3,7 +3,7 @@ import { constants } from "node:fs";
 import { lstat, mkdir, mkdtemp, open, realpath, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { TaskEvent } from "@scarlet/shared";
-import { MediaAsset, Timeline } from "@scarlet/timeline";
+import { handoffFileNames, MediaAsset, ProjectSettings, sameJson, Timeline } from "@scarlet/timeline";
 import { z } from "zod/v3";
 import type { Ctx } from "../context.js";
 import { digest, Id, inside, relativeFile, type LocalFile } from "../devices/files.js";
@@ -48,17 +48,20 @@ async function chosenFolder(ctx: Ctx, input: string) {
 }
 
 function title(name: string) {
-  return Array.from(safeFileName(name).replace(/^\.+/, "").trim()).slice(0, 48).join("") || "Project";
+  const short = Array.from(safeFileName(name).replace(/^\.+/, "").trim()).slice(0, 48).join("");
+  return handoffFileNames([short || "Project"])[0]!;
 }
 
 // Only a completed video of the current cut. Never follow a past export ticket to a user file.
-async function finalVideo(ctx: Ctx, projectId: string, name: string, head: string | null): Promise<LocalFile | undefined> {
+async function finalVideo(ctx: Ctx, projectId: string, name: string, head: string | null, settings: ProjectSettings): Promise<LocalFile | undefined> {
   if (!head) return;
-  const row = ctx.db.prepare(`SELECT json_extract(json, '$.path') AS path FROM renders
+  // Two mixes may still share a timeline after one has changed format. Older renders didn't record their settings.
+  const rows = ctx.db.prepare(`SELECT json_extract(json, '$.path') AS path, json_extract(json, '$.projectSettings') AS settings FROM renders
     WHERE project_id=? AND version=? AND state='done' AND kind IN ('full','export')
       AND json_extract(json, '$.quality')='delivery' AND json_extract(json, '$.range') IS NULL
       AND json_extract(json, '$.audioOnly') IS NOT 1 AND json_extract(json, '$.path') IS NOT NULL
-    ORDER BY COALESCE(json_extract(json, '$.finishedAt'), created_at) DESC LIMIT 1`).get(projectId, head) as {path: string} | undefined;
+    ORDER BY COALESCE(json_extract(json, '$.finishedAt'), created_at) DESC`).all(projectId, head) as { path: string; settings: string | null }[];
+  const row = rows.find(r => !r.settings || sameJson(JSON.parse(r.settings), settings));
   if (!row || !/^[a-zA-Z0-9_-]+\.mp4$/i.test(row.path)) return;
   const file = inside(checkedProjectDir(ctx, projectId), "renders/" + row.path);
   const info = await lstat(file).catch(() => undefined);
@@ -118,7 +121,8 @@ async function plan(ctx: Ctx, projectId: string) {
   const { manifest, files, revision } = await snapshot(ctx, projectId, "backup");
   const project = manifest.rows.projects![0]!;
   const name = String(project.name);
-  const video = await finalVideo(ctx, projectId, name, project.head as string | null);
+  const settings = ProjectSettings.parse(JSON.parse(String(project.settings)));
+  const video = await finalVideo(ctx, projectId, name, project.head as string | null, settings);
   // Leave stray OS metadata and unrelated files outside the backup.
   const contents = files.filter(f => dataFolders.has(f.name.split("/")[0]!));
   await addBackupAssets(ctx, manifest, contents);

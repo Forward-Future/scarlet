@@ -107,8 +107,8 @@ export function sourceStart(source: HandoffSource | undefined): number {
 /** Names Windows keeps for devices, whatever extension follows them. */
 const RESERVED = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])$/i;
 
-/** As a file system compares names: without case, and on macOS without regard to how the letters are composed. */
-const fileNameKey = (name: string): string => name.normalize("NFC").toLowerCase();
+/** Reserve names conservatively across drives. Lowercase first for ẞ, then uppercase for ß/ss and both forms of sigma. */
+export const exportFileNameKey = (name: string): string => name.normalize("NFD").toLowerCase().toUpperCase().normalize("NFC");
 
 /** The longest file name most drives take, in bytes: an accented letter takes two of them and a Japanese one three. */
 const NAME_BYTES = 255;
@@ -116,7 +116,7 @@ const utf8 = new TextEncoder();
 const byteLength = (text: string): number => utf8.encode(text).length;
 
 /** `stem` and `rest` as one name, with the stem cut between letters where the two are longer than a name can be. */
-function fittedName(stem: string, rest: string): string {
+export function fitExportName(stem: string, rest: string): string {
   let room = NAME_BYTES - byteLength(rest);
   if (byteLength(stem) <= room) return stem + rest;
   let kept = "";
@@ -140,9 +140,9 @@ export function handoffFileNames(names: string[]): string[] {
     const dot = clean.lastIndexOf(".");
     // A long last part ("Mr. Smith on …") belongs to the name, and is cut with it.
     const [stem, ext] = dot > 0 && clean.length - dot <= 17 ? [clean.slice(0, dot), clean.slice(dot)] : [clean, ""];
-    let name = fittedName(stem, ext);
-    for (let n = 2; used.has(fileNameKey(name)); n++) name = fittedName(stem, ` ${n}${ext}`);
-    used.add(fileNameKey(name));
+    let name = fitExportName(stem, ext);
+    for (let n = 2; used.has(exportFileNameKey(name)); n++) name = fitExportName(stem, ` ${n}${ext}`);
+    used.add(exportFileNameKey(name));
     return name;
   });
 }

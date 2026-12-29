@@ -44,6 +44,7 @@ it("makes a name every system can save", () => {
 it("tells apart names a disk would take for the same file", () => {
   expect(exportFileNames("{mix}", "", ["Cut", "cut", "CUT?", "Cut (2)"])).toEqual(["Cut.mp4", "cut (2).mp4", "CUT (3).mp4", "Cut (2) (2).mp4"]);
   expect(exportFileNames("{mix}", "", ["Caf\u00e9", "Cafe\u0301"])).toEqual(["Caf\u00e9.mp4", "Caf\u00e9 (2).mp4"]);
+  expect(exportFileNames("{mix}", "", ["Straße", "STRASSE"])).toEqual(["Straße.mp4", "STRASSE (2).mp4"]);
   expect(exportFileNames("{project}", "Launch", ["a", "b"])).toEqual(["Launch.mp4", "Launch (2).mp4"]);
 });
 
