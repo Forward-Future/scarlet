@@ -10,6 +10,7 @@ import { approveChange, refreshEmptyLeftOut, changeDiff, flagEdit, keepEdits, ke
 import { proposeChangeWithProjectionRefresh } from "../services/changes/propose.js";
 import { jsonBody, requireProjectHeader, requireScoped, TIMELINE_JSON_BYTES } from "./util.js";
 import { requestAttempt, requireProjectEditAttempt } from "../services/taskAttempt.js";
+import { editorImportsSince } from "../services/importedFootage.js";
 import { startDecisionCheck } from "../services/learnings.js";
 import { requestOf, saveAsRequest } from "../services/taskModels.js";
 import { branchForTask, branchHead } from "../services/branches.js";
@@ -84,7 +85,8 @@ export function changeRoutes(ctx: Ctx) {
     const project = requireProjectHeader(ctx, c.req.param("id"));
     const thread = c.req.query("thread");
     if (!thread) throw badRequest("no_thread", "Name the request with ?thread=.");
-    return c.json({ kept: keptEdits(ctx, project.id, thread) });
+    const since = c.req.query("importsSince");
+    return c.json({ kept: keptEdits(ctx, project.id, thread), ...(since && { imports: editorImportsSince(ctx, project.id, since) }) });
   });
 
   // AI-generated short titles for collapsed edit batches in the beta edits column (cached per batch key).

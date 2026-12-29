@@ -181,7 +181,7 @@ export const OPS_DOC = `Op types (times in seconds; timeline times are positions
 - addTrack: {"op":"addTrack","track":{"id":"v2","kind":"video","name":"B-roll","clips":[]}} — kinds: video | audio | caption.
 - removeTrack: {"op":"removeTrack","trackId":"v2"}
 - updateTrack: {"op":"updateTrack","trackId":"a1","patch":{"muted":true,"effects":[...]}} — mute, hide, rename, or track effects.
-- addMarker: {"op":"addMarker","marker":{"id":"mk1","time":12.0,"end":24.0,"kind":"todo","text":"Show the agent running a task."}} — timeline note (omit "end" for a point). Each "todo" waits on the editor: name it in \`timelineEdits\` over its span with a short title. Keep \`text\` one plain sentence (no timestamps, durations, tags, arrows or scripts).
+- addMarker: {"op":"addMarker","marker":{"id":"mk1","time":12.0,"end":24.0,"kind":"todo","text":"Show the agent running a task."}} — timeline note (omit "end" for a point). Set "missingMedia":true on a "todo" waiting for a file the editor can import, so new imports bring it back to you. Omit it for decisions and permissions. Each "todo" waits on the editor: name it in \`timelineEdits\` over its span with a short title. Keep \`text\` one plain sentence (no timestamps, durations, tags, arrows or scripts).
 - removeMarker: {"op":"removeMarker","markerId":"mk1"}
 - updateMarker: {"op":"updateMarker","markerId":"mk1","patch":{"resolved":true}}
 - setTimeline: {"op":"setTimeline","patch":{"name":"Short v2","background":"#000000","captionStyle":{"fontSize":0.06},"audioEffects":[{"type":"limiter","params":{"limitDb":-1}}]}} — \`audioEffects\` runs on the final mix.

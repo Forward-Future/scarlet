@@ -10,7 +10,8 @@ import { startLayerChecks } from "./layerCheck.js";
 import { effectiveRenderLimits } from "./machine.js";
 import { hostsWithOnline } from "./modelValidation.js";
 import { beingCopied } from "./storage.js";
-import { appendTaskEvent, editsDialogue, FINISHED_TASK, heldSinceStart, pausedWork, saveTask, scheduleTaskWakeup, SESSION_HOST_RETURN_MS } from "./tasks.js";
+import { prepareMediaFollowUp } from "./importedFootage.js";
+import { appendTaskEvent, cancelTask, editsDialogue, FINISHED_TASK, heldSinceStart, pausedWork, saveTask, scheduleTaskWakeup, SESSION_HOST_RETURN_MS } from "./tasks.js";
 
 const queueLogs = new WeakMap<Ctx, ReturnType<typeof throttledLog>>();
 const SIDE_CHECKS = `(${SIDE_CHECK_KINDS.map(kind => `'${kind}'`).join(",")})`;
@@ -228,7 +229,7 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
       continue;
     }
     // A host that can't run the request never reads the project's queue for it.
-    const task = ctx.repos.tasks.parse(row.json);
+    let task = ctx.repos.tasks.parse(row.json);
     const sessionHostId = !taskId && task.session ? task.sessionHostId : undefined;
     const sessionOwner = !!sessionHostId && host.id === sessionHostId;
     const held = !!sessionHostId && !!task.sessionHoldUntil && task.sessionHoldUntil > checkedAt;
@@ -277,6 +278,15 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
       }
       // Files it doesn't wait for are still on their way: it works in the format of the videos that are in.
       if (awaitingVideoFormat(ctx, row.project_id)) matchArrivedFormat(ctx, row.project_id);
+    }
+    if (task.context.mediaFollowUp && !task.startedAt && !task.resumeRootId) {
+      const current = prepareMediaFollowUp(ctx, task);
+      if (!current) {
+        cancelTask(ctx, task);
+        queues.delete(row.project_id);
+        continue;
+      }
+      task = current;
     }
     const createdAt = task.createdAt ?? row.created_at;
     const seenAt = now();

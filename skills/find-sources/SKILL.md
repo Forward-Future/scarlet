@@ -1,6 +1,6 @@
 ---
 name: find-sources
-description: Find and place the original sources behind specific attributed claims only when the editor or their skill asks. Use supplied material directly and search only for missing citations.
+description: Find and place clips, images, posts and original sources for the material the editor or speaker asks to show.
 category: Picture and graphics
 ---
 
@@ -9,6 +9,8 @@ category: Picture and graphics
 Show the actual post, article, announcement, paper or chart the speaker cites. Use /b-roll and /motion-graphics in the active style for the finished placements. If the editor asks for a plan or list, the result is ranged To dos naming the claims, without searches or new visuals.
 
 A supplied link, usable recording or imported image takes precedence. That includes links in earlier messages, file notes, attachments and on screen. Use the exact source and skip web searching for it.
+
+An introduction like “let me show you what she said” calls for the actual clip, even without a title or link. The speaker’s reaction can supply a distinctive quote or describe the action. Start with the names and topic. Vary the search with those details if needed. Confirm the moment in the actual source. A repost or article can lead back to the original.
 
 An unlinked claim warrants a search when the speaker attributes specific words, a finding or a figure to an identifiable person, account, organization or publication. “The joint statement says…” qualifies. A passing mention, opinion or general concept doesn’t.
 

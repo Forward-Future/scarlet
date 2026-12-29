@@ -218,6 +218,8 @@ export const Task = z.object({
       sample: z.literal(true).optional(),
       /** Include context for the saved edit, even without prior watch-throughs. */
       finalReview: z.literal(true).optional(),
+      /** A new editor import may supply a file this request was waiting for. */
+      mediaFollowUp: z.object({ mediaIds: z.array(Id), markerIds: z.array(Id) }).optional(),
       /** Editor toggled double-check on before sending this edit so Scarlet queues a final check once it finishes. */
       doubleCheck: z.literal(true).optional(),
       /** The completed request placed supporting pictures on the reviewed timeline. A repair of what this check finds has its pictures looked at again. */
@@ -746,7 +748,7 @@ export const CreateTaskRequest = z.object({
   serviceTier: AgentOptionId.optional(),
   instruction: z.string().min(1),
   voiceTranscript: z.string().optional(),
-  context: Task.shape.context.removeDefault().omit({ dialogueOperation: true, dialogueRange: true, layers: true, pictureReview: true, reviewRepair: true, projectChoiceAtDispatch: true, playbackKey: true }).optional(),
+  context: Task.shape.context.removeDefault().omit({ mediaFollowUp: true, dialogueOperation: true, dialogueRange: true, layers: true, pictureReview: true, reviewRepair: true, projectChoiceAtDispatch: true, playbackKey: true }).optional(),
 });
 export type CreateTaskRequest = z.infer<typeof CreateTaskRequest>;
 

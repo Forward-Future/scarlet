@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { skillLeftToRead, skillLookupLine, type AgentCapabilities, type Skill } from "@scarlet/shared";
+import { skillLeftToRead, skillLookupLine, type AgentCapabilities, type Skill, type Task } from "@scarlet/shared";
 import { createProject, emptyTimeline, makeMediaClip, type Change } from "@scarlet/timeline";
 import { buildPromptParts, buildSystemPrompt, PLAN_STEPS, SCARLET_INTRO, stripFrontmatter } from "./prompt.js";
 
@@ -458,8 +458,10 @@ describe("an editing prompt", () => {
     expect(stopped).toContain("- Where the editor stopped the video as they wrote this: timeline 37.50 s (0:37.12) on version v5");
     // Marked with nothing open it is the position itself, said once.
     expect(buildSystemPrompt({ ...base, task: task({ time: 42, end: 51.5, markedRange: { start: 42, end: 51.5 } }) })).not.toContain("Stretch the editor marked");
-    // With nothing recorded there is no context section.
-    expect(buildSystemPrompt({ ...base, task: task({}) })).not.toContain("## Context");
+    // A request without a position has only the default Double-check setting.
+    const unmarked = buildSystemPrompt({ ...base, task: task({}) });
+    expect(unmarked).not.toContain("position referenced");
+    expect(unmarked).toContain("Double-check is off");
   });
 
   it("lists a long timeline's clips only near where the request points, and a pass's diff not for one of its cuts", () => {
@@ -541,7 +543,7 @@ describe("an editing prompt", () => {
     expect(prompt).toContain("Beside Scarlet's tools you have your harness's own: a shell, sandboxed to this task's folder, with ffmpeg and ffprobe on its PATH where this machine has them, file tools, and web search.");
     expect(prompt).toContain("Your task artifact directory is: /work/task_1/artifacts");
     expect(prompt.indexOf("Beside Scarlet's tools")).toBeLessThan(prompt.indexOf("Your task artifact directory is: /work/task_1/artifacts"));
-    expect(prompt).toContain("`media_frame` with `path` saves a full-resolution lossless still from any project recording straight to your task folder (or pass `{ mediaId, t, area }` directly in `graphic_render` fields), `web_image` searches Wikipedia and Wikimedia Commons for public photos, portraits, logos and diagrams (returning thumbnails and licenses) and downloads a chosen public image into your task folder, `web_sound` gets a sound effect or music from a public page, `web_capture` takes a crisp 8K picture of a public web page (use it freely whenever a fresh capture or narrower layout looks cleaner than a screen recording), `web_video` searches public videos, reads a video's details and captions, and saves a part of it, `graphic_render` draws a saved style template or a page you write, and `asset_add` brings a finished file into the project, with `source` for anything taken from the web.");
+    expect(prompt).toContain("`media_frame` with `path` saves a full-resolution lossless still from any project recording straight to your task folder (or pass `{ mediaId, t, area }` directly in `graphic_render` fields), `web_image` searches Wikipedia, Wikimedia Commons and Openverse for public photos, portraits, logos and diagrams (returning thumbnails and licenses) and downloads a chosen public image into your task folder, `web_sound` gets a sound effect or music from a public page, `web_capture` takes a crisp 8K picture of a public web page (use it freely whenever a fresh capture or narrower layout looks cleaner than a screen recording), `web_video` searches public videos, reads a video's details and captions, and saves a part of it, `graphic_render` draws a saved style template or a page you write, and `asset_add` brings a finished file into the project, with `source` for anything taken from the web.");
     // The stock b-roll skill's description says it, so a skill of the editor's can say otherwise (in the prompt until 2026-12-13).
     expect(prompt).not.toContain("own initiative");
     expect(readFileSync(new URL("../../../skills/b-roll/SKILL.md", import.meta.url), "utf8")).toContain("description: Add B-roll and motion graphics only when the editor asks for them, in their words or a skill of theirs.");
@@ -687,8 +689,20 @@ describe("saying each thing once", () => {
       expect(prompt).toContain("protected material and sync");
       expect(prompt).toContain("adjustments and evidence");
       expect(prompt).toContain("which tools to use");
+      expect(prompt).toContain("search the web yourself");
+      expect(prompt).toContain("give the found edit a check in Needs review");
+      expect(prompt).toContain("Resolve any earlier todo in the same save");
       expect(prompt).not.toContain("Follow the editor’s directions there");
     }
+  });
+
+  it("keeps the full check separate and offers public search even without a harness search tool", () => {
+    const run = (context: Task["context"]) => buildPromptParts({ project: "", skills: [], task: { ...task, context },
+      workDir: "/work/task_1/artifacts", capabilities: { images: true, audio: false, files: true, shell: true, web: false, plan: false } });
+    expect(run({}).systemPrompt).toContain("`web_search` finds public pages");
+    expect(run({}).contextMessage).toContain("Double-check is off");
+    expect(run({ doubleCheck: true }).contextMessage).toContain("run the requested review separately");
+    expect(run({ finalReview: true }).contextMessage).toContain("requested Double-check pass");
   });
 
   it("directs questions and export offers to the main request and keeps unavailable controls out of hand-offs", () => {

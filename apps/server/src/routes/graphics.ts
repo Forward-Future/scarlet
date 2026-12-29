@@ -16,6 +16,7 @@ import { assetPath, findAttachment, mimeFor, graphicSource, MAX_ATTACHMENT_BYTES
   saveAttachment, saveStyleGuide, startGraphicRenderJob, waitGraphicRenderJob } from "../services/graphics.js";
 import { publicWebAddress } from "../services/publicWeb.js";
 import { downloadWebImage, MAX_IMAGE_RESULTS, searchWebImages } from "../services/webImage.js";
+import { MAX_WEB_RESULTS, searchWeb } from "../services/webSearch.js";
 import { fetchWebSound } from "../services/webSound.js";
 import { aboutWebVideo, MAX_VIDEO_SEARCH_RESULTS, readWebVideoPart, saveWebVideoPart, searchWebVideos, webVideoCaptions } from "../services/webVideo.js";
 import { branchForAttempt, resolveBranchProject } from "../services/branches.js";
@@ -43,6 +44,11 @@ const WebVideoRequest = z.object({
   captionsFrom: z.number().min(0).optional(),
 });
 
+const WebSearchRequest = z.object({
+  query: z.string().trim().min(1).max(200),
+  limit: z.number().int().min(1).max(MAX_WEB_RESULTS).optional(),
+});
+
 const WebVideoSearchRequest = z.object({
   query: z.string().trim().min(1).max(200),
   limit: z.number().int().min(1).max(MAX_VIDEO_SEARCH_RESULTS).optional(),
@@ -52,7 +58,7 @@ const WebVideoSearchRequest = z.object({
 const WebImageSearchRequest = z.object({
   query: z.string().trim().min(1).max(200),
   limit: z.number().int().min(1).max(MAX_IMAGE_RESULTS).optional(),
-  source: z.enum(["all", "wikipedia", "commons"]).optional(),
+  source: z.enum(["all", "wikipedia", "commons", "openverse"]).optional(),
   thumbnails: z.boolean().optional(),
 });
 
@@ -213,6 +219,13 @@ export function graphicRoutes(ctx: Ctx) {
   });
 
   // -- pages from the web ----------------------------------------------------
+
+  r.post("/projects/:id/web-search", async (c) => {
+    const project = requireProjectHeader(ctx, c.req.param("id"));
+    const body = await jsonBody(c, WebSearchRequest);
+    const signal = AbortSignal.any([ctx.projectSignal(project.id), c.req.raw.signal]);
+    return c.json(await ctx.track(searchWeb(ctx, body, signal), project.id));
+  });
 
   // A page on the web drawn in Scarlet's own Chrome, outside the agent's sandbox, where Chrome can't start or reach the
   // web. Only public web addresses: the browser is the engine's, so the engine's own address and the machine's network

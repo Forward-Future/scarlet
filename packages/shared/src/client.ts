@@ -585,8 +585,9 @@ export class ScarletClient extends ClientTransport {
     return this.postKeptEdits(`/projects/${encodeURIComponent(projectId)}/kept-edits/undo`, body);
   }
   /** The edits the editor kept in a request (`threadId`), oldest first. */
-  keptEdits(projectId: string, threadId: string) {
-    return this.get<{ kept: KeptEdit[] }>(`/projects/${encodeURIComponent(projectId)}/kept-edits?thread=${encodeURIComponent(threadId)}`);
+  keptEdits(projectId: string, threadId: string, since?: string) {
+    const query = since ? `&importsSince=${encodeURIComponent(since)}` : "";
+    return this.get<{ kept: KeptEdit[]; imports?: ImportedMediaSummary[] }>(`/projects/${encodeURIComponent(projectId)}/kept-edits?thread=${encodeURIComponent(threadId)}${query}`);
   }
   proposeChangeSummary(projectId: string, body: ProposeChangeRequest) {
     // Older engines return the full response when they receive the summary query.

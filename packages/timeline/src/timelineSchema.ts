@@ -333,6 +333,8 @@ export const Marker = z.object({
   color: z.string().optional(),
   /** Link to a review note. */
   noteId: Id.optional(),
+  /** A To do waiting specifically for the editor to supply a file. */
+  missingMedia: z.boolean().optional(),
   resolved: z.boolean().default(false),
 });
 export type Marker = z.infer<typeof Marker>;

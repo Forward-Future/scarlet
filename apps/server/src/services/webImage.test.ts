@@ -268,8 +268,27 @@ describe("web image search and download routes", () => {
     expect(body.results.every(r => r.source === "commons" && r.thumbnail === undefined)).toBe(true);
   });
 
+  it("tries Openverse for an empty or busy Wikimedia search and preserves attribution", async () => {
+    const photo = { title: "Laptop", creator: "Artist", license: "by", license_version: "4.0",
+      foreign_landing_url: "https://example.org/photo", url: "https://example.org/laptop.jpg" };
+    fetchImpl = async url => {
+      const parsed = new URL(url);
+      if (parsed.hostname === "api.openverse.org") {
+        expect(parsed.searchParams.get("q")).toBe("laptop");
+        return jsonRes(url, { results: [photo, { ...photo, url: "http://127.0.0.1/private" }, { ...photo, mature: true }] });
+      }
+      return jsonRes(url, parsed.hostname === "en.wikipedia.org" ? { batchcomplete: true } : { error: { code: "cirrussearch-too-busy-error" } });
+    };
+    const search = (source: string) => api("POST", `/projects/${project.id}/web-images/search`, { query: "laptop", source, thumbnails: false });
+    expect(await (await search("all")).json()).toMatchObject({ unavailable: ["commons"], results: [
+      { source: "openverse", artist: "Artist", license: "by 4.0", attributionRequired: true, imageUrl: photo.url, pageUrl: photo.foreign_landing_url },
+    ] });
+    expect((await search("commons")).status).toBe(502);
+    expect(await (await search("wikipedia")).json()).toEqual({ query: "laptop", results: [] });
+  });
+
   it("distinguishes a search provider's error response from a successful search without matches", async () => {
-    const search = () => api("POST", `/projects/${project.id}/web-images/search`, { query: "icon" });
+    const search = () => api("POST", `/projects/${project.id}/web-images/search`, { query: "icon", source: "commons" });
     fetchImpl = async url => jsonRes(url, { error: { code: "maxlag" } });
     expect((await search()).status).toBe(502);
     fetchImpl = async url => jsonRes(url, {});

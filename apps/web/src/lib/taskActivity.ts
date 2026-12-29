@@ -95,6 +95,7 @@ const toolActivity: Record<string, string> = {
   hand_off: "Working on handed-off edit",
   graphic_render: "Drawing a graphic",
   graphic_get: "Reading a graphic",
+  web_search: "Searching for original sources",
   web_capture: "Capturing a page from the web",
   web_sound: "Getting a sound from the web",
   web_video: "Getting a video from the web",

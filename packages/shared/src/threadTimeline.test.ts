@@ -2400,6 +2400,8 @@ describe("a doubt a later request raises about an edit already in the video", ()
       ops: [{ op: "updateMarker", markerId: "mk_sponsor_slot", patch: { resolved: true } }],
       timelineEdits: [{ label: "Placed sponsor clip", range: { start: 20, end: 25 } }],
     };
+    // The new timeline may arrive before the other conversation's changes.
+    expect(threadTimeline(thread([mixed]), v3, tree, read, 30, undefined, [mixed]).map(e => e.label)).toEqual(["Placed sponsor segue"]);
     const afterResolve = threadTimeline(thread([mixed]), v3, tree, read, 30, undefined, [mixed, resolveChange]);
     expect(afterResolve).toHaveLength(1);
     expect(afterResolve[0]).toMatchObject({ changeId: "chg_sponsor", spot: 0, label: "Placed sponsor segue" });

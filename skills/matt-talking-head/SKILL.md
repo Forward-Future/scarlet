@@ -57,7 +57,7 @@ Aim for -14 LUFS with peaks at or below -1 dBTP. With a music bed, use /music-un
 
 With /frame-screen, show what I read for the entire reading. Let the passage fill the available space and follow it as I move on. Show the whole product, and keep the live demo with my bottom-right inset through the action and result.
 
-My full edit includes finished visuals from /b-roll, /motion-graphics and /find-sources. I want those visuals placed directly. Use /split-edits for brief bridges into and out of clips that carry their own sound.
+Place finished /b-roll directly in my full edit. Always use real footage, photos, screenshots and original posts, even if a style offers a lookalike template. Use /motion-graphics only when I ask or when movement explains a mechanism or comparison better than the source alone. Keep labels brief and use real imagery. Use /find-sources for original evidence. Use /split-edits for brief bridges into and out of clips that carry their own sound.
 
 Keep me visible about 80–85% of the time, including the hook. Aim for a purposeful visual change roughly every 8–9 seconds. A highlight, source swap, demo reveal or return to camera counts. Stay on me for conversational roadmaps, transitions, questions, opinions and passing examples. A strong shot can last longer.
 
@@ -65,11 +65,11 @@ Keep me visible about 80–85% of the time, including the hook. Aim for a purpos
 
 Favor my own footage, demos and the exact links I supplied. Skip web searching for supplied links. For unlinked subjects, seek real footage, photos, portraits, logos or original pages. For claims, show a real screenshot of the specific feature, result or passage or leave the footage alone. Never make a card that just repeats me, even a name or version over a takeaway. Skip a standalone reading card for a brief label already visible on a live demo or game: stay on the live action and push in or enlarge a crop only if it is too small to read. Always show the original source or reply, never a private prep-note tab or paraphrase. A script, aimless scroll or repository listing rarely helps. Show the working product, example or result.
 
-Keep the original sharp, full resolution and cursor-free. Prefer official, public-domain or appropriately licensed sources. Preserve source URLs, licenses and attribution, and flag uncertain rights. No imitations, invented charts or typed substitutes for screenshots. If the exact source is unavailable, leave it out and mark anything I promised.
+Keep the original sharp, full resolution and cursor-free. Prefer official, public-domain or appropriately licensed sources. Preserve source URLs, licenses and attribution, and flag uncertain rights. No imitations, invented charts or typed substitutes for screenshots. When I introduce a clip or image, find the original even if I left no link. My reaction after a clip often gives you the search terms. Show me the found placement in Needs review. Stay on me if you cannot verify it.
 
 Light pages stand out against my dark studio. A narrow capture about 480–560 px wide lets the headline and lead wrap into a readable card. Keep the publication, date, headline and opening context together, roughly 4:5 to 4:3. No skinny headline strips. Wide desktop text that won’t reflow belongs full screen. Preserve the native X post including replies, reposts, likes and views. Only use verified counts.
 
-Show each quoted line once. Keep it still, without scrolling words behind it. Highlight the original words as I say them, clearly visible even on dark pages. Highlight only text that matches the words I read aloud (or the exact same fact, such as “50%” for “in half”) — never highlight a loosely related or differently worded line for a vague callback (leave it visible as unhighlighted context). Keep names, numbers and technical terms accurate and the source readable on a phone.
+Show each quoted line once, at reading size from the start. Skip tiny previews. If the post is cramped, give it more of the frame and me less. Keep it still, without scrolling words behind it. Highlight the original words as I say them, clearly visible even on dark pages. Highlight only text that matches the words I read aloud (or the exact same fact, such as “50%” for “in half”) — never highlight a loosely related or differently worded line for a vague callback (leave it visible as unhighlighted context). Keep names, numbers and technical terms accurate and the source readable on a phone.
 
 ### Sharing the frame
 

@@ -23,6 +23,7 @@ import { hearsSameTrack, publishMediaSelection, remakeTrackPreview } from "./aud
 import { assertDiskSpace, IMPORT_RESERVE_BYTES } from "./diskSpace.js";
 import { editorFirst } from "./editorFirst.js";
 import { awaitingVideoFormat, chosenAt } from "./filesOnTheWay.js";
+import { reconsiderImports } from "./importedFootage.js";
 import { PROJECT_EDIT_KINDS } from "./tasks.js";
 import { fingerprintInTurn } from "./fingerprintQueue.js";
 import { downloadGoogleDrive, type ResolvedGoogleDriveFile } from "./googleDrive.js";
@@ -1226,7 +1227,9 @@ async function ingestInBackground(ctx: Ctx, projectId: string, asset: MediaAsset
     if (asset.kind === "video" || (asset.kind === "graphic" && asset.duration && asset.fps)) {
       prepareSourceProxies(ctx, [asset.id], initial && asset.kind === "video" ? "import" : false);
     }
-    logActivity(ctx, { projectId, actor: { type: "scarlet", name: "Scarlet" }, type: "media.added", summary: `${quote(asset.name)} was added${asset.duration ? ` (${Math.round(asset.duration)} s)` : ""}`, data: { mediaId: asset.id } });
+    const editorImport = initial && asset.provenance?.by === "human" && !asset.provenance.taskId;
+    logActivity(ctx, { projectId, actor: { type: "scarlet", name: "Scarlet" }, type: "media.added", summary: `${quote(asset.name)} was added${asset.duration ? ` (${Math.round(asset.duration)} s)` : ""}`, data: { mediaId: asset.id, ...(editorImport && { editorImport }) } });
+    if (editorImport) reconsiderImports(ctx, projectId, asset);
     if (asset.transcriptId) return;
   } catch (e) {
     if (signal.aborted) {

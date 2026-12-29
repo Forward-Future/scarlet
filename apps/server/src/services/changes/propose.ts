@@ -38,6 +38,7 @@ import { authorName, logActivity, quote } from "../activity.js";
 import { notify } from "../notify.js";
 import { refreshMediaProjection } from "../mediaProjection.js";
 import { removalOutsideSelection, rippleOutsideSelection } from "../selectedRemoval.js";
+import { guardMediaFollowUp } from "../importedFootage.js";
 import { guardReviewRepair, library, requestedByEditor } from "../reviewRepair.js";
 import { markedPictures } from "../repairReach.js";
 import { lutName, nameLuts } from "../luts.js";
@@ -391,6 +392,7 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
   }
   // The guard is for what the repairing model changes. A To do Scarlet leaves the editor (`fold`) changes nothing that plays.
   if (sourceTask?.context.reviewRepair && !(fold && body.ops?.every(op => op.op === "addMarker"))) guardReviewRepair(ctx, sourceTask, base, next, body.ops);
+  if (sourceTask?.context.mediaFollowUp) guardMediaFollowUp(ctx, sourceTask, base, next, body.timelineEdits);
   assertMediaExists(ctx, next, base);
   assertLutsExist(ctx, project.id, next, base);
   if (!cutReasons && !fold && !body.range && sourceTask && selectedRange(sourceTask.context) && base.tracks.some(t => t.clips.length)) {
@@ -591,7 +593,7 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
     replacements.add(key);
   }
   const branchMatches = sourceTask?.context.branch === activeBranch || Boolean(sourceTask?.context.spawnedFromTaskId);
-  const requested = body.intent === "requested" && !!sourceTask && requestedByEditor(ctx, sourceTask)
+  const requested = body.intent === "requested" && !!sourceTask && (sourceTask.context.mediaFollowUp || requestedByEditor(ctx, sourceTask))
     && editsDialogue(sourceTask.kind) && branchMatches;
   const autoApply = (requested && !sourceTask.context.reviewAllCuts && body.autoApprove !== false) || (!sourceTask && body.autoApprove === true
     && author.type === "human" && !["suggestion", "alternative"].includes(body.intent ?? ""));

@@ -10,7 +10,7 @@ The decisions sit at the right of the text. Only the primary action (Keep, Apply
 
 In a cut comparison, keep the words on either side of the join visible in Before and After (2026-12-12). When space beside the decisions is tight, shorten the middle of the removed phrase first, then trim the context furthest from the join. If a single word on either side is still too wide, keep the text nearest the join visible in the direction the language reads. The full wording stays available on hover and in the transcript. Keep the explanation below the comparison legible and quieter than After.
 
-Opening a red mark from the review bar (2026-12-10) offers Keep on this card, even for an automatically applied edit in Done. It confirms just the selected decision, closes the card and clears that decision’s red marks. Undo restores the marks and reopens the card with Keep available.
+Opening a red mark from the review bar (2026-12-29) offers Keep only for an edit awaiting review. Keep confirms just the selected decision, closes the card and clears that decision’s red marks. Undo restores the marks and reopens the card with Keep available. An edit in Done offers Revise and Reject from either place.
 
 An edit-free reply or a stopped or failed request opens in this same flat review card above the timeline (2026-12-20): it shows its title, optional status or time, up to two lines of Scarlet’s reply or issue note (expandable on click or Enter), any created-mix links, and **Reply (R)** alongside **Done (D)** — matching a to-do spot — or a quiet **Done** check once moved to Done.
 
