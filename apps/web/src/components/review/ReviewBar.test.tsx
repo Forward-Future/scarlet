@@ -60,7 +60,7 @@ afterEach(async () => {
 it("scrubs the whole video without review controls and follows the mapped video clock", async () => {
   await render({ marks: undefined, timeAt: t => t - 2 });
   expect(slider().getAttribute("aria-label")).toBe("Full video scrubber");
-  expect(host.querySelector(".review-bar-dot, .review-bar-asset, .review-bar-scale, .review-bar-elapsed")).toBeNull();
+  expect(host.querySelector(".review-bar-dot, .review-bar-asset, .review-bar-footer, .review-bar-elapsed")).toBeNull();
   usePlayerStore.getState().setTime(42);
   expect(slider().getAttribute("aria-valuenow")).toBe("40");
   expect(host.querySelector<HTMLElement>(".review-bar-progress > span")!.style.transform).toBe("scaleX(0.4)");
@@ -91,18 +91,18 @@ it.each(["pointerup", "pointercancel", "lostpointercapture"])("keeps the grabber
   expect(slider().hasAttribute("data-pressed")).toBe(false);
 });
 
-it("shows both rows without a label column and keeps B-roll after human approval", async () => {
+it("shows red spans and cut ticks and keeps B-roll after human approval", async () => {
   await render({ timeAt: t => t - 2, assetColor: "#89d2aa" });
   expect(host.textContent).not.toMatch(/To review|B-roll/);
-  expect(slider().getAttribute("aria-description")).toContain("The lower row shows B-roll and graphics.");
-  expect([...host.querySelectorAll<HTMLElement>(".review-bar-dot")].map(el => el.style.left)).toEqual(["200px", "252.5px"]);
+  expect(slider().getAttribute("aria-description")).toContain("Red sections show unseen edits");
+  expect([...host.querySelectorAll<HTMLElement>(".review-bar-dot")].map(el => el.style.left)).toEqual(["200px", "250px", "255px"]);
   expect(host.querySelector<HTMLElement>(".review-bar")!.style.getPropertyValue("--review-asset")).toBe("#89d2aa");
   usePlayerStore.getState().setTime(42);
   expect(slider().getAttribute("aria-valuenow")).toBe("40");
   expect(host.querySelector<HTMLElement>(".review-bar-head")!.style.getPropertyValue("--position")).toBe("40cqw");
   expect(host.querySelector(".review-bar-elapsed")?.textContent).toBe("0:40");
   expect(host.querySelector<HTMLElement>(".review-bar-progress > span")!.style.transform).toBe("scaleX(0.4)");
-  expect([...host.querySelectorAll<HTMLElement>(".review-bar-scale > span")].find(el => el.textContent === "0:40")?.hidden).toBe(true);
+  expect(host.querySelector<HTMLElement>('.review-bar-dot[data-kind="edit"]')!.style.width).toBe("100px");
   await render({ marks: marks.filter(m => m.kind === "asset") });
   expect(host.querySelector(".review-bar-dot")).toBeNull();
   expect(host.querySelector<HTMLElement>(".review-bar-asset")!.style.width).toBe("200px");
@@ -118,7 +118,7 @@ it("previews the closest cut at its join, then the edit or the asset without mov
   await tick();
   expect(frameAt).toHaveBeenLastCalledWith(25.5, false);
   const roll = () => host.querySelector(".review-bar-broll")?.textContent;
-  expect(note()).toBe("2 cuts");
+  expect(note()).toBe("3 edits");
   expect(roll()).toBe("B-roll");
   expect(host.querySelector(".review-bar-time")?.textContent).toBe("0:25");
   await pointer("pointermove", 200);
@@ -302,9 +302,9 @@ it("keeps a subpixel edit clickable and refreshes its hover label after approval
   expect(host.querySelector(".review-bar-broll")?.textContent).toBe("B-roll");
 });
 
-it("scrubs straight through the other rows even when a red dot is aligned with them", async () => {
+it("scrubs above and below the line even over a cut", async () => {
   await render();
-  for (const clientY of [2, 33, 54]) {
+  for (const clientY of [2, 32, 33]) {
     await pointer("pointerdown", 250, { clientY });
     await pointer("pointerup", 250, { clientY });
   }
@@ -312,14 +312,18 @@ it("scrubs straight through the other rows even when a red dot is aligned with t
   expect(select.mock.calls).toEqual([[25], [25], [25]]);
 });
 
-it("clamps the moving clock to the track, including at the end of a multi-hour video", async () => {
+it("keeps a fixed clock and toggles artwork without clearing review marks", async () => {
   await render({ duration: 7200 });
-  const current = host.querySelector<HTMLElement>(".review-bar-elapsed")!;
-  expect(current.style.transform).toContain("(0px,");
   usePlayerStore.getState().setTime(7200);
-  expect(current.textContent).toBe("2:00:00");
-  expect(current.style.transform).toContain("(936px,");
-  expect(host.querySelector<HTMLElement>(".review-bar-scale > span:last-child")?.hidden).toBe(true);
+  expect(host.querySelector(".review-bar-elapsed")?.textContent).toBe("2:00:00");
+  const toggle = host.querySelector<HTMLButtonElement>('[role="switch"]')!;
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  await act(async () => toggle.click());
+  expect(host.querySelector(".review-bar")?.hasAttribute("data-graphics")).toBe(false);
+  expect(host.querySelectorAll(".review-bar-dot")).toHaveLength(3);
+  expect(localStorage.getItem("scarlet.reviewGraphics")).toBe("off");
+  await act(async () => toggle.click());
+  expect(host.querySelector(".review-bar")?.hasAttribute("data-graphics")).toBe(true);
 });
 
 it("keeps the frame, time and B-roll note on the same moment when only the dot snaps to a cut", async () => {

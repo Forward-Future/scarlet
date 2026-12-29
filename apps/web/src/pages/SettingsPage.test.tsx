@@ -1467,7 +1467,7 @@ it("finds the review bar under General and changes the asset color on this compu
   try {
     await act(async () => toggle.click());
     const picker = el.querySelector<HTMLButtonElement>("#review-bar-asset-color")!;
-    expect(picker.textContent).toBe("Gray");
+    expect(picker.textContent).toBe("Green");
     await selectOption(picker, "Sage");
     expect(useUiStore.getState().reviewBarAssetColor).toBe("#89d2aa");
     await selectOption(picker, "Sky");

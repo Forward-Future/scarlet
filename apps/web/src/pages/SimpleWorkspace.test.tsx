@@ -43,7 +43,7 @@ import { selectOption } from "../../test/selectOption";
 const it = partedIt(vitestIt);
 
 /** The message box has its own tests. Here it records what the workspace hands it, and draws the queue it is given. */
-type BoxProps = { onOpenMarked?(frame: MarkedFrame): boolean; onCreated?(task: { id: string }): void; onSent?(): void; tray?: React.ReactNode; targetTag?: string; targetTagNote?: string; targetTime?: number; targetIsPoint?: boolean; onClearTarget?(): void; onRestoreTarget?(): boolean;
+type BoxProps = { onPromptStart?(): (() => void) | undefined; onOpenMarked?(frame: MarkedFrame): boolean; onCreated?(task: { id: string }): void; onSent?(): void; tray?: React.ReactNode; targetTag?: string; targetTagNote?: string; targetTime?: number; targetIsPoint?: boolean; onClearTarget?(): void; onRestoreTarget?(): boolean;
   messageClock?: import("../lib/messageTimestamps").MessageClock; chipClock?: { duration: number; seek(time: number): void }; pausedAt?: import("../components/agent/Composer").PausedAt;
   rewording?: { id: string; text: string; onChange(text: string): void; onSave(text: string, skillIds?: string[]): Promise<void>; onCancel(): void }; welcome?: boolean;
   notes?: import("../components/agent/Composer").NotesTarget };
@@ -1830,6 +1830,34 @@ async function pressReviewBar(clientX: number, clientY = 15) {
   });
 }
 
+it("clears only played sections after a successful message without keeping the edits", async () => {
+  enableReviewBar();
+  withCut();
+  const keep = vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
+  await show();
+  const reds = () => [...container.querySelectorAll<HTMLElement>(".review-bar-dot")].map(e => e.style.left);
+  await act(async () => {
+    usePlayerStore.setState({ playing: true, playbackReady: true, time: 0 });
+    for (const t of [0.5, 1, 1.5, 2, 2.5, 3]) usePlayerStore.getState().setTime(t);
+    usePlayerStore.getState().setTime(3.25, true);
+    usePlayerStore.setState({ scrubGesture: new AbortController().signal });
+    usePlayerStore.getState().setTime(3.5);
+    usePlayerStore.setState({ scrubGesture: undefined });
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    usePlayerStore.getState().setTime(4);
+    hidden.mockRestore();
+    usePlayerStore.setState({ playbackReady: false });
+    usePlayerStore.getState().setTime(4.5);
+    usePlayerStore.getState().setPlaying(false);
+  });
+  expect(reds()).toEqual(["1px", "200px", "1150px"]);
+  const confirm = composer.props?.onPromptStart?.();
+  expect(reds()).toEqual(["1px", "200px", "1150px"]);
+  await act(async () => confirm!());
+  expect(reds()).toEqual(["300px", "1150px"]);
+  expect(keep).not.toHaveBeenCalled();
+});
+
 it("seeks on the full review bar without changing the detailed timeline's zoom or opening an edit in another row", async () => {
   enableReviewBar();
   appliedEdits();
@@ -2122,7 +2150,7 @@ it("keeps a full-video scrubber at every zoom when the review rows are off", asy
   await show();
   const basic = () => container.querySelector('[aria-label="Full video scrubber"]');
   expect(basic()).toBeTruthy();
-  expect(container.querySelector(".review-bar-dot, .review-bar-scale")).toBeNull();
+  expect(container.querySelector(".review-bar-dot, .review-bar-footer")).toBeNull();
   await click(container.querySelector('[aria-label="Zoom in"]')!);
   const zoom = () => container.querySelector(".timeline-zoom-level")!.textContent;
   const before = zoom();
@@ -2137,7 +2165,7 @@ it("keeps a full-video scrubber at every zoom when the review rows are off", asy
   expect(container.querySelector(".timeline-panel .review-bar")).toBeNull();
   await act(async () => useUiStore.getState().setShowReviewBar(false));
   expect(basic()?.getAttribute("aria-valuenow")).toBe("11.5");
-  expect(container.querySelector(".review-bar-dot, .review-bar-scale")).toBeNull();
+  expect(container.querySelector(".review-bar-dot, .review-bar-footer")).toBeNull();
   expect(zoom()).toBe(before);
 });
 

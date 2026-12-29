@@ -2,6 +2,7 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProper
 import { clock } from "../../lib/format";
 import { arrowSeekTime, isComposing, matchStepShortcut } from "../../lib/hotkeys";
 import type { ScrubRelease } from "../../lib/player";
+import { useLocalText } from "../../lib/localChoice";
 import { usePlayerStore } from "../../stores/player";
 import { ScrubPreview, type HoverVideo } from "../player/ScrubPreview";
 import { compactReviewLayout, compactReviewHit, editAtTime, type CompactReviewHit, type CompactReviewRow } from "./compactReviewLayout";
@@ -12,7 +13,7 @@ import "./ReviewBar.css";
 export interface ReviewBarProps {
   version?: string;
   duration: number;
-  /** Omit for a plain scrubber. An empty list still shows the review rows and scale. */
+  /** Omit for a plain scrubber. An empty list still shows the review controls. */
   marks?: readonly ReviewBarMark[];
   /** While a cut is open the player may include removed footage. The overview always uses the working edit. */
   timeAt?(playerTime: number): number;
@@ -33,22 +34,6 @@ function stamp(time: number) {
 }
 
 interface Point { time: number; radius: number; row: CompactReviewRow }
-
-// Leave room for both endpoints, even when the video's length isn't a whole interval.
-function reviewScale(total: number, width: number) {
-  if (!width || !total) return [];
-  const labelWidth = total >= 3600 ? 64 : 40;
-  const spacing = total / Math.max(1, Math.floor(width / (labelWidth + 30)));
-  const step = [1, 2, 5, 10, 15, 30, 60, 120, 180, 240, 300, 600, 900, 1800, 3600]
-    .find(t => t >= spacing) ?? Math.ceil(spacing / 3600) * 3600;
-  const ticks = [{ x: labelWidth / 2, time: 0 }];
-  for (let t = step; t < total; t += step) {
-    const x = width * t / total;
-    if (width - x >= labelWidth * 1.5 + 6) ticks.push({ x, time: t });
-  }
-  if (width >= labelWidth * 2 + 6 && total >= 1) ticks.push({ x: width - labelWidth / 2, time: total });
-  return ticks;
-}
 
 interface Gesture {
   id: number;
@@ -77,7 +62,8 @@ export function ReviewBar({ version, duration, marks: reviewMarks, timeAt, onSee
   const head = useRef<HTMLSpanElement>(null);
   const progress = useRef<HTMLSpanElement>(null);
   const elapsed = useRef<HTMLSpanElement>(null);
-  const scale = useRef<HTMLDivElement>(null);
+  const [graphics, setGraphics] = useLocalText("scarlet.reviewGraphics");
+  const showGraphics = graphics !== "off";
   const cursor = useRef<HTMLSpanElement>(null);
   const readout = useRef<HTMLSpanElement>(null);
   const current = useRef<Gesture | null>(null);
@@ -98,28 +84,16 @@ export function ReviewBar({ version, duration, marks: reviewMarks, timeAt, onSee
   }, [total, basic]);
 
   const layout = useMemo(() => compactReviewLayout(marks, width, total), [marks, width, total]);
-  const ticks = useMemo(() => basic ? [] : reviewScale(total, width), [basic, total, width]);
-  const clockWidth = total >= 3600 ? 64 : 46;
-
   // Keep playback out of React. Only the clock and progress move, even for thousands of edits.
   useLayoutEffect(() => {
     const rail = slider.current, needle = head.current, fill = progress.current, counter = elapsed.current;
     if (!rail || !needle || !fill || !total) return;
-    const labels = Array.from(scale.current?.children ?? []) as HTMLElement[];
     let spoken = Number.NaN;
     const paint = (time: number, exact: boolean) => {
       const at = timelinePosition(time, 0, total, timeAt);
       const fraction = at / total;
       needle.style.setProperty("--position", `${fraction * 100}cqw`);
       fill.style.transform = `scaleX(${fraction})`;
-      if (counter) {
-        const left = Math.max(0, Math.min(width - clockWidth, width * fraction - clockWidth / 2));
-        counter.style.transform = `translate3d(${left}px, 0, 0)`;
-        ticks.forEach(({ x }, i) => {
-          const obscured = Math.abs(x - left - clockWidth / 2) < clockWidth + 3;
-          if (labels[i]!.hidden !== obscured) labels[i]!.hidden = obscured;
-        });
-      }
       if (exact || Math.floor(at) !== Math.floor(spoken)) {
         if (counter) counter.textContent = clock(at);
         rail.setAttribute("aria-valuenow", String(at));
@@ -131,7 +105,7 @@ export function ReviewBar({ version, duration, marks: reviewMarks, timeAt, onSee
     return usePlayerStore.subscribe((now, before) => {
       if (now.time !== before.time || now.playing !== before.playing) paint(now.time, !now.playing || now.seeks !== before.seeks);
     });
-  }, [timeAt, total, width, clockWidth, ticks]);
+  }, [timeAt, total, basic]);
 
   useLayoutEffect(() => () => {
     if (current.current) release(current.current);
@@ -139,8 +113,8 @@ export function ReviewBar({ version, duration, marks: reviewMarks, timeAt, onSee
   }, []);
 
   const bars = useMemo(() => <>
-    {layout.dots.map(({ x, marks }) => <i key={x} className="review-bar-dot" data-kind={marks[0]!.kind}
-      style={{ left: x }} />)}
+    {layout.edits.map(({ x, width, mark }, index) => <i key={index} className="review-bar-dot" data-kind={mark.kind}
+      style={{ left: x, width }} />)}
     {layout.blocks.map(({ x, width }) => <i key={x} className="review-bar-asset" style={{ left: x, width }} />)}
   </>, [layout]);
 
@@ -180,7 +154,7 @@ export function ReviewBar({ version, duration, marks: reviewMarks, timeAt, onSee
     const time = width ? total * Math.max(0, Math.min(1, (e.clientX - left) / width)) : 0;
     const y = e.clientY - top;
     return { time, radius: e.pointerType === "touch" ? 9 : 6,
-      row: y >= 8 && y < 25 ? "edit" : y >= 25 && y < 42 ? "asset" : "scrub" };
+      row: y >= 11 && y < 30 ? "edit" : y < 11 ? "asset" : "scrub" };
   };
   const preview = (e: PointerEvent<HTMLDivElement>) => {
     if (e.pointerType === "touch" || e.buttons || current.current) return;
@@ -227,7 +201,7 @@ export function ReviewBar({ version, duration, marks: reviewMarks, timeAt, onSee
   };
 
   const kind = hover?.isCutsOnly ? "cut" : "edit";
-  return <div className="review-bar" data-basic={basic || undefined} style={{ "--review-asset": assetColor } as CSSProperties}>
+  return <div className="review-bar" data-basic={basic || undefined} data-graphics={showGraphics || undefined} style={{ "--review-asset": assetColor } as CSSProperties}>
     <ScrubPreview hoverOnMoveOnly frameVersion={version} duration={total} frameAt={frameAt} hoverVideo={hoverVideo}
       suspended={pressed} pin={hover?.pin}
       note={<span className="review-bar-caption">
@@ -237,7 +211,7 @@ export function ReviewBar({ version, duration, marks: reviewMarks, timeAt, onSee
       </span>}>
       <div ref={slider} className="review-bar-slider" role="slider" aria-label={basic ? "Full video scrubber" : "Review bar"} tabIndex={0}
         aria-description={basic ? "Use the arrow keys to seek through the whole video."
-          : "Red dots show edits to review. The lower row shows B-roll and graphics. Use the arrow keys to seek and Enter to open an edit at the playhead."}
+          : "Red sections show unseen edits and ticks mark cuts. Use the arrow keys to seek and Enter to open an edit at the playhead."}
         aria-valuemin={0} aria-valuemax={total} data-pressed={pressed || undefined} data-actionable={!!hover?.target?.open || undefined}
         onPointerLeave={clearHover}
         onPointerDown={e => {
@@ -285,17 +259,18 @@ export function ReviewBar({ version, duration, marks: reviewMarks, timeAt, onSee
         }}>
         <div className="review-bar-track" aria-hidden="true">
           <span className="review-bar-progress"><span ref={progress} /></span>
-          {!basic && <>
-            {bars}
-            <div ref={scale} className="review-bar-scale">
-              {ticks.map(({ time, x }) => <span key={time} style={{ left: x }}>{clock(time)}</span>)}
-            </div>
-          </>}
+          {!basic && bars}
           <span ref={cursor} className="review-bar-cursor" hidden />
           <span ref={head} className="review-bar-head" />
-          {!basic && <span ref={elapsed} className="review-bar-elapsed" style={{ width: clockWidth }} />}
         </div>
       </div>
     </ScrubPreview>
+    {!basic && <div className="review-bar-footer">
+      <span><span ref={elapsed} className="review-bar-elapsed" /> / {clock(total)}</span>
+      <button type="button" role="switch" aria-checked={showGraphics} title="Show motion graphics and B-roll"
+        onClick={() => setGraphics(showGraphics ? "off" : null)}>
+        Motion graphics<i aria-hidden="true" />
+      </button>
+    </div>}
   </div>;
 }

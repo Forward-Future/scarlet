@@ -1195,7 +1195,7 @@ it("fits the monitor to the video window and places play, speed, and full screen
       else await drawPlayerFormat(undefined, mode);
       expect(!!container.querySelector(".monitor-source")).toBe(mode === "source");
       expect(container.querySelector(".watch-viewport > .review-bar")).toBeTruthy();
-      expect(!!container.querySelector(".review-bar-scale")).toBe(mode === "review");
+      expect(!!container.querySelector(".review-bar-footer")).toBe(mode === "review");
       const size = getComputedStyle(container.querySelector(".watch-monitor")!);
       examples.push({ aspect: width / height, markup: container.innerHTML,
         fillsMonitor: size.width === "100%" && size.height === "100%" });

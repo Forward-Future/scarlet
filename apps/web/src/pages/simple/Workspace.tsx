@@ -9,6 +9,7 @@ import { ChatRail } from "../../components/shell/ChatRail";
 import { appliedReviewChange, makeTimeMap, planPlaybackSegments, timelineDuration, type Change, type CutAssessment, type Note, type TimeRange } from "@scarlet/timeline";
 import { filterBranchReview, editRevisionCount, isAddRequest, isAsideTask, fullRenderContext, isProjectEditTask, isRejectRequest, isWatchReviewCheck, mapSpotAcrossTimelines, matchesEdit, locatedSpot, requestText, taskSpotRange, threadEditList, type EditRef, type LearningDecision, type Task, type ThreadEdit } from "@scarlet/shared";
 import { timelineCues } from "./timelineCues";
+import { ReviewHistory } from "../../components/review/reviewHistory";
 import { reviewBarMarks } from "../../components/review/reviewBarMarks";
 import { useReviewed, useRevising, useThreadEdits } from "../../components/review/threadEditState";
 import { QueueInChat, useRewordingHold, type QueuedRequest } from "../../components/chat/QueueInChat";
@@ -2364,6 +2365,8 @@ export function Workspace() {
   };
   const latestActions = useRef(actions);
   latestActions.current = actions;
+  const reviewHistory = useMemo(() => new ReviewHistory(`scarlet.reviewHistory.v1/${activeDevice || "local"}/${current.id}/${doneVersion}`),
+    [current.id, doneVersion, activeDevice]);
   const reviewMarks = useMemo(() => {
     // A save can arrive before its timeline. Keep the marks for the video still on screen.
     if (!showReviewBar || !timeline || !head) return undefined;
@@ -4348,7 +4351,7 @@ export function Workspace() {
   };
   const { askedSubject, askedTimeline } = questionAids(activeAskedTask, replyThread, askedInfo);
   const conversationAids = questionAids(conversationQuestion, conversation, conversationAskedInfo);
-  const composer = <WorkspaceComposer newRequestHint="Describe an edit or ask a question…" key={JSON.stringify([current.id, replyTo])} {...composerProps}
+  const composer = <WorkspaceComposer onPromptStart={reviewHistory.atSend} newRequestHint="Describe an edit or ask a question…" key={JSON.stringify([current.id, replyTo])} {...composerProps}
     chipClock={chipClock}
     // The box names the cut or edit it talks to as its row does: the row that's open draws itself on the box's line.
     aimSlot={aimMatches && itemThread && aimedAt ? setAimHost : undefined}
@@ -4523,7 +4526,7 @@ export function Workspace() {
                   onClick={() => { openDraft(current.id, answerDraft); useUiStore.getState().focusComposer(); }}>
                   Answer “{pendingQuestion.question}”
                 </button>}
-              {conversation && <WorkspaceComposer key={draftThread} newEdit={false} conversation thread={conversation} selectedEdit={conversationTarget}
+              {conversation && <WorkspaceComposer onPromptStart={reviewHistory.atSend} key={draftThread} newEdit={false} conversation thread={conversation} selectedEdit={conversationTarget}
                 chipClock={chipClock}
                 promptSuggestion={promptSuggestion} transfer={transfer}
                 onOpenMarked={returnToMarked} onSendingAnswer={setSendingAnswer} pausedAt={pausedAt} onSent={() => setPausedAt(draftThread)}
@@ -4553,6 +4556,7 @@ export function Workspace() {
           {/* An applied cut plays on the version before it, where the working cut's times don't hold, and a suggestion's
               dots are all its own: neither has dots beside its band. */}
           <CutPreview simple={{ markReview, seekFromMessage, seekFromTranscript, typedTimes, displayClock, expandedCut, hasTopHeader: notesMode,
+            reviewHistory,
             reviewMarks: onWorkingClock || displayClock || expandedCut || previewVersion === head ? reviewMarks : undefined,
             notice: notesMode ? <NoteSavedNotice saved={noteSaved} boxBusy={written || speaking || !!rewordingItem} onEditInstead={saved => void editInsteadOfNote(saved)} onBackToEdit={backToVideo} onDone={() => setNoteSaved(undefined)} />
               : afterFallback && !source ? <div className="cut-fallback-notice" role="status">

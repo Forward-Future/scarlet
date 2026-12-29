@@ -40,6 +40,7 @@ import { Player } from "../components/player/Player";
 import { cutFrameUrl, firstVideoPoster, interactiveFrameUrl, scrubFrameUrl } from "../components/review/thumbs";
 import { EditBeforePreview, useEditBefore, type BeforePlayback } from "../components/review/EditBeforePreview";
 import { useApprovalComparison } from "../components/review/SideBySideComparison";
+import { useUnseenMarks, type ReviewHistory } from "../components/review/reviewHistory";
 import { ReviewBar } from "../components/review/ReviewBar";
 import type { ReviewBarMark } from "../components/review/reviewBarMarks";
 import type { TimelineCue } from "../components/review/TimelineActivity";
@@ -188,7 +189,8 @@ interface PreviewProps {
     notice?: ReactNode;
     /** Translates displayed-timeline times to the working video's clock when showing an earlier version with cuts expanded. */
     displayClock?: TimelineDisplayClock;
-    /** Only show review rows on the working video's clock. Every preview has a scrubber. */
+    reviewHistory?: ReviewHistory;
+    /** Only show review marks on the working video's clock. Every preview has a scrubber. */
     reviewMarks?: ReviewBarMark[];
     expandedCut?: ExpandedCut };
   /**
@@ -585,6 +587,10 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
   // The next edit can carry the same request number, so a stretch left behind would play as its passage.
   useLayoutEffect(() => { if (!selectedEdit) setReach(undefined); }, [selectedEdit]);
   const playingBefore = before && !framing;
+  const watchingWorkingVideo = active && !covered && visible && playable && !playingBefore && !framing && !source
+    && !showBefore && !pausedForJoin && (showAfter ? joined?.version === shownCut.head : cut);
+  const unseenMarks = useUnseenMarks(simple.reviewHistory, simple.reviewMarks, shownCut.timeline,
+    watchingWorkingVideo, simple.displayClock?.toDisplay);
   const [expanded, setExpanded] = useState(false);
   const [reviewHost, setReviewHost] = useState<HTMLDivElement | null>(null);
   const [wideMonitor, setWideMonitor] = useState(false);
@@ -1178,7 +1184,7 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
         {/* Keep the overview's preview decoder outside the monitor and independent of the zoomed timeline. */}
         {hasPreview &&
           <ReviewBar key={timelineSubject} version={workingOverview ? shownCut.timeline?.version : source?.id ?? draftVersion}
-            marks={expanded || source ? undefined : simple.reviewMarks} duration={overviewDuration} timeAt={simple.displayClock?.toDisplay}
+            marks={expanded || source ? undefined : unseenMarks} duration={overviewDuration} timeAt={simple.displayClock?.toDisplay}
             frameAt={workingOverview ? overviewFrame : frameAt} hoverVideo={simple.displayClock ? undefined : hoverVideo}
             assetColor={assetColor} fps={fps} onSeek={t => seekFull(overviewTime(t))} onSelectTime={t => selectTime(overviewTime(t))}
             onScrubStart={scrubStart} />}

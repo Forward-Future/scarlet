@@ -157,6 +157,8 @@ interface ComposerProps {
   askedTimeline?: QuestionTimeline;
   /** Specific waiting question task to display/answer when a thread has multiple open questions. */
   askedTask?: Task | null;
+  /** Snapshot review progress at Send. Only apply it when the prompt succeeds. */
+  onPromptStart?(): (() => void) | undefined;
   /** A typed answer keeps its draft until the engine acknowledges the send. */
   onSendingAnswer?(taskId?: string): void;
   /** Move a submitted edit while the request is in flight. Clear it on success or failure. */
@@ -175,7 +177,7 @@ interface ComposerProps {
   fromNote?: Note;
   selectedEdit?: AgentContext; onClearSelectedEdit?(): void; thread?: Thread; onCreated?(task: Task): void; onSent?(): void; modelPicker?: boolean }
 
-function ComposerBox({ project, conversation, transfer, newRequestHint, thread, onCreated, onSent, selectedEdit, onClearSelectedEdit, modelPicker = true, targetTag, targetTagNote, targetIsPoint, onClearTarget, onRestoreTarget, rewording, messageClock, currentFrame, onPickTarget, onOpenMarked, pausedAt, targetTime, aimSlot, chipClock, onOpenAsked, askedSubject, askedTimeline, askedTask, onSendingAnswer, onSendingRevision, welcome, suggestSkills, promptSuggestion, dropTarget = true, notes, fromNote }: ComposerProps & { project: Project }) {
+function ComposerBox({ project, conversation, transfer, newRequestHint, thread, onCreated, onSent, selectedEdit, onClearSelectedEdit, modelPicker = true, targetTag, targetTagNote, targetIsPoint, onClearTarget, onRestoreTarget, rewording, messageClock, currentFrame, onPickTarget, onOpenMarked, pausedAt, targetTime, aimSlot, chipClock, onOpenAsked, askedSubject, askedTimeline, askedTask, onPromptStart, onSendingAnswer, onSendingRevision, welcome, suggestSkills, promptSuggestion, dropTarget = true, notes, fromNote }: ComposerProps & { project: Project }) {
   const media = useProjectStore(s => s.current?.media);
   const createTask = useProjectStore((s) => s.createTask);
   const createNote = useProjectStore((s) => s.createNote);
@@ -541,6 +543,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
         const { note } = await createNote(project.id, { mediaId: notes.mediaId, ...noteAt(), text, ...(head && { version: head }) });
         notes.onSaved?.(note, text);
       } else {
+        const confirmReview = onPromptStart?.();
         // Capture the files at Send, even if looking up a command or finishing an upload takes a while.
         const [skillIds, styleGuideIds, { files, drawn, mediaIds, named, done }] = await Promise.all([
           commandSkillIds(draft), commandStyleGuideIds(draft), filesFor(),
@@ -549,6 +552,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
         const requestDoubleCheck = canDoubleCheckRef.current && doubleCheck && !noteMode && !question;
         done(await send(withReplyQuote([text, ...named].join(" "), replyQuote), displayAnchor, skillIds, files, drawn, styleGuideIds, mediaIds,
           requestDoubleCheck ? { ...opts, doubleCheck: true } : opts));
+        confirmReview?.();
         if (requestDoubleCheck) setDoubleCheck(false);
       }
       clearSentDraft(owner, { agentDraft: draft, agentContext: context, replyQuote });
@@ -579,11 +583,13 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
     if (owner) outgoing.set(owner, context);
     if (question) onSendingAnswer?.(question.id);
     try {
+      const confirmReview = onPromptStart?.();
       // The words are Scarlet's: a slash in them that names no skill doesn't hold the answer back.
       const [skillIds, styleGuideIds, { files, drawn, mediaIds, named, done }] = await Promise.all([
         commandSkillIds(choice).catch(() => undefined), commandStyleGuideIds(choice), filesFor(),
       ]);
       done(await send([choice, ...named].join(" "), displayAnchor, skillIds, files, drawn, styleGuideIds, mediaIds));
+      confirmReview?.();
       if (!replyQuote && (!draft.trim() || (rangeInWords && draft.trim() === markedWords))) clearSentDraft(owner, { agentDraft: draft, agentContext: context });
       if (boxIsFree()) onSent?.();
     } catch (e) {

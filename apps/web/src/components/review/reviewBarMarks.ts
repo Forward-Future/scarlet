@@ -9,6 +9,7 @@ export type ReviewBarMark = {
   label: string;
   kind: "asset" | "cut" | "edit";
   edit?: ThreadEdit;
+  partKey?: string;
   open?: () => void;
 };
 
@@ -78,9 +79,10 @@ export function reviewBarMarks({ timeline, media, threads, reviews, open }: Revi
     const removed = edit.beforeCut?.removed;
     const parts = edit.affected ?? [{ ...editStretch(edit), kind: removed ? "cut" : edit.kind,
       removedSeconds: removed && removed.end - removed.start }];
-    for (const part of parts) {
+    for (const [index, part] of parts.entries()) {
       // A single approval can cover distant moments. Play the part the editor actually picked.
-      const target = { edit, label, open: open && (parts.length > 1
+      const partKey = `${editKey(edit)}/${edit.affected?.[index]?.changeId ?? ""}/${index}`;
+      const target = { edit, label, partKey, open: open && (parts.length > 1
         ? () => open(thread, edit, { start: part.start, end: part.end }) : () => open(thread, edit)) };
       if (part.kind === "cut" && part.start === part.end) {
         const seconds = part.removedSeconds;
