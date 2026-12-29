@@ -208,6 +208,13 @@ pub async fn run_agent(mut opts: RunOptions) -> RunResult {
         // Claude Code, pointed at the provider. It takes no effort or speed of Claude's.
         _ if provider => match provider_env.unwrap_or_else(|| Err(format!("no runner for agent \"{}\"", opts.agent))) {
             Ok(env) => {
+                if opts.mcp.env.contains_key("SCARLET_IMAGE_GENERATION") {
+                    let input = serde_json::json!({
+                        "model": opts.model, "agent": opts.agent, "mcp": opts.mcp.env,
+                        "url": env.get("ANTHROPIC_BASE_URL"), "token": env.get("ANTHROPIC_AUTH_TOKEN"),
+                    });
+                    return super::runner_opencode::run_engine_client(opts, "image-run", input, "image generation").await;
+                }
                 opts.env = workspace_env(&env);
                 (opts.effort, opts.service_tier) = (None, None);
                 super::runner_claude::run_claude(opts).await

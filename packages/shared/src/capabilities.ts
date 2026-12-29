@@ -286,7 +286,8 @@ type SignedInAgent = {
   loggedIn?: boolean;
   model?: string;
   models?: string[];
-  modelOptions?: Record<string, { inputModalities?: string[] }>;
+  modelLabels?: Record<string, string>;
+  modelOptions?: Record<string, Pick<ModelOptions, "inputModalities" | "outputModalities" | "imageGeneration">>;
 };
 
 function inputsFor(a: SignedInAgent, model: string | undefined) {
@@ -415,6 +416,7 @@ export function chooseWatcher(agents: ReadonlyArray<SignedInAgent>, setting: Med
 /** These generators run inside the provider. Their names aren't session model IDs. */
 export const IMAGE_GENERATORS = [
   { agent: "gemini", label: "Nano Banana" },
+  { agent: "codex", label: "GPT Image" },
 ] as const;
 
 export function imageGeneratorForAgent(agent: string | undefined) {
@@ -470,24 +472,44 @@ export type ImageGenerateResult =
   | { state: "failed"; error: string; by: Listener }
   | { state: "unavailable"; reason: string };
 
-/** A generator appears once, even across several chat models or signed-in computers. */
-export function imageGenerationModels(agents: readonly SignedInAgent[]): Listener[] {
-  return IMAGE_GENERATORS.filter(g => agents.some(a => a.id === g.agent && a.installed && a.loggedIn !== false));
+/** A built-in generator can have several session models. Never infer generation from image input. */
+function generatorSessions(a: SignedInAgent) {
+  const models = [...new Set([a.model, ...(a.models ?? [])].filter((m): m is string => !!m))];
+  return (models.length ? models : [undefined]).filter(m =>
+    a.modelOptions?.[m ?? ""]?.imageGeneration ?? (a.id === "gemini"));
 }
 
-/** The session calls the built-in generator. Honor older settings that explicitly picked a session model. */
+export function imageGenerationModels(agents: readonly SignedInAgent[]): Listener[] {
+  const usable = agents.filter(a => a.installed && a.loggedIn !== false);
+  const choices: Listener[] = IMAGE_GENERATORS.filter(g => usable.some(a => a.id === g.agent && generatorSessions(a).length));
+  const seen = new Set<string>();
+  for (const a of usable) {
+    if (!["openrouter", "custom", "lmstudio"].includes(a.id)) continue;
+    for (const [model, options] of Object.entries(a.modelOptions ?? {})) {
+      if (!options.outputModalities?.includes("image") || seen.has(a.id + ":" + model)) continue;
+      seen.add(a.id + ":" + model);
+      choices.push({ agent: a.id, model, label: a.modelLabels?.[model] ?? model });
+    }
+  }
+  return choices;
+}
+
+/** Direct API models require an explicit pick. Older settings may pin the session behind a built-in. */
 export function chooseImageGenerator(agents: readonly SignedInAgent[], setting: MediaModelSetting = "auto"): Listener | undefined {
   const key = mediaModelKey(setting);
   if (key === "off") return undefined;
-  const generators = imageGenerationModels(agents);
-  const generator = key === "auto" ? generators[0] : generators.find(g => key.startsWith(g.agent + ":"));
-  if (!generator) return undefined;
+  const choices = imageGenerationModels(agents);
+  const generator = choices.find(g => !g.model && (key === "auto" || key.startsWith(g.agent + ":")));
+  if (!generator) return selectedHelper(choices, setting);
   const pinned = key === "auto" || key === listenerKey(generator) ? undefined : key.slice(generator.agent.length + 1);
-  const host = agents.find(a => a.id === generator.agent && a.installed && a.loggedIn !== false &&
-    (pinned === undefined || a.model === pinned || a.models?.includes(pinned)));
-  if (!host) return undefined;
-  const runner = pinned ?? host.model ?? host.models?.[0];
-  return withTuning(runner ? { ...generator, model: runner } : generator, setting);
+  for (const a of agents) {
+    if (a.id !== generator.agent || !a.installed || a.loggedIn === false) continue;
+    const sessions = generatorSessions(a);
+    if (!sessions.length || (pinned !== undefined && !sessions.includes(pinned))) continue;
+    const model = pinned ?? sessions[0];
+    return withTuning(model ? { ...generator, model } : generator, setting);
+  }
+  return undefined;
 }
 
 export function agentCapabilities(agent: string | undefined, override?: Partial<AgentCapabilities> | string, model?: string, inputs?: readonly string[]): AgentCapabilities {

@@ -855,7 +855,23 @@ function buildWatchCheckParts(check: NonNullable<PromptContext["watchCheck"]>, c
   return { systemPrompt, contextMessage };
 }
 
-function buildImageGenerateParts(job: NonNullable<PromptContext["imageGenerate"]>, prefix: string): PromptParts {
+function buildImageGenerateParts(job: NonNullable<PromptContext["imageGenerate"]>, prefix: string, agent?: string): PromptParts {
+  if (agent === "codex") {
+    return {
+      systemPrompt: [
+        "Generate one image for Scarlet with your built-in image generation tool (image_gen).",
+        job.references?.length ? `Call \`${prefix}image_prepare_references\` first and use the returned reference images.` : "",
+        `Call \`${prefix}image_submit\` with the exact saved path from the generator. If generation fails, say why. Do not run shell commands.`,
+      ].filter(Boolean).join(" "),
+      contextMessage: [
+        job.prompt,
+        job.aspectRatio && `Aspect ratio: ${job.aspectRatio}`,
+        job.transparent && "Use a genuine transparent RGBA PNG background.",
+        ...(job.references ?? []).map((ref, i) => ref.note && `Reference ${i + 1}: ${ref.note}`),
+      ].filter(Boolean).join("\n"),
+    };
+  }
+  if (agent && agent !== "gemini") return { systemPrompt: "", contextMessage: job.prompt };
   const hasRefs = Boolean(job.references?.length);
   const systemPrompt = [
     "# You are generating or editing one image for Scarlet, a video editor",
@@ -1120,7 +1136,7 @@ export function buildPromptParts(ctx: PromptContext): PromptParts {
   if (ctx.areaCheck) return buildAreaCheckParts(ctx.areaCheck, ctx.capabilities?.toolPrefix ?? "");
   if (ctx.watchCheck) return buildWatchCheckParts(ctx.watchCheck, ctx.capabilities ?? taskCapabilities(ctx.task));
   if (ctx.listenCheck) return buildListenCheckParts(ctx.listenCheck, ctx.capabilities ?? taskCapabilities(ctx.task));
-  if (ctx.imageGenerate) return buildImageGenerateParts(ctx.imageGenerate, ctx.capabilities?.toolPrefix ?? "");
+  if (ctx.imageGenerate) return buildImageGenerateParts(ctx.imageGenerate, ctx.capabilities?.toolPrefix ?? "", ctx.task?.agent);
 
   // ---- Static / library-stable prefix (systemPrompt) ----
   const evidenceOnly = ctx.task?.context?.evidenceOnly;

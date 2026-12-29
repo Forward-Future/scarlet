@@ -555,6 +555,9 @@ impl HostRuntime {
 
         let model = task.model.clone().or_else(|| self.models.get(&task.agent).cloned());
         let mut mcp = self.mcp.spec(api.base(), api.token(), &task.project_id, Some(&task.id), &task.agent, model.as_deref(), &work_dir);
+        if task.kind == "image_generate" {
+            mcp.env.insert("SCARLET_IMAGE_GENERATION".into(), "1".into());
+        }
         if let Some(started_at) = &task.started_at {
             mcp.env.insert("SCARLET_TASK_STARTED_AT".into(), started_at.clone());
         }

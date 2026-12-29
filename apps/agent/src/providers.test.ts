@@ -186,6 +186,32 @@ describe("detecting the providers", () => {
     expect(await detectLmStudio(LMSTUDIO, fakeFetch({}))).toEqual({ id: "lmstudio", installed: false });
   });
 
+  it("recognizes the official image family only on OpenAI and checks other catalogs for image output", async () => {
+    const model = "gpt-image-sample";
+    const data = [{ id: model }, { id: "sample-reader", input_modalities: ["image"] }, { id: "sample-maker", outputModalities: ["image"] }];
+    const official = "https://api.openai.com";
+    for (const url of [official, CUSTOM]) {
+      const result = await detectCustom(url, "sample", fakeFetch({ [url + "/v1/models"]: { data } }));
+      expect(result.modelOptions?.[model]?.outputModalities).toEqual(url === official ? ["image"] : undefined);
+      expect(result.modelOptions?.["sample-maker"]?.outputModalities).toEqual(["image"]);
+      expect(result.modelOptions?.["sample-reader"]?.outputModalities).toBeUndefined();
+    }
+  });
+
+  it("keeps image-only providers usable without offering their models for chat", async () => {
+    const found = await detectProviders(resolveProviders(undefined, { OPENROUTER_API_KEY: "sample" }), fakeFetch({
+      "https://openrouter.ai/api/v1/models?output_modalities=image": { data: [
+        { id: "sample-model", name: "Maker", architecture: { output_modalities: [" Image "] } },
+        { id: "reader", input_modalities: ["image"] },
+      ] },
+      "https://openrouter.ai/api/v1/key": {},
+    }), false);
+    const [provider] = claimableAgents(found);
+    expect(provider?.models).toEqual([]);
+    expect(provider?.modelOptions?.["sample-model"]?.outputModalities).toEqual(["image"]);
+    expect(provider?.modelOptions?.reader).toBeUndefined();
+  });
+
   it("lists OpenRouter's tool models with their names and checks the key, sending it only in the header", async () => {
     const seen: Array<{ url: string; init?: RequestInit }> = [];
     const models = { data: [{ id: "anthropic/claude-sonnet-4", name: "Anthropic: Claude Sonnet 4" }, { id: "qwen/qwen3-coder:free", name: "Qwen3 Coder (free)" }, { id: "bad id", name: "Bad" }] };

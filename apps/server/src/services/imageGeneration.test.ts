@@ -1,3 +1,4 @@
+import { runAgent } from "@scarlet/agent";
 import { deflateSync } from "node:zlib";
 import fs, { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
@@ -5,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createProject } from "@scarlet/timeline";
-import { AgentId, ATTEMPT_HEADER, harnessGeneratesImages, TASK_HEADER, wellFormed, type AgentAvailability, type AgentHost, type Task } from "@scarlet/shared";
+import { ATTEMPT_HEADER, TASK_HEADER, wellFormed, type AgentAvailability, type AgentHost, type Task } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import type { Ctx } from "../context.js";
@@ -162,7 +163,7 @@ describe("generateImageFor end-to-end lifecycle", () => {
 
   it.each(["default", "first"])("runs with the chosen options for %s and keeps polling tied to the original job", async selection => {
     const parent = editTask();
-    const id = AgentId.options.find(harnessGeneratesImages)!;
+    const id = "gemini";
     const host = hostWith([{ id: parent.agent, installed: true }, { id, installed: true, model: "first",
       modelOptions: { first: { efforts: [{ id: "a" }], speeds: [{ id: "b" }] } } }]);
     const model = `${id}:${selection}`;
@@ -209,6 +210,71 @@ describe("generateImageFor end-to-end lifecycle", () => {
       expect(held.size).toBe(2);
       expect((await readFile((await readGeneratedImage(ctx, claude.projectId, started.jobId)).path)).equals(png)).toBe(true);
     } finally { publish.mockRestore(); syncBuiltinESMExports(); }
+  });
+
+  it("sends the Codex job only to a computer with the image tool", async () => {
+    const parent = editTask();
+    const codex = { id: "codex" as const, installed: true, models: ["sample-model"] };
+    const old = hostWith([codex]);
+    const host = hostWith([{ id: "claude", installed: true }, { ...codex,
+      modelOptions: { "sample-model": { efforts: [], speeds: [], imageGeneration: true } },
+    }]);
+    ctx.repos.settings.update({ imageGeneration: "codex:default" });
+    claimTask(ctx, host, parent.id);
+    const started = await generateImageFor(ctx, parent.id, { prompt: "Blue star" }, 0);
+    expect(started).toMatchObject({ state: "generating", by: { agent: "codex", label: "GPT Image" } });
+    expect(claimTask(ctx, old, undefined, [], undefined, ["codex"])).toBeNull();
+    const job = claimTask(ctx, host, undefined, [], undefined, ["codex"])!;
+    expect(job.model).toBe("sample-model");
+    const prompt = taskPrompt(ctx, job, { workDir: "/tmp/run" });
+    expect(prompt.systemPrompt).toContain("image_submit");
+    expect(prompt.systemPrompt).not.toContain("invoke_subagent");
+    expect(prompt.workspace).toBeFalsy();
+  });
+
+  it.each(["custom", "openrouter"] as const)("runs a direct %s image model without a chat session", async agent => {
+    const model = "sample/model:one";
+    const host = hostWith([{ id: "claude", installed: true }, {
+      id: agent, installed: true, loggedIn: true, models: [], modelLabels: { [model]: "Maker" },
+      modelOptions: { [model]: { efforts: [], speeds: [], outputModalities: ["image"] } },
+    }]);
+    ctx.repos.settings.update({ imageGeneration: agent + ":" + model });
+    const parent = editTask();
+    claimTask(ctx, host, parent.id);
+    const started = await generateImageFor(ctx, parent.id, { prompt: "Blue star" }, 0);
+    if (started.state !== "generating") throw new Error("expected a job");
+    expect(started.by.label).toBe("Maker");
+    const job = claimTask(ctx, host, undefined, [], undefined, [agent])!;
+    expect(job).toMatchObject({ model, outputModalities: ["image"] });
+    const png = makeTestPng(10, 8, 255);
+    const requests: Array<{ url: string; headers: Headers; body: unknown }> = [];
+    const provider = "https://sample.example";
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      if (String(url).startsWith("http://localhost/")) return workspace.app.request(String(url), init);
+      requests.push({ url: String(url), headers: new Headers(init?.headers), body: JSON.parse(String(init?.body)) });
+      const data = png.toString("base64");
+      return Response.json(agent === "custom" ? { data: [{ b64_json: data }] } :
+        { choices: [{ message: { images: [{ image_url: { url: "data:image/png;base64," + data } }] } }] });
+    });
+    try {
+      const result = await runAgent({
+        agent, model, cwd: dataDir, onEvent() {}, instruction: "", systemPrompt: "",
+        env: { OPENROUTER_API_KEY: "sample", SCARLET_CUSTOM_URL: provider, SCARLET_CUSTOM_API_KEY: "sample" },
+        mcp: { command: "", args: [], env: {
+          SCARLET_IMAGE_GENERATION: "1", SCARLET_SERVER: "http://localhost", SCARLET_TOKEN: accessToken(ctx),
+          SCARLET_TASK: job.id, SCARLET_TASK_STARTED_AT: job.startedAt!, SCARLET_PROJECT: job.projectId,
+        } },
+      });
+      expect(result).toMatchObject({ ok: true });
+      expect(requests).toHaveLength(1);
+      expect(requests[0]?.url).toBe(agent === "custom" ? provider + "/v1/images/generations" : "https://openrouter.ai/api/v1/chat/completions");
+      expect(requests[0]?.headers.get("authorization")).toBe("Bearer sample");
+      expect(requests[0]?.body).toMatchObject(agent === "custom" ? { model, prompt: "Blue star" } : { model, modalities: ["image"] });
+      const saved = await readGeneratedImage(ctx, parent.projectId, started.jobId);
+      expect(await readFile(saved.path)).toEqual(png);
+    } finally {
+      fetch.mockRestore();
+    }
   });
 
   it("spawns an image_generate helper task with references, accepts verified submission, deduplicates, and supports again", async () => {

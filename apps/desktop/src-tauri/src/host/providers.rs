@@ -612,6 +612,7 @@ pub fn settings_env(agent: &str, env: &HashMap<String, String>) -> Option<BTreeM
 pub struct Found {
     pub models: Vec<(String, String)>,
     pub inputs: BTreeMap<String, Vec<String>>,
+    pub images: BTreeMap<String, (String, Vec<String>)>,
     pub version: Option<String>,
     pub signed_in: bool,
     pub keyed: bool,
@@ -631,6 +632,21 @@ fn input_modalities(value: Option<&Value>, ollama: bool) -> Vec<String> {
         }
     }
     inputs
+}
+
+fn image_models(list: &Value) -> BTreeMap<String, (String, Vec<String>)> {
+    let mut result = BTreeMap::new();
+    for entry in list.get("data").and_then(Value::as_array).into_iter().flatten() {
+        let Some(id) = entry.get("id").and_then(Value::as_str).filter(|id| valid_model_id(id)) else { continue };
+        let mut outputs = input_modalities(entry.get("output_modalities").or_else(|| entry.get("outputModalities")), false);
+        if outputs.is_empty() {
+            outputs = input_modalities(entry.pointer("/architecture/output_modalities"), false);
+        }
+        if !outputs.iter().any(|m| m == "image") { continue; }
+        let name = entry.get("display_name").or_else(|| entry.get("name")).and_then(Value::as_str).unwrap_or(id);
+        result.insert(id.into(), (name.into(), outputs));
+    }
+    result
 }
 
 fn listed_inputs(list: &Value, studio: bool) -> BTreeMap<String, Vec<String>> {
@@ -741,13 +757,23 @@ pub fn availability(id: &str, found: Option<Found>, model: Option<&String>) -> A
         if !valid_model_id(&m) || labels.contains_key(&m) {
             continue;
         }
-        ids.push(m.clone());
+        if !found.images.get(&m).is_some_and(|(_, outputs)| !outputs.iter().any(|o| o == "text")) {
+            ids.push(m.clone());
+        }
         let mut entry = json!({ "efforts": [], "speeds": [] });
         if let Some(inputs) = found.inputs.get(&m).filter(|inputs| !inputs.is_empty()) {
             entry["inputModalities"] = json!(inputs);
         }
         options.insert(m.clone(), entry);
         labels.insert(m, name);
+    }
+    for (model, (name, outputs)) in found.images {
+        labels.entry(model.clone()).or_insert(name);
+        let entry = options.entry(model.clone()).or_insert_with(|| json!({ "efforts": [], "speeds": [] }));
+        entry["outputModalities"] = json!(outputs);
+        if let Some(inputs) = found.inputs.get(&model).filter(|v| !v.is_empty()) {
+            entry["inputModalities"] = json!(inputs);
+        }
     }
     AgentAvailability {
         id: id.into(),
@@ -804,20 +830,20 @@ pub async fn probe_ollama(url: &str) -> Option<Found> {
         }
     }
     let version = version.ok().and_then(|v| v.get("version").and_then(Value::as_str).map(str::to_string));
-    Some(Found { models, inputs, version, signed_in: true, keyed: false })
+    Some(Found { models, inputs, images: BTreeMap::new(), version, signed_in: true, keyed: false })
 }
 
 pub async fn probe_lmstudio(url: &str) -> Option<Found> {
     let client = client(true)?;
     let native = fetch(client.get(format!("{url}/api/v0/models"))).await.ok();
-    let (ids, inputs) = match native.as_ref().and_then(|v| lmstudio_models(v).map(|ids| (ids, listed_inputs(v, true)))) {
+    let (ids, inputs, images) = match native.as_ref().and_then(|v| lmstudio_models(v).map(|ids| (ids, listed_inputs(v, true), image_models(v)))) {
         Some(entries) => entries,
         None => {
             let list = fetch(client.get(format!("{url}/v1/models"))).await.ok()?;
-            (openai_models(&list), listed_inputs(&list, false))
+            (openai_models(&list), listed_inputs(&list, false), image_models(&list))
         }
     };
-    Some(Found { models: ids.into_iter().map(|id| (id.clone(), id)).collect(), inputs, signed_in: true, ..Default::default() })
+    Some(Found { models: ids.into_iter().map(|id| (id.clone(), id)).collect(), inputs, images, signed_in: true, ..Default::default() })
 }
 
 /// Whether an address is this computer, where a proxy set for the internet doesn't apply.
@@ -856,7 +882,19 @@ pub async fn probe_custom(url: &str, key: Option<&str>) -> Option<Found> {
     };
     let keyed = key.is_some();
     match fetch(request).await {
-        Ok(v) => Some(Found { models: custom_models(&v), inputs: listed_inputs(&v, false), version: None, signed_in: true, keyed }),
+        Ok(v) => {
+            let models = custom_models(&v);
+            let mut images = image_models(&v);
+            // Only the official OpenAI catalog identifies its image models by ID alone.
+            if url == "https://api.openai.com" {
+                for (id, name) in &models {
+                    if id.starts_with("gpt-image-") {
+                        images.entry(id.clone()).or_insert_with(|| (name.clone(), vec!["image".into()]));
+                    }
+                }
+            }
+            Some(Found { models, images, inputs: listed_inputs(&v, false), version: None, signed_in: true, keyed })
+        }
         Err(Some(401 | 403)) => Some(Found { keyed, ..Default::default() }),
         Err(_) => None,
     }
@@ -865,7 +903,13 @@ pub async fn probe_custom(url: &str, key: Option<&str>) -> Option<Found> {
 /// `base` is OPENROUTER_URL outside tests.
 pub async fn probe_openrouter(base: &str, key: &str) -> Option<Found> {
     let client = if base == OPENROUTER_URL { client(false)? } else { client(true)? };
-    let (models, account) = tokio::join!(
+    let (image_list, models, account) = tokio::join!(
+        fetch(
+            client
+                .get(format!("{base}/v1/models?output_modalities=image"))
+                .header("HTTP-Referer", OPENROUTER_REFERER)
+                .header("X-Title", OPENROUTER_TITLE),
+        ),
         fetch(
             client
                 .get(format!("{base}/v1/models?supported_parameters=tools"))
@@ -880,9 +924,16 @@ pub async fn probe_openrouter(base: &str, key: &str) -> Option<Found> {
                 .header("X-Title", OPENROUTER_TITLE),
         ),
     );
-    let list = models.ok()?;
+    if models.is_err() && image_list.is_err() { return None; }
+    let list = models.unwrap_or_default();
+    let mut images = image_models(&list);
+    let mut inputs = listed_inputs(&list, false);
+    if let Ok(extra) = image_list {
+        images.extend(image_models(&extra).into_iter().filter(|(id, _)| !id.ends_with(":batch")));
+        inputs.extend(listed_inputs(&extra, false).into_iter().filter(|(_, v)| !v.is_empty()));
+    }
     Some(Found {
-        models: openrouter_models(&list), inputs: listed_inputs(&list, false),
+        models: openrouter_models(&list), inputs, images,
         version: None, signed_in: !matches!(account, Err(Some(401 | 403))), keyed: true,
     })
 }
@@ -909,12 +960,20 @@ pub async fn detect(env: &HashMap<String, String>, models: &HashMap<String, Stri
     [("ollama", o), ("lmstudio", l), ("openrouter", x), ("custom", c)].into_iter().map(|(id, found)| availability(id, found, models.get(id))).collect()
 }
 
-/// Their runs go through Claude Code: without it none of them can run.
+/// Direct image requests work without Claude Code. Only editing sessions need it.
 pub fn through_claude(found: Vec<AgentAvailability>, claude_installed: bool) -> Vec<AgentAvailability> {
     if claude_installed {
         return found;
     }
-    found.into_iter().map(|a| AgentAvailability { id: a.id, ..Default::default() }).collect()
+    found.into_iter().map(|mut a| {
+        if a.model_options.values().any(|o| o.get("outputModalities").is_some()) {
+            a.models = Some(vec![]);
+            a.model = None;
+            a
+        } else {
+            AgentAvailability { id: a.id, ..Default::default() }
+        }
+    }).collect()
 }
 
 #[cfg(test)]
@@ -1264,7 +1323,7 @@ mod tests {
     #[test]
     fn an_entry_keeps_the_servers_order_and_only_ids_a_run_accepts() {
         let found = Found {
-            inputs: BTreeMap::new(),
+            inputs: BTreeMap::new(), images: BTreeMap::new(),
             models: [("zeta:1b", "zeta:1b"), ("--bare", "--bare"), ("alpha:7b", "Alpha"), ("zeta:1b", "again"), ("has space", "x")]
                 .iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
             version: Some("0.12.3".into()),
@@ -1400,6 +1459,9 @@ mod tests {
         let custom = availability("custom", probe_custom(&server.url, None).await, None);
         for entry in [routed, custom] {
             assert_eq!(entry.model_options["a"]["inputModalities"], json!(["text", "audio", "video"]));
+            assert_eq!(entry.model_options["a"]["outputModalities"], json!(["image"]));
+            assert!(!entry.models.unwrap().iter().any(|m| m == "a"));
+            assert!(entry.model_options["b"].get("outputModalities").is_none());
             assert_eq!(entry.model_options["b"]["inputModalities"], json!(["text"]));
             assert!(entry.model_options["c"].get("inputModalities").is_none());
             assert!(entry.model_options["d"].get("inputModalities").is_none());
@@ -1465,7 +1527,7 @@ mod tests {
         let found = probe_openrouter(&url, "sk-or-test").await.unwrap();
         assert_eq!(found.models, vec![("vendor/model".to_string(), "Vendor Model".to_string())]);
         let heads = seen_heads.lock().unwrap();
-        assert_eq!(heads.len(), 2);
+        assert_eq!(heads.len(), 3);
         for head in heads.iter() {
             let lower = head.to_ascii_lowercase();
             assert!(lower.contains(&format!("http-referer: {}", OPENROUTER_REFERER.to_ascii_lowercase())), "{head}");

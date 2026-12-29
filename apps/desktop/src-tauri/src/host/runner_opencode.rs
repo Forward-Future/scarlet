@@ -21,17 +21,21 @@ pub(super) async fn run(mut opts: RunOptions) -> RunResult {
         Ok(bin) => bin,
         Err(_) => return RunResult::failed("OpenCode isn't installed. Install it and refresh models."),
     };
-    // McpLauncher supplies the engine executable and any development prefix, followed by the mcp subcommand.
-    let mut args = opts.mcp.args.clone();
-    if args.pop().as_deref() != Some("mcp") {
-        return RunResult::failed("OpenCode needs the Scarlet engine.");
-    }
-    args.push("opencode-run".to_string());
     let input = json!({
         "bin": bin, "mcp": opts.mcp, "model": opts.model, "resumeSession": opts.resume_session,
         "systemPrompt": opts.system_prompt, "instruction": opts.instruction,
         "stallMs": opts.stall.map_or(0, |d| d.as_millis()),
     });
+    run_engine_client(opts, "opencode-run", input, "OpenCode").await
+}
+
+/// Both direct image requests and OpenCode use the same private, cancellable engine pipe.
+pub(super) async fn run_engine_client(opts: RunOptions, command: &str, input: serde_json::Value, label: &str) -> RunResult {
+    let mut args = opts.mcp.args.clone();
+    if args.pop().as_deref() != Some("mcp") {
+        return RunResult::failed(format!("{label} needs the Scarlet engine."));
+    }
+    args.push(command.into());
     let mut launch = opts.spawn_options(Some(input.to_string()));
     // The ACP client sees all activity, including chunks that haven't formed an event for Scarlet yet.
     launch.stall = None;
@@ -47,9 +51,9 @@ pub(super) async fn run(mut opts: RunOptions) -> RunResult {
         false
     });
     let Ok(outcome) = spawn_lines(&opts.mcp.command, &args, launch, handler).await else {
-        return RunResult::failed("Scarlet couldn’t start the OpenCode client.");
+        return RunResult::failed(format!("Scarlet couldn’t start the {label} client."));
     };
-    let result = result.lock().unwrap().take().unwrap_or_else(|| RunResult::failed("The OpenCode client closed unexpectedly."));
+    let result = result.lock().unwrap().take().unwrap_or_else(|| RunResult::failed(format!("The {label} client closed unexpectedly.")));
     if let (Some(report), Some(usage)) = (opts.on_usage, &result.usage) {
         report(usage.clone());
     }
@@ -59,6 +63,19 @@ pub(super) async fn run(mut opts: RunOptions) -> RunResult {
 #[cfg(all(test, unix))]
 mod tests {
     use super::super::runner::{run_agent, testing::{fake_cli, options}};
+
+    #[tokio::test]
+    async fn native_host_routes_images_to_the_engine_without_claude() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut opts, _) = options("custom", dir.path(), None);
+        opts.env.insert("SCARLET_CUSTOM_URL".into(), "http://localhost:8080".into());
+        opts.model = Some("sample-model".into());
+        opts.mcp.env.insert("SCARLET_IMAGE_GENERATION".into(), "1".into());
+        opts.mcp.command = fake_cli(dir.path(), &[r#"{"result":{"ok":true,"summary":"Image"}}"#], "exit 0");
+        let result = run_agent(opts).await;
+        assert!(result.ok, "{result:?}");
+        assert_eq!(result.summary, "Image");
+    }
 
     #[tokio::test]
     async fn native_host_forwards_opencode_events_and_results_without_claude() {

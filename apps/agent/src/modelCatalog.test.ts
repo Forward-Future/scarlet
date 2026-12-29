@@ -61,6 +61,22 @@ it("reads every Codex page, preserves CLI IDs and labels, and includes the ones 
   expect(requests.filter((r) => r.method === "model/list").map((r) => r.params.includeHidden)).toEqual([true, true]);
 });
 
+it("uses the installed Codex image tool and honors a session that rules it out", async () => {
+  peer(({ id, method }) => method === "initialized" ? undefined : { id, result: method === "initialize" ? {} : { data: [
+    { model: "sample-model", displayName: "Maker" },
+    { model: "sample-other", displayName: "Other", supportsImageGeneration: false },
+  ] } });
+  const catalog = vi.mocked(spawnLines).getMockImplementation()!;
+  vi.mocked(spawnLines).mockImplementation((file, args, opts) => {
+    if (args[0] !== "features") return catalog(file, args, opts);
+    opts.onLine("image_generation      stable       true");
+    return { child: {}, done: Promise.resolve({ code: 0 }) } as unknown as SpawnHandle;
+  });
+  const found = await discoverModels("codex", "codex", {});
+  expect(found?.modelOptions?.["sample-model"]?.imageGeneration).toBe(true);
+  expect(found?.modelOptions?.["sample-other"]?.imageGeneration).toBe(false);
+});
+
 it("reads each entry's current input types on every refresh without inferring any from its name", async () => {
   let inputs: unknown[] = ["text", " Image ", "image", "file", null];
   const requests = peer(({ id, method }) => {

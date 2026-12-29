@@ -70,11 +70,12 @@ export interface SelectedModelsReport extends ComputerProvidersSummary {
   activeHelperIssues: SelectedModelIssue[];
 }
 
-export function isAgentConfiguredOnHost(agent: Pick<AgentAvailability, "id" | "installed" | "loggedIn" | "models">): boolean {
+export function isAgentConfiguredOnHost(agent: Pick<AgentAvailability, "id" | "installed" | "loggedIn" | "models" | "modelOptions">): boolean {
   return agent.id !== "api"
     && agent.installed
     && agent.loggedIn !== false
-    && ((!isExtraProvider(agent.id) && agent.id !== "opencode") || (agent.models?.length ?? 0) > 0);
+    && ((!isExtraProvider(agent.id) && agent.id !== "opencode") || (agent.models?.length ?? 0) > 0
+      || Object.values(agent.modelOptions ?? {}).some(o => o.outputModalities?.includes("image")));
 }
 
 /** Parse a helper model setting ("gemini:gemini-4-neon" or "gemini:default") into agent + optional model. */

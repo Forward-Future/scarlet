@@ -57,7 +57,7 @@ const claudeReply = z.object({
 const claudeSettings = z.object({ applied: z.object({ effort: z.string().nullish() }) });
 const codexPage = z.object({
   data: z.array(z.object({
-    ...accessFields, model: z.string(), displayName: z.string(), isDefault: z.boolean().optional(), inputModalities: inputs,
+    ...accessFields, model: z.string(), displayName: z.string(), isDefault: z.boolean().optional(), inputModalities: inputs, supportsImageGeneration: z.unknown(),
     supportedReasoningEfforts: z.array(z.object({ reasoningEffort: z.string(), description: z.string().optional() })).optional(),
     defaultReasoningEffort: z.string().nullish(),
     serviceTiers: z.array(z.object({ id: z.string(), name: z.string(), description: z.string().optional() })).optional(),
@@ -207,6 +207,7 @@ export async function discoverModels(agent: CliAgent, file: string, env: NodeJS.
       const speeds = options.speeds.filter(o => AgentOptionId.safeParse(o.id).success);
       modelOptions.set(id, {
         efforts, speeds,
+        ...(options.imageGeneration !== undefined && { imageGeneration: options.imageGeneration }),
         ...(options.earlyAccess ? { earlyAccess: true } : {}),
         ...(options.resolvedModel ? { resolvedModel: options.resolvedModel } : {}),
         ...(options.inputModalities ? { inputModalities: options.inputModalities } : {}),
@@ -340,6 +341,7 @@ export async function discoverModels(agent: CliAgent, file: string, env: NodeJS.
             if (!m.model) continue;
             add(m.model, m.displayName, {
               earlyAccess: earlyAccess(m), inputModalities: m.inputModalities,
+              ...(typeof m.supportsImageGeneration === "boolean" && { imageGeneration: m.supportsImageGeneration }),
               efforts: (m.supportedReasoningEfforts ?? []).map(e => ({ id: e.reasoningEffort, description: e.description })),
               speeds: m.serviceTiers?.map(t => ({ id: t.id, label: t.name, description: t.description }))
                 ?? (m.additionalSpeedTiers ?? []).map(id => ({ id })),
@@ -389,6 +391,20 @@ export async function discoverModels(agent: CliAgent, file: string, env: NodeJS.
       }
       const tail = agent === "opencode" ? "" : stderrTail(outcome?.stderr ?? "", 200);
       throw new ModelCatalogError(reason, reason === "process_failed" ? `exit code ${outcome?.code}${outcome?.signal ? ` (signal ${outcome.signal})` : ""}${tail ? `; stderr: ${tail}` : ""}` : undefined);
+    }
+    if (agent === "codex" && [...modelOptions.values()].some(o => o.imageGeneration === undefined)) {
+      // The model list usually describes inputs only. Probe the installed tool without starting a paid turn.
+      let enabled = false;
+      const probe = spawnLines(file, ["features", "list"], {
+        cwd, env, timeoutMs: 2000, killAfterMs: 250, onLine(line) {
+          if (/^image_generation\s+.+\s+true\s*$/.test(line)) enabled = true;
+        },
+      });
+      probe.child.stdin?.end();
+      const result = await probe.done;
+      if (enabled && result?.code === 0) {
+        for (const options of modelOptions.values()) options.imageGeneration ??= true;
+      }
     }
     if (agent === "claude") {
       const masked = await maskedClaudeIds(env);

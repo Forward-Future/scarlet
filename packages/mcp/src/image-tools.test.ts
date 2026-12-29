@@ -253,6 +253,25 @@ describe("image_generate tool", () => {
 });
 
 describe("image_prepare_references and image_submit helper tools", () => {
+  it("uses the Codex image tool with attached references and its private output folder", async () => {
+    const task = { ...makeImageGenTask(true), agent: "codex" as const };
+    const parts = buildPromptParts({ project: "Demo", skills: [], task, imageGenerate: task.context.imageGenerate });
+    expect(parts.systemPrompt).toContain("image_gen");
+    expect(parts.systemPrompt).not.toContain("invoke_subagent");
+    const artifacts = join(workDir, "session", "artifacts");
+    const output = join(workDir, "session.codex", "generated_images", "thread");
+    mkdirSync(artifacts, { recursive: true });
+    mkdirSync(output, { recursive: true });
+    routes["GET /projects/prj_1/generated-images/img_job_1/references/ref_1"] = () => new Response(PNG_BYTES, { headers: { "Content-Type": "image/png" } });
+    routes["POST /projects/prj_1/generated-images/img_job_1/result"] = () => ({ jobId: "img_job_1" });
+    const c = await connect({ agent: task.agent, taskId: task.id, task, workDir: artifacts });
+    expect(images(await call(c, "image_prepare_references"))[0]?.data).toBe(PNG_BYTES.toString("base64"));
+    writeFileSync(join(output, "result.png"), PNG_BYTES);
+    expect((await call(c, "image_submit", { path: join(output, "result.png") })).isError).toBeFalsy();
+    writeFileSync(join(outsideDir, "outside.png"), PNG_BYTES);
+    expect((await call(c, "image_submit", { path: join(outsideDir, "outside.png") })).isError).toBe(true);
+  });
+
   it("downloads references into workDir/refs and submits from workDir or brain folder while blocking escapes", async () => {
     const helperTask = makeImageGenTask(true);
     routes["GET /projects/prj_1/tasks/tsk_img_helper"] = () => ({ task: helperTask, events: [] });

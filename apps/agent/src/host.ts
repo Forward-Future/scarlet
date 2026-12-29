@@ -1071,6 +1071,7 @@ export class AgentHost {
         SCARLET_PROJECT: task.projectId,
         SCARLET_TASK: task.id,
         SCARLET_TASK_STARTED_AT: task.startedAt,
+        SCARLET_IMAGE_GENERATION: task.kind === "image_generate" ? "1" : undefined,
         SCARLET_AGENT: task.agent,
         SCARLET_MODEL: task.model ?? this.config.models?.[task.agent],
         SCARLET_WORKDIR: artifacts,
@@ -1103,7 +1104,7 @@ function withQuota(agent: AgentAvailability, quota: SubscriptionQuota): AgentAva
  */
 export function claimableAgents(agents: AgentAvailability[]): AgentAvailability[] {
   return agents.filter(a => a.installed && (isExtraProvider(a.id) || a.id === "opencode"
-    ? a.loggedIn === true && (a.models?.length ?? 0) > 0
+    ? a.loggedIn === true && ((a.models?.length ?? 0) > 0 || Object.values(a.modelOptions ?? {}).some(o => o.outputModalities?.includes("image")))
     : a.loggedIn !== false && (CLI_AGENTS as string[]).includes(a.id)));
 }
 
