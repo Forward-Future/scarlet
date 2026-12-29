@@ -1,10 +1,12 @@
 // @vitest-environment happy-dom
-import { StrictMode, act } from "react";
+import { StrictMode, act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MicButton } from "../components/agent/MicButton";
 import { ProjectLayout } from "../components/shell/ProjectLayout";
+import { SettingsPrompt } from "../pages/SettingsPrompt";
+import { useMessageDraft } from "./localChoice";
 import { resetShortcutsStore, useShortcutsStore } from "../stores/shortcuts";
 import { useUiStore } from "../stores/ui";
 import { flushAppLog, startAppLog, stopAppLog } from "./appLog";
@@ -917,4 +919,62 @@ it("allows Send during transcription and keeps Cancel available while sending", 
   expect(onSend).toHaveBeenCalledOnce();
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Cancel transcription"]')!.click());
   expect(cancel).toHaveBeenCalledOnce();
+});
+
+it.each(["Stop", "Send", "Hold", "Edit", "Cancel", "Retry", "Change files"])("dictates into a settings prompt with a project behind it (%s)", async action => {
+  const now = vi.spyOn(performance, "now").mockReturnValue(1000);
+  const draftKey = "scarlet.skillMessage.v1/test";
+  const input = createRef<HTMLTextAreaElement>();
+  const sent = vi.fn();
+  let finish!: (result: { text: string }) => void;
+  const transcribe = vi.spyOn(api, "speechToText").mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  if (action === "Retry") transcribe.mockRejectedValueOnce(new Error("Busy"));
+  let files = ["logo"];
+  function Editor() {
+    const [draft] = useMessageDraft(draftKey);
+    return <SettingsPrompt attachmentIds={files} draftKey={draftKey} inputRef={input} sendButton={createRef()}
+      label="Answer" placeholder="Answer" edit={{ id: "question", state: "waiting_for_user", question: "Which color?" }}
+      disabled={false} busy={false} canSend={!!draft} clearError={() => {}}
+      onSend={async () => { sent(draft); }} />;
+  }
+  const type = (text: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input.current, text);
+    input.current!.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const click = (label: string) => act(async () => container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click());
+  document.body.append(container);
+  try {
+    await act(async () => root!.render(<MemoryRouter>
+      <PageCovered.Provider value={true}><MicButton followHold onResult={result} /></PageCovered.Provider>
+      <Editor />
+    </MemoryRouter>));
+    await type("Use");
+    if (action === "Hold") await key("keydown");
+    else await click("Dictate");
+    await act(async () => grant(stream));
+    expect(startRecording).toHaveBeenCalledOnce();
+    now.mockReturnValue(2000);
+    if (action === "Hold") await key("keyup");
+    else if (action === "Cancel") await click("Cancel dictation");
+    else await click(action === "Stop" ? "Stop dictation" : "Transcribe and send");
+    expect(sent).not.toHaveBeenCalled();
+    if (action === "Cancel") {
+      expect(transcribe).not.toHaveBeenCalled();
+      expect(input.current!.value).toBe("Use");
+      return;
+    }
+    if (action === "Edit") await type("Try");
+    if (action === "Change files") files = [];
+    if (action === "Retry") await act(async () => container.querySelector<HTMLButtonElement>(".composer-retry")!.click());
+    await act(async () => finish({ text: "blue." }));
+    expect(input.current!.value).toBe(action === "Edit" ? "Try blue." : "Use blue.");
+    if (action === "Send") expect(sent).toHaveBeenCalledExactlyOnceWith("Use blue.");
+    else {
+      expect(sent).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(input.current);
+    }
+  } finally {
+    container.remove();
+    localStorage.removeItem(draftKey);
+  }
 });

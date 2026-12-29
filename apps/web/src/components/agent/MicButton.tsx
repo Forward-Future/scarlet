@@ -4,6 +4,7 @@ import { appLog } from "../../lib/appLog";
 import { clock } from "../../lib/format";
 import { PageCovered } from "../../lib/pageVisibility";
 import { releaseWarmMic, useRecorder, type RecorderResult, type StartRecorderStream } from "../../lib/recorder";
+import type { useSpeech } from "../../lib/speech";
 import { isComposing } from "../../lib/hotkeys";
 import { formatBinding, matchesBinding, useShortcutsStore } from "../../stores/shortcuts";
 import { useUiStore } from "../../stores/ui";
@@ -52,6 +53,14 @@ export interface MicButtonProps {
   disabledReason?: string;
   followHold?: boolean;
   label?: string;
+}
+
+export function DictationRetry({ speech, onRetry }: { speech: ReturnType<typeof useSpeech>; onRetry(): void }) {
+  if (!speech.canRetry) return null;
+  return speech.signInRequired
+    ? <button type="button" className="simple-link composer-retry" disabled={speech.signingIn}
+        onClick={() => void speech.signInAgain()}>{speech.signingIn ? "Waiting for sign-in…" : "Sign in again"}</button>
+    : <button type="button" className="simple-link composer-retry" onClick={onRetry}>Retry</button>;
 }
 
 export function MicButton({
@@ -143,11 +152,12 @@ export function MicButton({
   const stop = rec.stop;
   useLayoutEffect(() => {
     if (!covered) return;
+    // A new hold can belong to the prompt on top of this page.
+    if (heldRef.current) useUiStore.getState().setVoiceHold(false);
     heldRef.current = false;
-    if (hold) useUiStore.getState().setVoiceHold(false);
     if (live) stop();
     else releaseWarmMic();
-  }, [covered, hold, live, stop]);
+  }, [covered, live, stop]);
 
   useEffect(() => {
     if (covered) return;

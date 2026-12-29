@@ -306,6 +306,30 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
 @media (prefers-reduced-motion: reduce) {
   .composer-timestamp { transition: none; }
 }
+/* Keep the microphone, recording bar and Send in the same row in every prompt. */
+.composer-box .composer-actions { display: flex; align-items: center; gap: 5px; min-width: 0; padding-top: 1px; }
+.composer-box .composer-actions .mic-root { margin-left: auto; }
+.composer-box .composer-actions:has(.mic-root.is-bar) { flex-wrap: wrap; }
+.composer-box .composer-actions :is(.composer-attach, .mic-ready, .composer-send) {
+  display: grid; place-items: center; flex: none; width: 30px; height: 30px; min-height: 30px; padding: 0; border-radius: 50%; box-shadow: none;
+}
+.composer-box .composer-actions .composer-attach { color: #d6d6d6; }
+.composer-box .composer-actions .composer-attach:enabled:hover { background: #333; }
+.composer-box .composer-actions .mic-ready {
+  color: var(--color-fg); background: rgb(255 255 255 / 6%); border: 1px solid rgb(255 255 255 / 10%);
+}
+.composer-box .composer-actions .mic-ready svg { width: 17px; height: 17px; }
+.composer-box .composer-actions .mic-ready:enabled:hover { color: white; background: rgb(255 255 255 / 12%); }
+.composer-box .composer-actions .mic-ready:enabled:active { background: rgb(255 255 255 / 18%); }
+.composer-box .composer-actions .composer-send svg { stroke-width: 1.9; }
+.composer-box .composer-actions .composer-send:disabled { background: #363638; color: #939396; }
+.composer-box .composer-actions .composer-send:enabled:active { background: #d5d5d5; }
+.settings-prompt { padding: 0 8px 8px; border-radius: 16px; background: #202020; }
+.settings-prompt .composer-row { margin: 0 5px; }
+.settings-prompt .composer-message { min-height: 63px; }
+.settings-prompt .composer-message > * { padding: 10px 0 7px; font-size: 15px; line-height: 22px; }
+.settings-prompt .composer-message textarea::placeholder { color: #adadb0; }
+.settings-prompt .composer-actions :is(.mic-ready, .composer-send) { width: 32px; height: 32px; }
 .composer-send { width: 30px; padding: 0; border-radius: 50%; }
 .composer-send svg { transform: rotate(-90deg); }
 @media (max-width: 767px) {

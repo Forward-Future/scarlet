@@ -2,7 +2,7 @@ import { styleNavigation, useLatestEditorRecord } from "./settingsEditorNavigati
 import { EditorLoadState, QuestionChoices } from "./SettingsEditorShell";
 import { trackSave } from "../lib/pendingSaves";
 import { clearSentDraft, draftText, moveMessageDraft, useMessageDraft } from "../lib/localChoice";
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import {
   expectedQuestionOf,
@@ -14,10 +14,10 @@ import {
   type UpdateStyleGuideRequest,
 } from "@scarlet/shared";
 import { AgentChip, useAgentAvailability } from "../components/agent/AgentChip";
-import { SkillCommandInput } from "../components/agent/SkillCommandInput";
+import { SettingsPrompt } from "./SettingsPrompt";
 import { Said } from "../components/review/RunBundle";
 import { WindowActions } from "../components/shell/WorkspaceNavigation";
-import { ConfirmDialog, Icon, InlineError, Loading, Modal, Spinner, Toggle } from "../components/ui/primitives";
+import { ConfirmDialog, Icon, InlineError, Loading, Modal, Toggle } from "../components/ui/primitives";
 import { SyncStatus } from "../components/ui/SyncStatus";
 import { errorMessage } from "../lib/client";
 import { computerApi } from "../lib/computerApi";
@@ -104,7 +104,7 @@ export function StyleGuideEditorPage() {
     setEdits(all => (all.some(t => t.id === task.id) ? all.map(t => (t.id === task.id ? task : t)) : [...all, task]));
 
   const messageKey = (id?: string) => `scarlet.styleMessage.v1/${id ?? "new"}`;
-  const [ask, setAsk] = useMessageDraft(messageKey(styleGuideId));
+  const [ask] = useMessageDraft(messageKey(styleGuideId));
   // What this page's box last said, for once it has closed.
   const lastAsk = useRef(ask);
   lastAsk.current = ask;
@@ -122,7 +122,6 @@ export function StyleGuideEditorPage() {
   const threadRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLTextAreaElement>(null);
   const sendButton = useRef<HTMLButtonElement>(null);
-  const askId = useId();
   const { effective, unavailableReason } = useAgentAvailability();
   const { view: devices } = useDeviceList();
 
@@ -675,8 +674,12 @@ export function StyleGuideEditorPage() {
                   ))}
                 </div>
               )}
-              <div
-                className="composer-box"
+              <SettingsPrompt key={messageKey(styleGuideId)} draftKey={messageKey(styleGuideId)} inputRef={boxRef} sendButton={sendButton}
+                label="Describe captions, graphics, transitions, sounds, or color look, or drop files"
+                placeholder="Describe this style, or drop a file…" attachmentIds={stagedFiles.map(file => file.key)} onStart={player.stop}
+                busy={sending || importingFile} spinning={sending}
+                edit={edit} disabled={boxOff} canSend={canSend}
+                clearError={() => setAskErr(null)} onSend={send}
                 onPaste={e => {
                   const files = Array.from(e.clipboardData?.files ?? []);
                   if (!files.length || pastedWordsWithPicture(e.clipboardData)) return;
@@ -684,45 +687,17 @@ export function StyleGuideEditorPage() {
                   void handleIncomingFiles(files);
                 }}
               >
-                <div className="composer-row">
-                  <button
-                    type="button"
-                    className="btn-icon shrink-0 text-muted hover:text-fg"
-                    aria-label="Attach style file, logo, font, audio, or look file"
-                    title="Attach style file (.json, .md, .yaml, .pdf), logo, font, audio, or .cube look file"
-                    disabled={boxOff || sending || importingFile}
-                    onClick={() => void pickFiles()}
-                  >
-                    <Icon name="paperclip" size={14} />
-                  </button>
-                  <SkillCommandInput
-                    inputRef={boxRef}
-                    value={ask}
-                    skills={[]}
-                    plain
-                    id={askId}
-                    disabled={boxOff}
-                    ariaLabel={question ? "Answer Scarlet" : "Describe captions, graphics, transitions, sounds, or color look, or drop files"}
-                    placeholder={question ? "Answer Scarlet…" : "Describe this style, or drop a file…"}
-                    onChange={text => { setAsk(text); setAskErr(null); }}
-                    onSubmit={() => void send()}
-                  />
-                  {sending && <Spinner className="size-3.5 shrink-0" />}
-                  {canSend && (
-                    <button
-                      ref={sendButton}
-                      type="button"
-                      className="btn-primary composer-send shrink-0"
-                      aria-label="Send"
-                      title="Send"
-                      disabled={sending || making || boxOff}
-                      onClick={() => void send()}
-                    >
-                      <Icon name="arrow" size={15} />
-                    </button>
-                  )}
-                </div>
-              </div>
+                <button
+                  type="button"
+                  className="btn-icon shrink-0 text-muted hover:text-fg"
+                  aria-label="Attach style file, logo, font, audio, or look file"
+                  title="Attach style file (.json, .md, .yaml, .pdf), logo, font, audio, or .cube look file"
+                  disabled={boxOff || sending || importingFile}
+                  onClick={() => void pickFiles()}
+                >
+                  <Icon name="paperclip" size={14} />
+                </button>
+              </SettingsPrompt>
             </div>
           </div>
         </aside>

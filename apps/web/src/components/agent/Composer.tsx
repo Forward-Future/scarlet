@@ -1,16 +1,15 @@
 import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { ELEVENLABS_RETRY_RECORDING, LIVE_DICTATION_PATH, LIVE_DICTATION_RECORD_AGAIN, selectedLocalModel, agentTarget, expectedQuestionOf, inspectSelectedModels,
+import { agentTarget, expectedQuestionOf, inspectSelectedModels,
   ownWordsEnd, withReplyQuote, type PictureMarks, type SelectedModelIssue, type Task, type TaskAttachment } from "@scarlet/shared";
 import { canStartCutReview, cutSummary, type Note, type Project } from "@scarlet/timeline";
 import { recordEditReview, requestPosition } from "../../lib/editReviews";
 import { recordUndo } from "../../lib/undo";
-import { IS_DESKTOP, IS_MOCK, activeDevice, api, errorMessage, localApi } from "../../lib/client";
+import { IS_MOCK, activeDevice, api, errorMessage } from "../../lib/client";
 import { canSignIn, KEY_PROVIDER, useLocalHost } from "../shell/AgentSignIn";
 import { useActiveComputer } from "../../lib/activeComputer";
 import { isConfiguredAgent, useHostsStore } from "../../stores/hosts";
 import { PageCovered } from "../../lib/pageVisibility";
-import { readSettings } from "../../lib/settingsSaves";
 import { player } from "../../lib/player";
 import { trackSave } from "../../lib/pendingSaves";
 import { pastedWordsWithPicture } from "../../lib/dropTargets";
@@ -27,8 +26,7 @@ import { pressesLetter } from "../../lib/keyLayout";
 import { clock, clockRange, playbackClock, preciseRange } from "../../lib/format";
 import type { RecorderResult } from "../../lib/recorder";
 import { useSpeech } from "../../lib/speech";
-import { openLocalDictation } from "../../lib/localDictation";
-import { openLiveDictation } from "../../lib/liveDictation";
+import { useDictationMic, useRecordingGuard } from "./useDictationMic";
 import type { Thread } from "../../lib/threads";
 import { usePlayerStore } from "../../stores/player";
 import { useProjectStore } from "../../stores/project";
@@ -39,7 +37,7 @@ import { Icon, Spinner, InlineError } from "../ui/primitives";
 import { AgentChip, CONNECTING_REASON, runChoiceDiffers, useAgentAvailability, useModelsConnecting } from "./AgentChip";
 import { modelIssueSummary, modelRequestError, modelSelectionKey } from "./modelWarnings";
 import { SkillCommandInput, type PromptHint } from "./SkillCommandInput";
-import { MicButton, type MicActivityState } from "./MicButton";
+import { DictationRetry, MicButton, type MicActivityState } from "./MicButton";
 import { AimTimecode, ComposerAim, type AimItem } from "./ComposerAim";
 import { useRangePicker } from "../../stores/rangePicker";
 import { ComposerEditTarget, type CurrentFrame } from "./ComposerEditTarget";
@@ -642,22 +640,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
     else deliveredVoice.current = { before: box.agentDraft, after: useUiStore.getState().agentDraft, destination: voiceDestination };
   }, setError);
   const covered = useContext(PageCovered);
-  const [liveDictation, setLiveDictation] = useState<"local" | { revision: string }>();
-  const dictationSettingsChanged = error === LIVE_DICTATION_RECORD_AGAIN || error === ELEVENLABS_RETRY_RECORDING;
-  useEffect(() => {
-    // Don't start a new stream with the old consent while changed settings are still being saved.
-    if (covered) { setLiveDictation(undefined); return; }
-    if (!IS_DESKTOP || activeComputer.remote || speech.signingIn) return;
-    let current = true;
-    void readSettings(localApi()).then(({ settings, elevenLabsTranscription }) => {
-      const { provider, elevenLabs } = settings.transcription;
-      if (!current) return;
-      if (provider === "whispercpp" && selectedLocalModel(settings.transcription) !== "custom") setLiveDictation("local");
-      else setLiveDictation(provider === "elevenlabs" && elevenLabs?.liveDictation && elevenLabsTranscription?.liveDictationAvailable
-        && elevenLabsTranscription.liveDictationRevision ? { revision: elevenLabsTranscription.liveDictationRevision } : undefined);
-    }).catch(() => { if (current) setLiveDictation(undefined); });
-    return () => { current = false; };
-  }, [covered, activeComputer.remote, dictationSettingsChanged, speech.signingIn]);
+  const mic = useDictationMic(activeComputer.remote, error, speech, !noteMode && !rewording);
   // A spoken message is in the box from the moment the microphone is asked for until it lands in the draft or is dropped. The page
   // keeps the box aimed where it was meanwhile, as it does for typed words: aiming it elsewhere builds the box again,
   // which would drop the recording, or put the rest of what is said into whatever the box is aimed at then.
@@ -685,6 +668,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
   useEffect(() => {
     if (!recording && !heard && !speech.canRetry) takeOutSpokenTime();
   }, [recording, heard]); // eslint-disable-line react-hooks/exhaustive-deps
+  useRecordingGuard(recording || speech.canRetry);
   // A box left at Transcribing… keeps it for the words, which still land in that draft, and takes it out if none came.
   // Both are refs because the answer can come just as the box goes.
   const writing = useRef(false);
@@ -699,14 +683,6 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
     writing.current = on;
     leaveBox();
   };
-  // Never write microphone audio to disk. A live recording or a clip still available for Retry
-  // needs a decision from the editor. A transcription already in progress can finish into its draft.
-  useLayoutEffect(() => {
-    if (!recording && !speech.canRetry) return;
-    const keepRecording = (event: Event) => event.preventDefault();
-    window.addEventListener("beforeunload", keepRecording);
-    return () => window.removeEventListener("beforeunload", keepRecording);
-  }, [recording, speech.canRetry]);
   useLayoutEffect(() => {
     const field = inputRef.current;
     if (covered || !caretToEnd.current || !field) return;
@@ -1182,10 +1158,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
             sending={!!voiceSend}
             onSend={canSendVoice ? () => setVoiceSend({ destination: voiceDestination, draft, attached, media: attachedMediaIds,
               marks: markedFrame, quote: replyQuote }) : undefined}
-            localOnly={liveDictation === "local" && !activeComputer.remote && !IS_MOCK}
-            startStream={!liveDictation || activeComputer.remote || IS_MOCK ? undefined : liveDictation === "local"
-              ? (noteMode || rewording ? undefined : openLocalDictation)
-              : (sampleRate, onUpdate) => openLiveDictation(localApi().wsUrl(LIVE_DICTATION_PATH), sampleRate, onUpdate, liveDictation.revision)}
+            {...mic}
             onResult={(r) => void onVoice(r)} onStart={() => {
             dismissFirstEditHint();
             setError("");
@@ -1208,7 +1181,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
             // Pause active playback so speaker audio doesn't bleed into the mic, and pre-warm local Whisper while speaking.
             if (usePlayerStore.getState().playing) player.pause();
             void api.warmSpeech?.()?.catch(() => {});
-          }} onRecording={setRecording} onState={setMicState} onError={setError} transcribing={transcribing} onCancelTranscribe={speech.cancel} preferWav={!activeDevice} followHold disabled={unavailable || busy || speech.busy || speech.signingIn} disabledReason={unavailable ? unavailableReason : undefined} label={noteMode ? "Say a note" : "Dictate"} />
+          }} onRecording={setRecording} onState={setMicState} onError={setError} preferWav={!activeDevice} followHold disabled={unavailable || busy || speech.busy || speech.signingIn} disabledReason={unavailable ? unavailableReason : undefined} label={noteMode ? "Say a note" : "Dictate"} />
           {busy && !transcribing && <Spinner className="size-3.5 shrink-0 self-center" />}
           {/* Keep the controls still while typing. Recording has its own actions. */}
           {!voiceBar && offerSignIn && <button type="button" className="btn-primary shrink-0 px-2 text-[12px]" data-log-control="sign-in-to-send"
@@ -1263,12 +1236,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
             </button>
           </span>
         )}
-        {error && speech.canRetry && !busy && !dictating && !transcribing && (
-          speech.signInRequired
-            ? <button type="button" className="simple-link composer-retry" disabled={speech.signingIn}
-                onClick={() => void speech.signInAgain()}>{speech.signingIn ? "Waiting for sign-in…" : "Sign in again"}</button>
-            : <button type="button" className="simple-link composer-retry" onClick={() => void retryVoice()}>Retry</button>
-        )}
+        {error && !busy && !voiceBar && <DictationRetry speech={speech} onRetry={() => void retryVoice()} />}
       </> : null}
     </InlineError>
     {dropping && <div className="composer-drop" aria-hidden="true">Attach to your message</div>}

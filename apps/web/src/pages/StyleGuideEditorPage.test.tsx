@@ -134,14 +134,15 @@ it("sends attached files without requiring a typed message, derives a slug from 
   });
 
   await showEditor("/settings/styles/new", async (el, router) => {
-    expect(el.querySelector('button[aria-label="Send"]')).toBeNull();
+    expect(el.querySelector<HTMLButtonElement>('button[aria-label="Send"]')!.disabled).toBe(true);
+    expect(el.querySelector('button[aria-label="Dictate"]')).not.toBeNull();
 
     // Stage a file without typing any message.
     await attachFile(el, "forward_future_brand_guide.md");
 
-    // Send button appears immediately and Esc moves focus to Send.
+    // Send is enabled immediately and Esc moves focus to Send.
     const sendBtn = el.querySelector<HTMLButtonElement>('button[aria-label="Send"]');
-    expect(sendBtn).not.toBeNull();
+    expect(sendBtn!.disabled).toBe(false);
     await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
     expect(document.activeElement).toBe(sendBtn);
 

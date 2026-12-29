@@ -219,6 +219,7 @@ it("sends the editor's words to the chosen model and shows the revision it saved
     const box = el.querySelector<HTMLTextAreaElement>(".skill-chat textarea")!;
     const body = el.querySelector<HTMLTextAreaElement>('[aria-label="Skill markdown"]')!;
     expect(box.placeholder).toBe("Tell Scarlet what to change…");
+    expect(el.querySelector('.skill-chat [aria-label="Dictate"]')).not.toBeNull();
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "Never cut laughter.");
       box.dispatchEvent(new Event("input", { bubbles: true }));
