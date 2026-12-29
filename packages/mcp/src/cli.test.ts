@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { main, parseArgs } from "./cli.js";
+import { main, parseArgs, withStandaloneTools } from "./cli.js";
 import { createDesktopSessionClient, defaultScarletDataDir, DesktopSessionMissingError, readDesktopSession } from "./desktop-session.js";
 
 describe("parseArgs", () => {
@@ -141,6 +141,35 @@ describe("desktop session discovery", () => {
       symlinkSync(target, file);
       expect(() => readDesktopSession(dir)).toThrow();
     }
+  });
+
+  it("uses the desktop session for a standalone Google Photos picker and never repeats a lost start", async () => {
+    const dir = mktemp();
+    const token = "sct_" + "a".repeat(64);
+    const save = (port: number) => writeFileSync(join(dir, "desktop-session.json"), JSON.stringify({ port, token }), { mode: 0o600 });
+    save(43210);
+    const sessionId = "a46bb7c9-6ba9-403a-b383-08d1a8ffbea4";
+    const send = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ sessionId, pickerUri: "https://photos.google.com/picker/selected", pollAfterMs: 1000 }))
+      .mockResolvedValueOnce(Response.json({ state: "done", mediaIds: ["m1"] }))
+      .mockImplementationOnce(async () => {
+        save(43211);
+        throw new Error("Lost response");
+      });
+    const desktop = createDesktopSessionClient(dir, send);
+    await withStandaloneTools(desktop.client, "clip", async client => {
+      const start = () => client.callTool({ name: "google_photos_picker", arguments: {} });
+      expect((await start()).isError).toBeFalsy();
+      expect((await client.callTool({ name: "google_photos_wait", arguments: { sessionId } })).isError).toBeFalsy();
+      const lost = await start();
+      expect(lost.isError).toBe(true);
+      expect(JSON.stringify(lost.content)).toContain("Check Media");
+    });
+    const base = "http://127.0.0.1:43210/api/projects/clip/google-photos/picker";
+    expect(send.mock.calls.map(([url, init]) => [String(url), init?.method])).toEqual([
+      [base, "POST"], [`${base}/${sessionId}`, "GET"], [base, "POST"],
+    ]);
+    for (const [, init] of send.mock.calls) expect(new Headers(init?.headers).get("authorization")).toBe(`Bearer ${token}`);
   });
 
   it("does not repeat a paid narration request after a lost response and engine restart", async () => {

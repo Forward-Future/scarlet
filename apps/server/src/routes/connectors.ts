@@ -1,12 +1,16 @@
 import { Hono } from "hono";
 import { z } from "zod/v3";
-import type { AppEnv } from "../auth.js";
+import { bearerToken, type AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { verifiedConnectorPeer } from "../devices/connectorAccess.js";
 import { fromLinkedComputer } from "../devices/origin.js";
 import { forbidden } from "../errors.js";
 import { checkConnectorAccess, type ConnectorImports } from "../services/connectorImports.js";
 import { connector } from "../services/connectors.js";
+import {
+  cancelPicker, cancelPickers, choosePhotos, confirmPhotos, currentPicker, photosResult, pollPhotos,
+} from "../services/googlePhotosPicker.js";
+import { requestAttempt } from "../services/taskAttempt.js";
 import { jsonBody, requireProjectHeader } from "./util.js";
 
 const key = z.string().regex(/^[a-zA-Z0-9_-]{1,256}$/);
@@ -23,7 +27,7 @@ export function connectorRoutes(ctx: Ctx, downloads: ConnectorImports) {
   const r = new Hono<AppEnv>();
   r.use("/connectors/:provider/*", async (c, next) => {
     const linked = fromLinkedComputer();
-    if (!c.var.editor && !(linked && verifiedConnectorPeer(c.req.raw))) throw forbidden("Only the editor can use Connectors.");
+    if (!c.var.editor && !(linked && c.req.param("provider") === "google-drive" && verifiedConnectorPeer(c.req.raw))) throw forbidden("Only the editor can use Connectors.");
     c.header("Cache-Control", "no-store");
     await next();
   });
@@ -43,8 +47,12 @@ export function connectorRoutes(ctx: Ctx, downloads: ConnectorImports) {
   r.post(`${root}/cancel`, c => c.json(connector(c.req.param("provider")).cancel(ctx)));
   r.post(`${root}/disconnect`, async c => {
     const provider = c.req.param("provider");
+    if (provider === "google-photos") {
+      await downloads.cancelFor(provider, false);
+      await cancelPickers(ctx);
+    }
     const status = connector(provider).disconnect(ctx);
-    await downloads.cancelFor(provider, false);
+    if (provider !== "google-photos") await downloads.cancelFor(provider, false);
     return c.json(status);
   });
   r.post(`${root}/linked`, async c => {
@@ -69,6 +77,48 @@ export function connectorRoutes(ctx: Ctx, downloads: ConnectorImports) {
     return c.json(results);
   });
 
+  const picker = "/connectors/google-photos/projects/:id/picker";
+  r.get(picker, c => {
+    const { id } = requireProjectHeader(ctx, c.req.param("id"));
+    return c.json({ session: currentPicker(ctx, id) });
+  });
+  r.post(picker, async c => {
+    const { id } = requireProjectHeader(ctx, c.req.param("id"));
+    return c.json(await choosePhotos(ctx, id));
+  });
+  r.post(`${picker}/:sessionId`, async c => {
+    const { id } = requireProjectHeader(ctx, c.req.param("id"));
+    return c.json(await pollPhotos(ctx, id, c.req.param("sessionId")));
+  });
+  r.post(`${picker}/:sessionId/import`, async c => {
+    const { id } = requireProjectHeader(ctx, c.req.param("id"));
+    const { ids } = await jsonBody(c, z.object({ ids: z.array(z.string().min(1)).min(1) }).strict());
+    return c.json(await confirmPhotos(ctx, downloads, id, c.req.param("sessionId"), ids), 202);
+  });
+  r.post(`${picker}/:sessionId/cancel`, async c => {
+    const { id } = requireProjectHeader(ctx, c.req.param("id"));
+    await cancelPicker(ctx, id, c.req.param("sessionId"));
+    return c.json({ cancelled: true });
+  });
+
+  // A standalone client can give the editor a Picker link and wait. Only the editor may read or confirm the selection.
+  const standalone = "/projects/:id/google-photos/picker";
+  r.use(`${standalone}/*`, async (c, next) => {
+    if (!c.var.standalone || !bearerToken(c.req.header("authorization")) || fromLinkedComputer() || requestAttempt(c.req.raw)) {
+      throw forbidden("Use Google Photos from this computer in Scarlet.");
+    }
+    c.header("Cache-Control", "no-store");
+    await next();
+  });
+  r.post(standalone, async c => {
+    const { id } = requireProjectHeader(ctx, c.req.param("id"));
+    return c.json(await choosePhotos(ctx, id));
+  });
+  r.get(`${standalone}/:sessionId`, c => {
+    const { id } = requireProjectHeader(ctx, c.req.param("id"));
+    return c.json(photosResult(ctx, id, c.req.param("sessionId")));
+  });
+
   const path = `${root}/projects/:id/imports` as const;
   r.get(path, c => {
     const provider = c.req.param("provider");
@@ -77,6 +127,7 @@ export function connectorRoutes(ctx: Ctx, downloads: ConnectorImports) {
     return c.json(downloads.list(project.id, provider));
   });
   r.post(path, async c => {
+    if (c.req.param("provider") === "google-photos") throw forbidden("Confirm your selection in Google Photos first.");
     const { files } = await jsonBody(c, z.object({ files: z.array(Selection).min(1).max(100) }));
     const provider = c.req.param("provider");
     const linked = fromLinkedComputer();
@@ -88,7 +139,7 @@ export function connectorRoutes(ctx: Ctx, downloads: ConnectorImports) {
     const { action } = await jsonBody(c, z.object({ action: z.enum(["pause", "resume", "cancel"]) }));
     const provider = c.req.param("provider");
     const project = requireProjectHeader(ctx, c.req.param("id"));
-    if (fromLinkedComputer() || action === "resume") checkConnectorAccess(connector(provider).status(ctx), fromLinkedComputer());
+    if (fromLinkedComputer() || action === "resume") checkConnectorAccess(connector(provider).status(ctx), fromLinkedComputer(), provider);
     await downloads.change(project.id, provider, z.string().uuid().parse(c.req.param("importId")), action);
     return c.json(downloads.list(project.id, provider));
   });

@@ -1,22 +1,34 @@
 import { trackSave } from "../../lib/pendingSaves";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { errorMessage, IS_MOCK } from "../../lib/client";
 import { connectors, type ConnectorStatus } from "../../lib/connectors";
 import { desktop } from "../../lib/desktop";
-import { ConfirmDialog, InlineError, Spinner, Toggle } from "../ui/primitives";
+import { ConfirmDialog, Icon, InlineError, Spinner, Toggle } from "../ui/primitives";
 
 export function GoogleDriveMark({ size = 22 }: { size?: number }) {
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"
     strokeLinejoin="round" aria-hidden><path d="M8.5 3h7L23 16l-3.5 6h-15L1 16zM8.5 3 16 16M4.5 22l7.5-13M8 16h15" /></svg>;
 }
 
-export function DriveConnection({ onConnected, chooseMore, link, disabled, onPicking }: {
+interface ConnectionProps {
   onConnected?: (status: ConnectorStatus) => void;
   chooseMore?: boolean;
   link?: string;
   disabled?: boolean;
   onPicking?: (active: boolean) => void;
-}) {
+}
+
+export function DriveConnection(props: ConnectionProps) {
+  return <GoogleConnection {...props} />;
+}
+
+export function GooglePhotosConnection({ onConnected, children }: Pick<ConnectionProps, "onConnected"> & { children?: ReactNode }) {
+  return <GoogleConnection photos onConnected={onConnected}>{children}</GoogleConnection>;
+}
+
+function GoogleConnection({ photos, onConnected, chooseMore, link, disabled, onPicking, children }: ConnectionProps & { photos?: boolean; children?: ReactNode }) {
+  const name = photos ? "Google Photos" : "Google Drive";
+  const connector = () => photos ? connectors(null, "google-photos") : connectors();
   const [status, setStatus] = useState<ConnectorStatus>();
   const [busy, setBusy] = useState(false);
   const [asking, setAsking] = useState(false);
@@ -34,7 +46,7 @@ export function DriveConnection({ onConnected, chooseMore, link, disabled, onPic
     const read = async () => {
       const asked = version.current;
       try {
-        const next = await connectors().status();
+        const next = await connector().status();
         if (disposed || version.current !== asked) return;
         setStatus(next);
         if (next.connecting) timer = window.setTimeout(read, 1200);
@@ -48,7 +60,7 @@ export function DriveConnection({ onConnected, chooseMore, link, disabled, onPic
     };
     if (!busy) void read();
     return () => { disposed = true; window.clearTimeout(timer); };
-  }, [busy, chooseMore]);
+  }, [busy, chooseMore, photos]);
 
   const act = async (work: () => Promise<ConnectorStatus>) => {
     ++version.current;
@@ -60,22 +72,22 @@ export function DriveConnection({ onConnected, chooseMore, link, disabled, onPic
   };
 
   const connect = async () => {
-    const drive = connectors();
-    const { authUrl } = await drive.connect(link);
+    const google = connector();
+    const { authUrl } = await google.connect(link);
     try {
       if (new URL(authUrl).origin !== "https://accounts.google.com") throw new Error("Couldn’t open Google sign-in.");
       await desktop.openUrl(authUrl);
       launched.current = true;
     } catch (e) {
-      await drive.cancel().catch(() => {});
+      await google.cancel().catch(() => {});
       throw e;
     }
-    return drive.status();
+    return google.status();
   };
 
   const cancel = () => {
     launched.current = false;
-    void act(() => connectors().cancel());
+    void act(() => connector().cancel());
   };
   if (chooseMore) return <div className="mb-3 space-y-2">
     <div className="flex items-center gap-3 flex-wrap">
@@ -88,15 +100,16 @@ export function DriveConnection({ onConnected, chooseMore, link, disabled, onPic
     <InlineError>{error || status?.error}</InlineError>
   </div>;
 
-  return <section className={onConnected ? "space-y-3" : "card space-y-4 p-5"} aria-label="Google Drive">
+  return <section className={onConnected ? "space-y-3" : "card space-y-4 p-5"} aria-label={name}>
     <div className="flex items-center gap-3 flex-wrap">
       <div className="transcription-heading min-w-0 flex-1 basis-48">
-        {!onConnected && <span className="transcription-glyph"><GoogleDriveMark /></span>}
+        {!onConnected && <span className="transcription-glyph">{photos ? <Icon name="image" size={22} /> : <GoogleDriveMark />}</span>}
         <div className="min-w-0">
-          {!onConnected && <h2>Google Drive</h2>}
+          {!onConnected && <h2>{name}</h2>}
           <p className="leading-5 text-muted break-words">
-            {status?.connecting ? "Finish signing in with Google and choose files in your browser."
+            {status?.connecting ? photos ? "Finish signing in with Google in your browser." : "Finish signing in with Google and choose files in your browser."
               : status?.connected ? status.account || "Connected on this computer"
+              : photos ? "Choose photos and videos in your browser, then review them in Media before downloading."
               : "Choose files in Google Drive. Scarlet downloads them directly to the computer with your project."}
           </p>
         </div>
@@ -106,24 +119,28 @@ export function DriveConnection({ onConnected, chooseMore, link, disabled, onPic
         : status?.connected
           ? <button type="button" className="btn-ghost" disabled={busy} onClick={() => setAsking(true)}>Disconnect</button>
           : status?.configured
-            ? <button type="button" className="btn-primary" disabled={busy} onClick={() => void act(connect)}>Connect Google Drive</button>
-            : !status && <button type="button" className="btn-ghost" onClick={() => void act(() => connectors().status())}>Retry</button>}
+            ? <button type="button" className="btn-primary" disabled={busy} onClick={() => void act(connect)}>Connect {name}</button>
+            : !status && <button type="button" className="btn-ghost" onClick={() => void act(() => connector().status())}>Retry</button>}
     </div>
-    {status?.connected && !onConnected ? <div className="flex items-center justify-between gap-4 border-t border-line pt-4">
+    {photos && status?.configured && !status.connecting && <p className={`text-description text-muted${onConnected ? "" : " ml-9"}`}>
+      Scarlet can read only the files you choose. Imports are available for projects on this computer.
+    </p>}
+    {!photos && status?.connected && !onConnected ? <div className="flex items-center justify-between gap-4 border-t border-line pt-4">
       <div><p className="text-[13px]">Allow imports from linked computers</p>
         <p className="text-[12px] text-muted mt-1 max-w-xl">Your other computers on the same account can browse the Drive files you chose and add them to projects here. Google sign-in stays on this computer.</p></div>
       <Toggle label="Allow imports from linked computers" checked={status.allowLinked} disabled={busy}
         onChange={value => void act(() => trackSave(connectors().allowLinked(value)))} />
-    </div> : status && !status.connecting && !status.connected && <p className={`text-description text-muted${onConnected ? "" : " ml-9"}`}>
+    </div> : status && !status.connecting && !status.connected && (!photos || !status.configured) && <p className={`text-description text-muted${onConnected ? "" : " ml-9"}`}>
       {status.needsReconnect && <>Reconnect to use selected files only. To remove earlier access to all files, revoke Scarlet in your{" "}
         <button type="button" className="underline" onClick={() => void desktop.openUrl("https://myaccount.google.com/permissions")
           .catch(e => setError(errorMessage(e)))}>Google Account</button> first. This can disconnect YouTube too. </>}
       {status.configured ? "Google allows changes to files you choose. Scarlet only reads and downloads them. Your originals stay untouched."
-        : IS_MOCK ? "Connect Google Drive in your own library." : "Google sign-in for Drive isn’t configured in this build."}
+        : IS_MOCK ? `Connect ${name} in your own library.` : `Google sign-in for ${photos ? "Photos" : "Drive"} isn’t configured in this build.`}
     </p>}
+    {photos && status?.connected && !status.connecting && children}
     <InlineError>{error || status?.error}</InlineError>
-    <ConfirmDialog open={asking} onClose={() => setAsking(false)} title="Disconnect Google Drive?" confirmLabel="Disconnect"
-      body="Scarlet will forget this account on this computer and cancel unfinished Drive imports. Files already added to projects will stay there."
-      onConfirm={() => { setAsking(false); void act(() => trackSave(connectors().disconnect())); }} />
+    <ConfirmDialog open={asking} onClose={() => setAsking(false)} title={`Disconnect ${name}?`} confirmLabel="Disconnect"
+      body={`Scarlet will forget this account on this computer and cancel unfinished ${photos ? "Photos" : "Drive"} imports. Files already added to projects will stay there.`}
+      onConfirm={() => { setAsking(false); void act(() => trackSave(connector().disconnect())); }} />
   </section>;
 }

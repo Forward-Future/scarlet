@@ -167,8 +167,13 @@ export function createDesktopSessionClient(
     } catch (err) {
       if (isAbortError(err)) throw err;
       active = undefined;
+      const path = new URL(rewriteLoopbackUrl(input, session.port)).pathname;
+      // A dropped response may follow a successful start. Replaying the POST would replace the editor's picker.
+      if (path.endsWith("/google-photos/picker") && init?.method === "POST") {
+        throw new Error("Lost contact with Scarlet. Check Media for an open Google Photos picker before starting another.");
+      }
       // A dropped response can follow a successful paid generation. Reconnecting must never buy a second take.
-      if (new URL(rewriteLoopbackUrl(input, session.port)).pathname.endsWith("/narration/generate")) {
+      if (path.endsWith("/narration/generate")) {
         throw new Error("Lost contact with Scarlet. Check Media and ElevenLabs usage before generating another take.");
       }
       const next = refresh();

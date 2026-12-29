@@ -50,6 +50,7 @@ function entries(options: TranscriptionOptions, hasImportFolders: boolean, stepB
     connectors: [
       { label: "ElevenLabs narration", target: named("ElevenLabs narration"), keywords: "voice text to speech generate API key MCP" },
       { label: "Google Drive", target: named("Google Drive"), keywords: "connect disconnect sign in import files footage linked computers" },
+      { label: "Google Photos", target: named("Google Photos"), keywords: "connect disconnect sign in import photos videos clips footage picker" },
       { label: "YouTube", target: "#youtube-settings", keywords: "connect channel upload google sign in" },
     ],
     media: [

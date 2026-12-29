@@ -78,6 +78,8 @@ Settings › General › Import & Export shares skills, styles, transitions, LUT
 
 Connectors is a top-level section in the Settings sidebar, immediately above Media, even on computers where Linked computers is unavailable (2026-12-10). It lists external media services. Google Drive is first. Connecting opens Google’s picker for selected files. A previous all-files sign-in requires reconnection and offers a link to revoke the old grant. Its card shows what signing in allows, the connected account, Disconnect, and “Allow imports from linked computers” (off until explicitly enabled on the project computer). The separate Linked computers page still manages the computers themselves. Disconnecting cancels unfinished imports and keeps previously imported media.
 
+**Google Photos** sits below Google Drive. Sign-in is separate and grants access only to items the editor picks. **Choose from Google Photos** uses the current local project or lets the editor choose a project on this computer. Google opens in the system browser. Scarlet shows the selection and the destination project before the editor confirms. The same picker is available in Media.
+
 Settings → Connectors → ElevenLabs narration lets the editor connect a narration key on this computer and choose a default voice and speech model. Sending a script to ElevenLabs uses credits. External MCP clients can list account options and generate takes only after the editor enables that access. Disconnecting keeps every previous take.
 
 Settings → Connectors → YouTube holds the channel connection for uploads from this computer (2026-12-14). The YouTube link in Export and existing `#youtube` links open this card (`YouTubeSettings`).

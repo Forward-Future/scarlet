@@ -12,6 +12,14 @@ If you turn on **Allow imports from linked computers**, your other computers on 
 
 **Disconnect** in **Settings → Connectors** removes the saved Drive sign-in on this computer and cancels unfinished imports. Files already added to projects stay in them. To remove the copies, remove the media or delete the project in Scarlet. You can also [remove Scarlet’s access at Google](https://myaccount.google.com/permissions). When Drive and YouTube share the same Google app, revoking access with Google for either service can require reconnecting both.
 
+## Google Photos
+
+In **Settings → Connectors**, Google Photos requests only the [Photos Picker permission](https://developers.google.com/photos/picker/guides/authorization) (`photospicker.mediaitems.readonly`). The sign-in is separate from Drive and YouTube. Scarlet stores its credentials encrypted on this computer. It can read only the photos and videos you choose in Google’s picker. It cannot browse your albums or change your originals.
+
+Scarlet reads the selected items’ names, IDs, creation dates, types, dimensions and processing status to show the selection. The download links stay in memory on this computer. Scarlet downloads only the files you confirm and saves each imported item’s ID and creation time with the project to recognize duplicates. Google supplies transcoded videos. A standalone tool can request a picker link and wait for the resulting media IDs. It cannot inspect or approve your selection.
+
+Disconnecting cancels unfinished downloads and forgets the local sign-in. Previously imported media stays in the project.
+
 ## YouTube
 
 If you press **Connect YouTube**, Scarlet asks Google for permission to:

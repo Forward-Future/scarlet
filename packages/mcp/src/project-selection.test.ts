@@ -165,6 +165,123 @@ describe("multi-project MCP server", () => {
     })).toThrow("projectId is required unless project switching is enabled.");
   });
 
+  const pickerSession = "a46bb7c9-6ba9-403a-b383-08d1a8ffbea4";
+
+  it("google_photos_picker opens an authenticated picker on the active project and only exposes its link and session", async () => {
+    const sessionId = pickerSession;
+    const pickerUri = "https://photos.google.com/picker/selected";
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json({
+      sessionId, pickerUri, pollAfterMs: 1500, token: "private", files: [{ baseUrl: "https://example.test/private" }],
+    }));
+    const api = new ScarletClient({ baseUrl: "http://127.0.0.1:4199", token: "tok", fetch });
+    const session = await connect(api, { projectId: "prj_1", allowProjectSwitch: true });
+    try {
+      const tools = await session.client.listTools();
+      expect(tools.tools.find(t => t.name === "google_photos_picker")?.annotations).toMatchObject({
+        readOnlyHint: false, idempotentHint: false, openWorldHint: true,
+      });
+      const result = await session.client.callTool({ name: "google_photos_picker", arguments: {} }) as CallToolResult;
+      expect(result.isError).toBeFalsy();
+      expect(JSON.parse(textOf(result))).toEqual({ projectId: "prj_1", sessionId, pickerUri, pollAfterMs: 1500 });
+      expect(fetch).toHaveBeenCalledTimes(1);
+      const [url, init] = fetch.mock.calls[0]!;
+      expect(String(url)).toBe("http://127.0.0.1:4199/api/projects/prj_1/google-photos/picker");
+      expect(init).toMatchObject({ method: "POST", body: "{}", redirect: "error" });
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer tok");
+    } finally { await session.close(); }
+  });
+
+  it("google_photos_wait only reads status and returns media IDs after confirmed import", async () => {
+    const sessionId = pickerSession;
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({ state: "waiting", mediaIds: ["not-approved"], files: [{ name: "Private" }] }))
+      .mockResolvedValueOnce(Response.json({ state: "importing", mediaIds: ["not-finished"], token: "private" }))
+      .mockResolvedValueOnce(Response.json({ state: "done", mediaIds: ["m1", "m2"], downloadUrl: "https://example.test/private" }));
+    const api = new ScarletClient({ baseUrl: "http://127.0.0.1:4199", token: "tok", fetch });
+    const session = await connect(api, { projectId: "prj_1", allowProjectSwitch: true });
+    try {
+      const tools = await session.client.listTools();
+      expect(tools.tools.find(t => t.name === "google_photos_wait")?.annotations?.readOnlyHint).toBe(true);
+      const wait = async (timeoutSeconds: number) => {
+        const result = await session.client.callTool({ name: "google_photos_wait", arguments: { sessionId, timeoutSeconds } }) as CallToolResult;
+        expect(result.isError).toBeFalsy();
+        return JSON.parse(textOf(result));
+      };
+      const target = { projectId: "prj_1", sessionId };
+      expect(await wait(0.05)).toEqual({ ...target, state: "waiting", mediaIds: [], timedOut: true });
+      expect(await wait(0.05)).toEqual({ ...target, state: "importing", mediaIds: [], timedOut: true });
+      expect(await wait(1)).toEqual({ ...target, state: "done", mediaIds: ["m1", "m2"] });
+      expect(fetch).toHaveBeenCalledTimes(3);
+      for (const [url, init] of fetch.mock.calls) {
+        expect(String(url)).toBe(`http://127.0.0.1:4199/api/projects/prj_1/google-photos/picker/${sessionId}`);
+        expect(init?.method).toBe("GET");
+        expect(init?.body).toBeUndefined();
+      }
+    } finally { await session.close(); }
+  });
+
+  it.each(["cancelled", "failed"] as const)("google_photos_wait stops on %s without starting another picker", async state => {
+    const error = state === "failed" ? "Reconnect Google Photos in Settings." : undefined;
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json({ state, mediaIds: ["imported"], error, files: ["private"] }));
+    const api = new ScarletClient({ baseUrl: "http://127.0.0.1:4199", token: "tok", fetch });
+    const session = await connect(api, { projectId: "prj_1", allowProjectSwitch: true });
+    try {
+      const result = await session.client.callTool({ name: "google_photos_wait", arguments: { sessionId: pickerSession } }) as CallToolResult;
+      expect(JSON.parse(textOf(result))).toEqual({ projectId: "prj_1", sessionId: pickerSession, state, mediaIds: ["imported"], error });
+      expect(fetch).toHaveBeenCalledTimes(1);
+    } finally { await session.close(); }
+  });
+
+  it("google_photos tools are available only for authenticated local standalone sessions", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    for (const [baseUrl, token, allowProjectSwitch] of [
+      ["http://localhost:4000", undefined, true], ["https://engine.example.test", "tok", true],
+      ["http://127.0.0.1:4199", "tok", false],
+    ] as const) {
+      const api = new ScarletClient({ baseUrl, token, fetch });
+      const session = await connect(api, { projectId: "prj_1", allowProjectSwitch });
+      try {
+        const tools = await session.client.listTools();
+        expect(tools.tools.filter(t => t.name.startsWith("google_photos_"))).toEqual([]);
+      } finally { await session.close(); }
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("google_photos_wait refuses unrecognized session IDs before any network request", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    const api = new ScarletClient({ baseUrl: "http://127.0.0.1:4199", token: "tok", fetch });
+    const session = await connect(api, { projectId: "prj_1", allowProjectSwitch: true });
+    try {
+      const result = await session.client.callTool({ name: "google_photos_wait", arguments: { sessionId: "../picker" } });
+      expect(result.isError).toBe(true);
+      expect(fetch).not.toHaveBeenCalled();
+    } finally { await session.close(); }
+  });
+
+  it("google_photos_wait stops polling when the selected project changes", async () => {
+    const { fetchImpl } = createMultiProjectApi([
+      makeProject("prj_old", "Old", "2026-11-26T10:00:00.000Z"),
+      makeProject("prj_new", "New", "2026-11-28T10:00:00.000Z"),
+    ]);
+    const requests: string[] = [];
+    const api = new ScarletClient({ baseUrl: "http://127.0.0.1:4199", token: "tok", fetch: async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (!path.includes("/google-photos/")) return fetchImpl(input, init);
+      requests.push(path);
+      return Response.json({ state: "waiting", mediaIds: [] });
+    } });
+    const session = await connect(api, { projectId: "prj_old", allowProjectSwitch: true });
+    try {
+      const wait = session.client.callTool({ name: "google_photos_wait", arguments: { sessionId: pickerSession } });
+      await vi.waitFor(() => expect(requests).toHaveLength(1));
+      const changed = await session.client.callTool({ name: "project_select", arguments: { projectId: "prj_new" } });
+      expect(changed.isError).toBeFalsy();
+      expect((await wait).isError).toBe(true);
+      expect(requests).toEqual([`/api/projects/prj_old/google-photos/picker/${pickerSession}`]);
+    } finally { await session.close(); }
+  });
+
   it("automatically follows newly created projects on project_get and isolates per-project caches", async () => {
     const { api, projects } = createMultiProjectApi([
       makeProject("prj_old", "Past Video", "2026-11-26T10:00:00.000Z", { mediaId: "m_shared", transcriptWord: "pastword" }),

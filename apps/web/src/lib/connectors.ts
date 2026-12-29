@@ -1,4 +1,4 @@
-import type { ConnectorAction, ConnectorFile, ConnectorImport, ConnectorStatus } from "@scarlet/shared";
+import type { ConnectorAction, ConnectorFile, ConnectorImport, ConnectorStatus, GooglePhotosSelection, GooglePhotosSession } from "@scarlet/shared";
 import { clientForDevice, IS_MOCK, loggedFetch, readLoggedBody } from "./client";
 
 export type { ConnectorStatus, ConnectorFile, ConnectorImport } from "@scarlet/shared";
@@ -10,10 +10,9 @@ export function watchConnectorImports(refresh: () => void) {
   return () => changes.removeEventListener("change", refresh);
 }
 
-/** Settings always addresses this computer. The picker and downloads address the project's computer. */
-export function connectors(device?: string | null, provider = "google-drive") {
+function connectorCall(device: string | null | undefined, provider: string) {
   const path = "/connectors/" + encodeURIComponent(provider);
-  async function call<T>(route: string, body?: unknown): Promise<T> {
+  return async function call<T>(route: string, body?: unknown): Promise<T> {
     const client = clientForDevice(device || undefined);
     const response = await loggedFetch(client.url(path + route), {
       method: body === undefined ? "GET" : "POST", redirect: "error",
@@ -24,7 +23,12 @@ export function connectors(device?: string | null, provider = "google-drive") {
     const result = await readLoggedBody(response, () => response.json());
     if (!response.ok) throw new Error(result?.error?.message || "Couldn’t reach the connector.");
     return result as T;
-  }
+  };
+}
+
+/** Settings always addresses this computer. Drive downloads address the project's computer. */
+export function connectors(device?: string | null, provider = "google-drive") {
+  const call = connectorCall(device, provider);
   const imports = (projectId: string) => "/projects/" + encodeURIComponent(projectId) + "/imports";
   return {
     status: (): Promise<ConnectorStatus> => IS_MOCK
@@ -47,5 +51,22 @@ export function connectors(device?: string | null, provider = "google-drive") {
     },
     list: (projectId: string): Promise<ConnectorImport[]> => IS_MOCK ? Promise.resolve([]) : call(imports(projectId)),
     change: (projectId: string, id: string, action: ConnectorAction) => call<ConnectorImport[]>(imports(projectId) + "/" + encodeURIComponent(id), { action }),
+  };
+}
+
+/** A Photos session belongs to one local project. The browser only receives Google's picker link. */
+export function googlePhotos(projectId: string) {
+  const call = connectorCall(null, "google-photos");
+  const picker = "/projects/" + encodeURIComponent(projectId) + "/picker";
+  const session = (id: string) => picker + "/" + encodeURIComponent(id);
+  return {
+    current: () => call<{ session: GooglePhotosSession | null }>(picker),
+    start: () => call<GooglePhotosSession>(picker, {}),
+    selection: (id: string) => call<GooglePhotosSelection>(session(id), {}),
+    cancel: (id: string) => call(session(id) + "/cancel", {}),
+    async importFiles(id: string, ids: string[]) {
+      try { await call<{ imports: ConnectorImport[] }>(session(id) + "/import", { ids }); }
+      finally { changes.dispatchEvent(new Event("change")); }
+    },
   };
 }

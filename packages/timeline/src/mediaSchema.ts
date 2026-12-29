@@ -136,6 +136,8 @@ export const MediaAsset = z.object({
   id: Id,
   /** The desktop import that created this asset, retained so retrying that request returns the same file. */
   importId: z.string().uuid().optional(),
+  /** The selected Google Photos item, including whether Google delivered a transcoded video. */
+  googlePhotos: z.object({ id: z.string().min(1), createdAt: z.string().datetime(), transcoded: z.boolean() }).optional(),
   kind: MediaKind,
   /** Human-facing name, usually the original filename. */
   name: z.string(),

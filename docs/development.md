@@ -68,6 +68,14 @@ Local desktop builds without a bundled client or an environment override can rea
 
 Test with a private video accessible to the signed-in account. In **Settings → Connectors** on the project computer, connect Drive and select a file in Google’s picker. In **New project** or **Media**, select Google Drive. Verify search lists only shared files. Choose another file with **Choose in Google Drive**, check that both files can be selected, and add them. A pasted private link can filter the picker for a new grant. Verify that cancelling does not replace the connection or select anything. Previous full-Drive sign-ins require reconnection. Pause and resume the download and confirm playback. To repeat from a linked computer, first enable **Allow imports from linked computers** on the project computer, then choose it under **Work from**. No Drive desktop installation is needed. Disconnecting should leave the imported video playable.
 
+### Google Photos connector
+
+Enable the [Google Photos Picker API](https://console.cloud.google.com/apis/library/photospicker.googleapis.com) on the Google Cloud project for the desktop client described above. Add only `https://www.googleapis.com/auth/photospicker.mediaitems.readonly` for Photos. The Photos sign-in requests this permission alone and saves a separate grant. No Photos Library API or album access is needed.
+
+Use a test account in **Settings → Connectors**. Connect Google Photos, choose a local project and select a photo and a video in the system browser. Verify nothing downloads until you press Add in Scarlet. Confirm the video is labelled as a transcode and a second selection marks both items as already imported. [Google’s Picker documentation](https://developers.google.com/photos/picker/guides/media-items) describes how video copies are delivered. The item list has no file length or duration. Scarlet reads those after confirmation and does not fetch thumbnails in advance.
+
+A standalone desktop client can call `google_photos_picker` with an active project and give the editor the returned `pickerUri`. The editor chooses the files and confirms them in Media. `google_photos_wait` accepts the returned `sessionId` and an optional `timeoutSeconds` and reports the imported media IDs. Retry a timed-out wait with the same ID. After an engine restart or expired session, choose the files again.
+
 ### Ubuntu 24.04 x86-64
 
 Install the native build dependencies and the codecs used for H.264/AAC playback in the editor.

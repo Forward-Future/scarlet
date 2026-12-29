@@ -3,6 +3,7 @@
  * browsers (uses global fetch). Used by the web UI, MCP server and agent host.
  */
 import type { FilesOnTheWay } from "./devices.js";
+import type { GooglePhotosResult, GooglePhotosSession } from "./connectors.js";
 import type { PictureReview } from "./inspection.js";
 import type { MediaPreferenceRequest, WatchedFolder } from "./api.js";
 import type { EditReviewRequest, UsageCheckpoint } from "./telemetry.js";
@@ -313,6 +314,21 @@ export class ScarletClient extends ClientTransport {
   }
   watchedFolders(projectId: string, signal?: AbortSignal) {
     return this.request<{ folders: WatchedFolder[] }>("GET", `/projects/${apiPathId(projectId)}/watched-folders`, undefined, { signal });
+  }
+  /** Only an authenticated, standalone local connection can ask the editor for a Google Photos selection. */
+  canUseGooglePhotosPicker() {
+    const host = new URL(this.baseUrl).hostname;
+    return !this.attempt && !!this.tokenSource && (host === "localhost" || host === "[::1]" || /^127(?:\.\d{1,3}){3}$/.test(host));
+  }
+  private googlePhotosPickerPath(projectId: string) {
+    if (!this.canUseGooglePhotosPicker()) throw new Error("Connect to your local Scarlet editor to use Google Photos.");
+    return `/projects/${apiPathId(projectId)}/google-photos/picker`;
+  }
+  async startGooglePhotosPicker(projectId: string, signal: AbortSignal) {
+    return this.request<GooglePhotosSession>("POST", this.googlePhotosPickerPath(projectId), {}, { signal });
+  }
+  async googlePhotosPickerResult(projectId: string, sessionId: string, signal: AbortSignal) {
+    return this.request<GooglePhotosResult>("GET", `${this.googlePhotosPickerPath(projectId)}/${apiPathId(sessionId)}`, undefined, { signal });
   }
   /** Standalone clients must go through the engine's local folder approval gate. */
   importLocalMedia(projectId: string, path: string, signal: AbortSignal) {

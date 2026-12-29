@@ -10,15 +10,15 @@ import { connector } from "./connectors.js";
 import { awaitingVideoFormat, matchArrivedFormat } from "./filesOnTheWay.js";
 import { ingestMedia } from "./ingest.js";
 
-type Selection = ConnectorFile & { importId: string };
+type Selection = ConnectorFile & { importId: string; transcoded?: boolean };
 type Job = ConnectorImport & {
   provider: string; project_id: string; file_id: string; resource_key: string | null;
   since: string; linked: number; worker_pid: number | null; cloud_consent: string | null;
 };
 
-export function checkConnectorAccess(status: ConnectorStatus, linked: boolean) {
+export function checkConnectorAccess(status: ConnectorStatus, linked: boolean, provider = "google-drive") {
   if (!status.connected || (linked && !status.allowLinked)) {
-    throw forbidden(linked ? "Enable imports from linked computers in Connectors on the project computer." : "Connect Google Drive to import files.");
+    throw forbidden(linked ? "Enable imports from linked computers in Connectors on the project computer." : provider === "google-photos" ? "Connect Google Photos to import files." : "Connect Google Drive to import files.");
   }
 }
 
@@ -36,18 +36,19 @@ export class ConnectorImports {
   constructor(private ctx: Ctx) {}
 
   list(projectId: string, provider: string): ConnectorImport[] {
-    return this.ctx.db.prepare(`SELECT id, name, size, received, state, error FROM connector_imports
-      WHERE project_id = ? AND provider = ? ORDER BY rowid`).all(projectId, provider) as ConnectorImport[];
+    const jobs = this.ctx.db.prepare(`SELECT id, name, size, received, state, error, transcoded FROM connector_imports
+      WHERE project_id = ? AND provider = ? ORDER BY rowid`).all(projectId, provider) as (Omit<ConnectorImport, "transcoded"> & { transcoded: number })[];
+    return jobs.map(({ transcoded, ...job }) => transcoded ? { ...job, transcoded: true } : job);
   }
 
   add(projectId: string, provider: string, files: Selection[], linked: boolean) {
     const { db, repos } = this.ctx;
     // A file still on its way stays as it is. One that failed downloads again, as its message asks.
     const insert = db.prepare(`INSERT OR IGNORE INTO connector_imports
-      (id, project_id, provider, file_id, resource_key, name, size, since, linked, cloud_consent, state)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued')
+      (id, project_id, provider, file_id, resource_key, name, size, since, linked, cloud_consent, transcoded, state)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued')
       ON CONFLICT(project_id, provider, file_id) DO UPDATE SET state = 'queued', error = NULL, resource_key = excluded.resource_key,
-        name = excluded.name, size = excluded.size, since = excluded.since, linked = excluded.linked, cloud_consent = excluded.cloud_consent
+        name = excluded.name, size = excluded.size, since = excluded.since, linked = excluded.linked, cloud_consent = excluded.cloud_consent, transcoded = excluded.transcoded, received = 0
       WHERE state = 'failed'`);
     const consent = queuedImportConsent(this.ctx);
     const since = now();
@@ -56,7 +57,7 @@ export class ConnectorImports {
       for (const file of files) {
         // The same selection can be submitted again if an acknowledgement was lost.
         if (repos.projects.importedMedia(projectId, file.importId)) continue;
-        insert.run(file.importId, projectId, provider, file.id, file.resourceKey ?? null, file.name, file.size, since, Number(linked), consent);
+        insert.run(file.importId, projectId, provider, file.id, file.resourceKey ?? null, file.name, file.size, since, Number(linked), consent, Number(!!file.transcoded));
       }
     }, "immediate")();
     this.pump();
@@ -69,7 +70,10 @@ export class ConnectorImports {
     active?.stop.abort();
     // On Windows wait for the stream to release its handle before removing the partial.
     const partial = join(this.ctx.paths.media(job.project_id), connector(job.provider).partial(job.id));
-    return this.ctx.track(Promise.resolve(active?.done).then(() => rm(partial, { force: true })).catch(() => {
+    return this.ctx.track(Promise.resolve(active?.done).then(async () => {
+      await rm(partial, { force: true });
+      if (job.resource_key) await connector(job.provider).finished?.(this.ctx, job.resource_key);
+    }).catch(() => {
       this.ctx.log("[connectors] Couldn’t remove a cancelled download.");
     }));
   }
@@ -132,13 +136,13 @@ export class ConnectorImports {
     try {
       if (!ctx.repos.projects.importedMedia(projectId, id)) {
         const service = connector(job.provider);
-        checkConnectorAccess(service.status(ctx), !!job.linked);
-        const progress = ctx.db.prepare("UPDATE connector_imports SET received = ? WHERE id = ? AND state = 'downloading' AND worker_pid = ?");
+        checkConnectorAccess(service.status(ctx), !!job.linked, job.provider);
+        const progress = ctx.db.prepare("UPDATE connector_imports SET received = ?, size = ? WHERE id = ? AND state = 'downloading' AND worker_pid = ?");
         let last = -Infinity;
         const onProgress = (received: number) => {
-          if (received !== file.size && performance.now() - last < 400) return;
+          if (received && received !== file.size && performance.now() - last < 400) return;
           last = performance.now();
-          if (!progress.run(received, id, process.pid).changes) stop.abort();
+          if (!progress.run(received, file.size, id, process.pid).changes) stop.abort();
         };
         const source = await service.source(ctx, { id: job.file_id, resourceKey: job.resource_key ?? undefined }, id, signal, onProgress);
         signal.throwIfAborted();
@@ -164,9 +168,11 @@ export class ConnectorImports {
       }
       // Never expose network errors, provider responses or local file paths to a linked computer.
       const message = error instanceof HttpError && error.code !== "probe_failed" ? error.message
+        : job.provider === "google-photos" ? "Couldn’t import this file. Choose it again in Google Photos."
         : "Couldn’t import this file. Check the connection and try again.";
       ctx.db.prepare("UPDATE connector_imports SET state = 'failed', error = ? WHERE id = ? AND state = 'downloading'").run(message, id);
     }
     wakeWaitingEdits(ctx, projectId);
+    if (job.resource_key) await connector(job.provider).finished?.(ctx, job.resource_key);
   }
 }

@@ -224,6 +224,7 @@ describe("chat media import", () => {
       expect(fields).toHaveProperty("matchIds");
       expect(fields).not.toHaveProperty("paths");
       expect(tools.some(t => t.name === "media_replace")).toBe(false);
+      expect(tools.some(t => t.name.startsWith("google_photos_"))).toBe(false);
       expect((await call(c, "media_replace", { mediaId: "m_cam", path: "/private/original.mov", align: "none" })).isError).toBe(true);
       const manage = tools.find(t => t.name === "media_manage");
       expect(JSON.stringify(manage)).not.toContain("relink");
