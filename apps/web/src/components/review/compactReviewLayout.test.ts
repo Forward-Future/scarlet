@@ -76,3 +76,24 @@ it("previews the nearest red edge, leaving the graphics line free to seek", () =
   expect(compactReviewHit(layout, 599)).toMatchObject({ target: insert, pin: 600, asset: roll });
   expect(compactReviewHit(layout, 618, "asset")).toMatchObject({ target: undefined, pin: undefined, asset: undefined });
 });
+
+it("groups crowded cut ticks without collapsing a whole run and merges overlapping painted spans", () => {
+  const crowded = [10, 10.4, 10.9, 11.4, 12, 12.6, 20].map(cut);
+  const overlapping = [edit(40, 52), edit(50, 60), edit(60.1, 65), edit(70, 75)];
+  const layout = compactReviewLayout([...crowded, ...overlapping], 1000, 100);
+  expect(layout.edits).toHaveLength(11);
+  expect(layout.painted.filter(p => p.kind === "cut")).toEqual([
+    { kind: "cut", x: 107, width: 0, count: 4 },
+    { kind: "cut", x: 123, width: 0, count: 2 },
+    { kind: "cut", x: 200, width: 0, count: 1 },
+  ]);
+  expect(layout.painted.filter(p => p.kind === "edit")).toEqual([
+    { kind: "edit", x: 400, width: 250, count: 3 },
+    { kind: "edit", x: 700, width: 50, count: 1 },
+  ]);
+  // Hit-testing still targets the closest individual cut inside a grouped mark.
+  expect(compactReviewHit(layout, 10.4).target).toBe(crowded[1]);
+  // An edit ending right on a cut tick omits its duplicate edge tick.
+  const touching = compactReviewLayout([edit(10, 20), cut(20.2)], 1000, 100);
+  expect(touching.painted.find(p => p.kind === "edit")).toMatchObject({ hideEnd: true });
+});

@@ -22,7 +22,7 @@ it("starts and keeps choices for the session when the window's storage can't be 
   expect(ui.showReviewBar).toBe(false);
   ui.setShowReviewBar(true);
   expect(useUiStore.getState().showReviewBar).toBe(true);
-  expect(ui.reviewBarAssetColor).toBe("#50db98");
+  expect(ui.reviewBarAssetColor).toBe("#5fb88c");
   ui.setReviewBarAssetColor("#89d2aa");
   expect(useUiStore.getState().reviewBarAssetColor).toBe("#89d2aa");
 });
@@ -47,7 +47,7 @@ it("restores the review bar preferences on launch and falls back to green for an
   localStorage.setItem(key, "#ff0000");
   try {
     const { useUiStore } = await import("./ui");
-    expect(useUiStore.getState()).toMatchObject({ showReviewBar: false, reviewBarAssetColor: "#50db98" });
+    expect(useUiStore.getState()).toMatchObject({ showReviewBar: false, reviewBarAssetColor: "#5fb88c" });
     useUiStore.getState().setShowReviewBar(true);
     useUiStore.getState().setReviewBarAssetColor("#bd9ee5");
     vi.resetModules();
