@@ -979,18 +979,18 @@ it.each(["sent", "failed"])("waits for the send before quitting, keeping only th
 });
 
 it("tells the page once a message has gone out, and not when sending fails", async () => {
-  const onSent = vi.fn();
-  await show({ onSent });
+  const onSent = vi.fn(), confirm = vi.fn(), onPromptStart = vi.fn(() => confirm);
+  await show({ onSent, onPromptStart });
   await type("Tighten the opening");
   await submit();
   expect(onSent).toHaveBeenCalledTimes(1);
   // A revision of the proposal that's waiting, then an answer to Scarlet's question.
   const threads = buildThreads(current);
-  await show({ thread: threads.find(t => t.needs === "decision")!, onSent });
+  await show({ thread: threads.find(t => t.needs === "decision")!, onSent, onPromptStart });
   await type("Keep the pause");
   await submit();
   expect(onSent).toHaveBeenCalledTimes(2);
-  await show({ thread: threads.find(t => t.question)!, onSent });
+  await show({ thread: threads.find(t => t.question)!, onSent, onPromptStart });
   await type("Yes, keep it");
   await submit();
   expect(onSent).toHaveBeenCalledTimes(3);
@@ -1001,6 +1001,8 @@ it("tells the page once a message has gone out, and not when sending fails", asy
   expect(onSent).toHaveBeenCalledTimes(3);
   expect(container.querySelector<HTMLTextAreaElement>(".composer-input textarea")!.value).toBe("Still there?");
   expect(container.textContent).toContain("Engine unreachable");
+  expect(onPromptStart).toHaveBeenCalledTimes(4);
+  expect(confirm).toHaveBeenCalledTimes(3);
 });
 
 it("finishes dictation into the same unsent draft without taking focus from Settings", async () => {

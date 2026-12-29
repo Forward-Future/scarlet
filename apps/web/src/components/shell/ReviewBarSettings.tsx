@@ -19,7 +19,7 @@ export function ReviewBarSettings() {
           <span className="transcription-glyph"><Icon name="film" size={22} /></span>
           <div>
             <h2 id="review-bar-heading">Review bar</h2>
-            <p>See edits to review and B-roll in separate rows below the picture.</p>
+            <p>Red marks show unseen edits. Watched sections clear when you send your next message.</p>
           </div>
         </div>
         <Toggle label="Show review bar" checked={show} onChange={setShow} />

@@ -1,5 +1,5 @@
 /* The plain scrubber has a full-width grab area below the picture. The optional
-   review rows keep their own height, scale and targets. */
+   review bar keeps its own height and targets. */
 [data-workspace] .watch-viewport:has(> .review-bar[data-basic]) {
   --monitor-review-height: 16px;
 }
