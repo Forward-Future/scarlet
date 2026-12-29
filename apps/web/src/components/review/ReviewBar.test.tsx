@@ -95,7 +95,8 @@ it("shows red spans and cut ticks and keeps B-roll after human approval", async 
   await render({ timeAt: t => t - 2, assetColor: "#89d2aa" });
   expect(host.textContent).not.toMatch(/To review|B-roll/);
   expect(slider().getAttribute("aria-description")).toContain("Red sections show unseen edits");
-  expect([...host.querySelectorAll<HTMLElement>(".review-bar-dot")].map(el => el.style.left)).toEqual(["200px", "250px", "255px"]);
+  expect([...host.querySelectorAll<HTMLElement>(".review-bar-dot")].map(el => el.style.left)).toEqual(["200px", "252.5px"]);
+  expect(host.querySelector('.review-bar-dot[data-kind="cut"]')?.hasAttribute("data-grouped")).toBe(true);
   expect(host.querySelector<HTMLElement>(".review-bar")!.style.getPropertyValue("--review-asset")).toBe("#89d2aa");
   usePlayerStore.getState().setTime(42);
   expect(slider().getAttribute("aria-valuenow")).toBe("40");
@@ -320,7 +321,7 @@ it("keeps a fixed clock and toggles artwork without clearing review marks", asyn
   expect(toggle.getAttribute("aria-checked")).toBe("true");
   await act(async () => toggle.click());
   expect(host.querySelector(".review-bar")?.hasAttribute("data-graphics")).toBe(false);
-  expect(host.querySelectorAll(".review-bar-dot")).toHaveLength(3);
+  expect(host.querySelectorAll(".review-bar-dot")).toHaveLength(2);
   expect(localStorage.getItem("scarlet.reviewGraphics")).toBe("off");
   await act(async () => toggle.click());
   expect(host.querySelector(".review-bar")?.hasAttribute("data-graphics")).toBe(true);

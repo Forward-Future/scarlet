@@ -113,8 +113,9 @@ export function ReviewBar({ version, duration, marks: reviewMarks, timeAt, onSee
   }, []);
 
   const bars = useMemo(() => <>
-    {layout.edits.map(({ x, width, mark }, index) => <i key={index} className="review-bar-dot" data-kind={mark.kind}
-      style={{ left: x, width }} />)}
+    {layout.painted.map(({ kind, x, width, count, hideStart, hideEnd }, index) => <i key={index} className="review-bar-dot" data-kind={kind}
+      data-grouped={kind === "cut" && count > 1 || undefined} data-hide-start={hideStart || undefined}
+      data-hide-end={hideEnd || undefined} style={{ left: x, width }} />)}
     {layout.blocks.map(({ x, width }) => <i key={x} className="review-bar-asset" style={{ left: x, width }} />)}
   </>, [layout]);
 

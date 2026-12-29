@@ -2,7 +2,7 @@
  * The edits a thread's applied changes made, each in the clock of the version that saved it. `threadTimeline` places
  * them on the working cut.
  */
-import { commonEditKind, appliedReviewChange, bulkSweepFromOps, bulkSweepOnly, cutKindRow, type BulkSweep, intervalCandidates, isSettled, reading, removedJoins, replacedStretches, reviewCutSummaries, timelineDuration, reviewKindRows, reviewReasons, unplayedRanges, type Change, type Clip, type CutAssessment, type Timeline, type TimeRange } from "@scarlet/timeline";
+import { commonEditKind, appliedReviewChange, bulkSweepFromOps, bulkSweepOnly, cutKindRow, type BulkSweep, intervalCandidates, isSettled, mergeRanges, reading, removedJoins, replacedStretches, reviewCutSummaries, timelineDuration, reviewKindRows, reviewReasons, unplayedRanges, type Change, type Clip, type CutAssessment, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { visualKind, type VisualFile } from "./visualKind.js";
 import type { Thread } from "./threads.js";
 import { classifyEdits, clipMutations, editMarkerIds, editPlacedClips, landedElsewhere, sourceSplits, type ClipMutations, type EditKind, type FramingChange, type PlacedClip } from "./editKind.js";
@@ -25,7 +25,7 @@ export interface ThreadEdit extends EditRef {
   /** Explicitly related saves are one decision. A linked to-do still has its own Add target. */
   decision?: { members: EditRef[]; todo?: EditRef & { label: string; text: string; range: TimeRange } };
   /** Disjoint parts of one review row, in the same clock as its range. A removed passage occupies only its join. */
-  affected?: Array<TimeRange & { kind?: EditKind; removedSeconds?: number; changeId?: string }>;
+  affected?: Array<TimeRange & { kind?: EditKind; removedSeconds?: number; changeId?: string; split?: true }>;
   label: string;
   range: TimeRange;
   /** Timeline position of a removal, inside its playable context. */
@@ -763,6 +763,7 @@ export function* savedEditSteps(thread: Pick<Thread, "changes"> & Partial<Pick<T
     const saved = (rawNamed || unnamed) && !rippled && read ? { before: read(change.fromVersion), after: read(change.toVersion) } : undefined;
     const sides = saved?.before && saved.after ? { before: saved.before, after: saved.after } : undefined;
     const named = collapsedSweepNamed(change, rawNamed, sides, projectChanges ?? thread.changes);
+    const savedRanges = named && change.ranges.length ? mergeRanges(change.ranges, NAMED_SLACK) : undefined;
     const beforeDur = sides ? timelineDuration(sides.before) : 0;
     const afterDur = sides ? timelineDuration(sides.after) : 0;
     const builtExcerpt = !!rawBuilt && !!sides && isExcerptRebuild(change, beforeDur, afterDur, rawBuilt.joins, named);
@@ -900,6 +901,13 @@ export function* savedEditSteps(thread: Pick<Thread, "changes"> & Partial<Pick<T
         edit.versionsTook = multiple.map(({ removed }) => ({ version: beforeVersion, removed }));
       }
       else if (rawNamed && named !== rawNamed) edit.affected = rawNamed.map(part => ({ ...part.range, kind: part.kind ?? kind }));
+      else if (savedRanges && !trimmed && !joined && !edit.beforeCut && !marked[spot] && range.end > range.start) {
+        const touched = savedRanges.flatMap(part => {
+          const start = Math.max(range.start, part.start), end = Math.min(range.end, part.end);
+          return end > start + 1e-6 ? [{ start, end, ...(kind && { kind }), split: true as const }] : [];
+        });
+        if (touched.length > 1) edit.affected = touched;
+      }
       const inside = trimmed ? cuts?.filter(({ range: { start } }) => start >= range.start - NAMED_SLACK && start <= range.end + NAMED_SLACK) : undefined;
       // It isn't a cut, but one made of it later is to have what this one took out of it too.
       if (inside?.length) edit.versionsTook = inside.map(({ removed }) => ({ version: beforeVersion, removed }));

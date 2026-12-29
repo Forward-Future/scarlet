@@ -1832,7 +1832,14 @@ async function pressReviewBar(clientX: number, clientY = 15) {
 
 it("clears only played sections after a successful message without keeping the edits", async () => {
   enableReviewBar();
-  withCut();
+  vi.spyOn(api, "threadEdits").mockImplementation(async (_project, threadId) => ({ version: data.project.head!,
+    edits: threadId !== threadWith("chg_approved_2").id ? [] : [
+      { changeId: "chg_approved_2", spot: 0, label: "music bed", range: { start: 0, end: 16 }, previous: [] },
+      { changeId: "chg_approved_2", spot: 1, label: "captions", range: { start: 0.5, end: 3.5 }, at: 2, kind: "cut" as const, previous: [],
+        beforeCut: { version: data.project.head!, removed: { start: 2, end: 2.4 } } },
+      { changeId: "chg_approved_2", spot: 2, label: "wrap", range: { start: 11.5, end: 16 }, previous: [], check: CHECK, summary: SUMMARY },
+      { changeId: "chg_approved_2", spot: 3, label: "intro", range: { start: 0, end: 8 }, previous: [] },
+    ] }));
   const keep = vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
   await show();
   const reds = () => [...container.querySelectorAll<HTMLElement>(".review-bar-dot")].map(e => e.style.left);
@@ -1894,7 +1901,7 @@ it("opens a pending cut on the review bar, keeps just that cut on its card, and 
   vi.spyOn(api, "unkeepEdits").mockResolvedValue(undefined);
   await show();
   const bar = () => container.querySelector<HTMLElement>('[aria-label="Review bar"]')!;
-  expect(bar().querySelectorAll('.review-bar-dot[data-kind="edit"]')).toHaveLength(2);
+  expect(bar().querySelectorAll('.review-bar-dot[data-kind="edit"]')).toHaveLength(1);
   expect(bar().querySelectorAll('.review-bar-dot[data-kind="cut"]')).toHaveLength(1);
   expect(bar().querySelector("button")).toBeNull();
   expect(container.querySelector(".timeline-slider")).toBeTruthy();
@@ -1908,7 +1915,7 @@ it("opens a pending cut on the review bar, keeps just that cut on its card, and 
   await click(editPanel()!.querySelector('[data-key="K"]')!);
   expect(keep).toHaveBeenCalledWith(PRJ, expect.objectContaining({ edits: [expect.objectContaining({ changeId: "chg_approved_2", spot: 1 })] }));
   expect(bar().querySelector('.review-bar-dot[data-kind="cut"]')).toBeNull();
-  expect(bar().querySelectorAll('.review-bar-dot[data-kind="edit"]')).toHaveLength(2);
+  expect(bar().querySelectorAll('.review-bar-dot[data-kind="edit"]')).toHaveLength(1);
   await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true, bubbles: true })); });
   expect(bar().querySelector('.review-bar-dot[data-kind="cut"]')).toBeTruthy();
   expect(editPanel()?.querySelector('[data-key="K"]')).toBeTruthy();
@@ -2101,15 +2108,15 @@ it("keeps the review bar red for a tool Keep but clears it for an editor Keep", 
   const threadId = threadWith("chg_approved_2").id;
   const at = "2026-12-10T00:00:00Z";
   data = { ...data, changes: data.changes.map(c => c.id === "chg_approved_2" ? { ...c, kept: [
-    { threadId, at, spot: 0, automatic: true as const }, { threadId, at, spot: 1 },
+    { threadId, at, spot: 1, automatic: true as const },
   ] } : c) };
   useProjectStore.setState({ current: data });
   vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
   await show();
   const dots = () => [...container.querySelectorAll<HTMLElement>(".review-bar-dot")].map(e => e.style.left);
   expect(dots()).toHaveLength(2);
-  expect(parseFloat(dots()[0]!)).toBeLessThanOrEqual(3);
-  await act(async () => { keepEdits(PRJ, threadId, [{ changeId: "chg_approved_2", spot: 0 }]); });
+  expect(parseFloat(dots()[0]!)).toBe(20);
+  await act(async () => { keepEdits(PRJ, threadId, [{ changeId: "chg_approved_2", spot: 1 }]); });
   expect(dots()).toEqual(["1150px"]);
 });
 
@@ -2176,7 +2183,7 @@ it("keeps a full-video scrubber at every zoom when the review rows are off", asy
   expect(editPanel()).toBeNull();
   await act(async () => useUiStore.getState().setShowReviewBar(true));
   expect(basic()).toBeNull();
-  expect(container.querySelectorAll(".watch-viewport > .review-bar .review-bar-dot")).toHaveLength(3);
+  expect(container.querySelectorAll(".watch-viewport > .review-bar .review-bar-dot")).toHaveLength(2);
   expect(container.querySelector(".timeline-panel .review-bar")).toBeNull();
   await act(async () => useUiStore.getState().setShowReviewBar(false));
   expect(basic()?.getAttribute("aria-valuenow")).toBe("11.5");

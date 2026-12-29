@@ -2732,3 +2732,16 @@ it("reads full timeline saves once for the entire group of placed clips", () => 
   expect(kept[0]?.placedClips?.map(c => c.id)).toEqual(clips.slice(10).map(c => c.id));
   expect(read).toHaveBeenCalledTimes(2 * snapshots.length);
 });
+
+it("splits a single named edit across disjoint changed ranges without covering the untouched gap", () => {
+  const wide = Change.parse({
+    ...change, id: "chg_wide", fromVersion: earlier.version, toVersion: head.version,
+    ranges: [{ start: 2, end: 5 }, { start: 20, end: 24 }],
+    timelineEdits: [{ label: "Smooth framing at two moments", kind: "reframe", range: { start: 1, end: 23 } }],
+  });
+  const [placed] = threadTimeline(thread([wide]), head, links, () => earlier, 30);
+  expect(placed?.affected).toEqual([
+    { start: 2, end: 5, kind: placed?.kind, split: true },
+    { start: 20, end: 23, kind: placed?.kind, split: true },
+  ]);
+});
