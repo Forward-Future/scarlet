@@ -249,7 +249,7 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
   transition: border-color .14s ease;
 }
 .composer-box:where(:focus-within) { border-color: var(--color-muted); }
-.composer-box.is-recording {
+.composer-box.is-recording:not(:has(.mic-prompt)) {
   border-color: color-mix(in srgb, var(--color-bad) 42%, var(--color-line));
 }
 .composer-box.is-voice-only .composer-row { align-items: center; }

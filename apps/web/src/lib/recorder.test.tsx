@@ -869,3 +869,52 @@ it("says the microphone is starting until its first real sound, and shows listen
     vi.useRealTimers();
   }
 });
+
+it.each(["Escape", " ", "Enter", "Stop dictation", "Transcribe and send", "Cancel dictation"])("handles %j in the prompt's dictation controls", async action => {
+  const now = vi.spyOn(performance, "now").mockReturnValue(1000);
+  const audio = audioThatHears(.2);
+  const onSend = vi.fn(), cancel = vi.fn(), showPreview = vi.fn();
+  const startStream = vi.fn<StartRecorderStream>().mockReturnValue({ write: vi.fn(), finish: vi.fn(), cancel, showPreview });
+  document.body.append(container);
+  try {
+    await act(async () => root!.render(<MicButton prompt localOnly startStream={startStream} onResult={result} onSend={onSend} />));
+    const button = (name: string) => container.querySelector<HTMLButtonElement>(`[aria-label="${name}"]`)!;
+    await act(async () => container.querySelector<HTMLButtonElement>(".mic-ready")!.click());
+    expect(container.textContent).toContain("Starting dictation…");
+    await act(async () => grant(stream));
+    audio.feed(new Float32Array(16_000).fill(.2));
+    now.mockReturnValue(2000);
+    await act(async () => startStream.mock.calls[0]![1]({ type: "preview", text: "Keep this." }));
+    expect(container.textContent).not.toContain("Keep this.");
+    await act(async () => button("Show live transcription").click());
+    expect(showPreview).toHaveBeenCalledWith(true);
+    expect(container.textContent).toContain("Keep this.");
+    await act(async () => button("Hide live transcription").click());
+    expect(container.textContent).not.toContain("Keep this.");
+    const row = container.querySelector(".mic-prompt")!;
+    await act(async () => {
+      if (["Escape", " ", "Enter"].includes(action)) row.dispatchEvent(new KeyboardEvent("keydown", { key: action, bubbles: true, cancelable: true }));
+      else button(action).click();
+    });
+    expect(onSend).toHaveBeenCalledTimes(action === "Enter" || action === "Transcribe and send" ? 1 : 0);
+    if (action === "Cancel dictation") {
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(result).not.toHaveBeenCalled();
+    } else expect(result).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ localOnly: true }));
+  } finally { container.remove(); }
+});
+
+it("allows Send during transcription and keeps Cancel available while sending", async () => {
+  const onSend = vi.fn(), cancel = vi.fn();
+  const render = (sending: boolean) => act(async () => root!.render(
+    <MicButton prompt transcribing sending={sending} onCancelTranscribe={cancel} onResult={result} onSend={onSend} />));
+  await render(false);
+  const send = () => container.querySelector<HTMLButtonElement>(".composer-send")!;
+  await act(async () => send().click());
+  await render(true);
+  expect(send().disabled).toBe(true);
+  await act(async () => send().click());
+  expect(onSend).toHaveBeenCalledOnce();
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Cancel transcription"]')!.click());
+  expect(cancel).toHaveBeenCalledOnce();
+});

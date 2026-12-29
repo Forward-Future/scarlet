@@ -187,3 +187,39 @@ it("trims long leading and trailing silence before invoking Whisper while keepin
   // Already tight clips skip unnecessary trimming.
   expect(trimSilenceBounds({ from: 0, to: 1.2, rms: new Array(60).fill(0.2) }, -14)).toBeUndefined();
 });
+
+it.each(["silence", "new words", "new policy", "cancel", "failed preview"])("only reuses an identical complete reading after %s", async change => {
+  const ctx = { paths: { tmp: dir }, log: vi.fn() };
+  const policy = new AbortController();
+  const transcribe = vi.fn<TranscriptionProvider["transcribe"]>().mockResolvedValue({ segments: [seg("Trim the intro.")] });
+  if (change === "failed preview") transcribe.mockRejectedValueOnce(new Error("Interrupted"));
+  const provider: TranscriptionProvider = { name: "whispercpp", transcribe };
+  const audioPath = join(dir, "spoken.wav");
+  const recording = { audioPath, wavPath: audioPath, localPolicy: policy.signal };
+  const speech = speechLike();
+  await writeWav(audioPath, 2.4, speech);
+  const preview = readDictation(ctx, provider, { ...recording, preview: true });
+  if (change === "failed preview") await expect(preview).rejects.toThrow("Interrupted");
+  else await expect(preview).resolves.toBe("Trim the intro.");
+  expect(transcribe).toHaveBeenCalledWith(expect.objectContaining({ dictation: true, preview: true }));
+  expect(ctx.log).not.toHaveBeenCalled();
+  await writeWav(audioPath, 3.6, i => speech(i) + (change === "new words" ? speech(i - 2 * SAMPLE_RATE) : 0));
+  if (change === "new policy") recording.localPolicy = new AbortController().signal;
+  if (change === "cancel") {
+    policy.abort();
+    await expect(readDictation(ctx, provider, recording)).rejects.toThrow();
+    expect(transcribe).toHaveBeenCalledOnce();
+    return;
+  }
+  transcribe.mockResolvedValue({ segments: [seg("Keep the intro.")] });
+  expect(await readDictation(ctx, provider, recording)).toBe(change === "silence" ? "Trim the intro." : "Keep the intro.");
+  expect(transcribe).toHaveBeenCalledTimes(change === "silence" ? 1 : 2);
+});
+
+it("rejects punctuation or a timestamp prompt echoed over a single click", async () => {
+  const audioPath = join(dir, "click.wav");
+  await writeWav(audioPath, 1, i => i === 8000 ? 1 : 0);
+  for (const text of [".", "2:05, cut the pause."]) {
+    expect(await filterDictationText({ audioPath, wavPath: audioPath, tmpDir: dir, segments: [seg(text)] })).toBe("");
+  }
+});

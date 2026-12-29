@@ -82,7 +82,7 @@ function addServeMode(source) {
             scarlet_error = "a request needs an input file and an output prefix";
         } else if (params.language != "auto" && whisper_lang_id(params.language.c_str()) == -1) {
             scarlet_error = "unknown language '" + params.language + "'";
-        } else if (whisper_scarlet_reset_state(ctx) != 0) {
+        } else if (whisper_scarlet_reset_state(ctx, scarlet_req.dictation) != 0) {
             scarlet_error = "failed to initialize a whisper state";
         }
         if (!scarlet_error.empty()) {
@@ -109,12 +109,25 @@ function addServeMode(source) {
         }
     }
 `);
-  const library = join(source, "src/whisper.cpp");
+  // Language detection already encoded the first window and left its cross-attention cache
+  // intact. In a fresh dictation state with the same offset and context, reuse it exactly once.
+  // Keep the ordinary path for footage, explicit languages and every subsequent window.
+  const whisper = "src/whisper.cpp";
+  edit(whisper, "    int32_t exp_n_audio_ctx = 0;", "    bool scarlet_dictation = false;\n    int32_t exp_n_audio_ctx = 0;");
+  edit(whisper, "    // auto-detect language if not specified", "    bool scarlet_encoded = false;\n    // auto-detect language if not specified");
+  edit(whisper, "        const auto lang_id = whisper_lang_auto_detect_internal(",
+    "        scarlet_encoded = state->scarlet_dictation && params.audio_ctx == 0 && state->exp_n_audio_ctx == 0;\n        const auto lang_id = whisper_lang_auto_detect_internal(");
+  edit(whisper, "        if (!whisper_encode_internal(*ctx, *state, seek, params.n_threads,",
+    `        const bool reuse_first_window = scarlet_encoded && seek == 0;
+        scarlet_encoded = false;
+        if (!reuse_first_window && !whisper_encode_internal(*ctx, *state, seek, params.n_threads,`);
+  const library = join(source, whisper);
   writeFileSync(library, readFileSync(library, "utf8") + `
 // Scarlet: whisper-cli --serve reads each request in a fresh state, as a new whisper-cli run would (whisper-serve.h).
-extern "C" int whisper_scarlet_reset_state(struct whisper_context * ctx) {
+extern "C" int whisper_scarlet_reset_state(struct whisper_context * ctx, bool dictation) {
     whisper_free_state(ctx->state);
     ctx->state = whisper_init_state(ctx);
+    if (ctx->state) ctx->state->scarlet_dictation = dictation;
     return ctx->state ? 0 : -1;
 }
 `);

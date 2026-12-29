@@ -273,6 +273,14 @@ it("reads the editor's own words with the smaller model on the CPU build, and wi
     const timed = await gpu.transcribe({ path: "a.wav", tmpDir: dir, dictation: true });
     expect(timed.timing?.build).toBe("CPU");
     expect(runs.at(-1)).toBe("whisper-cli small.bin");
+
+    const onLargeDictation = vi.fn();
+    const measured = new WhisperCppProvider({ binary: "whisper-cli", model: large, onLargeDictation });
+    const input = { path: "a.wav", tmpDir: dir, dictation: true };
+    await measured.transcribe({ ...input, preview: true });
+    expect(onLargeDictation).not.toHaveBeenCalled();
+    await measured.transcribe(input);
+    expect(onLargeDictation).toHaveBeenCalledOnce();
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 

@@ -30,6 +30,7 @@ it.each([
   ["POST", "/projects/p1/narration/generate", "narration.generate"],
   ["PUT", "/projects/p1/media/m1/relink", "media.relink"],
   ["POST", "/speech", "speech.dictate"],
+  ["POST", "/speech/local/final", "speech.dictate"],
   ["PATCH", "/settings", "settings.update"],
   ["POST", "/skills", "skill.create"],
   ["POST", "/skills/from-change", "skill.from_change"],
@@ -78,6 +79,7 @@ it.each([
 
 it.each([
   ["GET", "/projects"],
+  ["POST", "/speech/local/preview"],
   ["GET", "/projects/p1"],
   ["GET", "/settings"],
   ["GET", "/projects/p1/watched-folders"],
@@ -154,7 +156,7 @@ const NOT_FEATURES = new Set([
   // Looking up voice and dictionary options only reads the catalog.
   "POST /narration/options", "POST /projects/:x/narration/options",
   "POST /media/expand-paths", "POST /kits/inspect", "POST /projects/:x/media/import-frame", "POST /projects/:x/media/:x/prepare",
-  "POST /speech/warm",
+  "POST /speech/warm", "POST /speech/local/preview",
   // Keep speech transcription account actions on this computer.
   "POST /settings/elevenlabs/connect", "POST /settings/elevenlabs/disconnect",
   "POST /projects/:x/versions/:x/cut-playback-file", "POST /projects/:x/versions/:x/prepare-playback",

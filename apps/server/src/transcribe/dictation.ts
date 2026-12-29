@@ -4,9 +4,11 @@
  * silence or steady room tone with no speech. Combining per-segment loudness (`withoutUnheardSegments`)
  * with WebRTC voice activity detection keeps genuine speech while dropping silent hallucinations.
  */
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { open, rm, stat, writeFile } from "node:fs/promises";
+import { open, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { removeTemporary, speechActivityOf } from "@scarlet/render";
 import { newId, type TranscriptSegment } from "@scarlet/timeline";
 import { clip } from "../logText.js";
@@ -196,7 +198,7 @@ export async function filterDictationText(input: {
 }): Promise<string> {
   const log = input.log ?? ((message: string) => console.log(message));
   const initial = spokenText(input.segments);
-  if (!initial) return "";
+  if (!initial || /^[\s\p{P}]+$/u.test(initial)) return "";
 
   let wav = input.wavPath && existsSync(input.wavPath) ? input.wavPath : undefined;
   let ownedWav = false;
@@ -234,15 +236,29 @@ export async function filterDictationText(input: {
 
     const { segments, dropped } = withoutUnheardSegments(input.segments, levels);
     const text = spokenText(segments);
-    if (!text) {
+    if (!text || /^[\s\p{P}]+$/u.test(text)) {
       log(`[transcribe] dictation: every line was over silence (${loudest}), so it is left empty`);
       return "";
     }
     if (dropped.length) log(`[transcribe] dictation: left out ${dropped.length} of ${input.segments.length} lines written over silence`);
 
+    // A tap can trip the voice detector and make Whisper echo its example.
+    // Require at least the same minimum amount of actual signal for those words.
+    const possibleEcho = isSilenceHallucination(text);
+    if (possibleEcho) {
+      const step = (levels.to - levels.from) / levels.rms.length;
+      const floor = 10 ** (UNHEARD_DBFS / 20);
+      let audible = 0;
+      for (const rms of levels.rms) {
+        if (rms >= floor) audible += step;
+        if (audible >= MIN_VOICE_SECONDS) break;
+      }
+      if (audible < MIN_VOICE_SECONDS) return "";
+    }
+
     // Only run WebRTC VAD when the recording is quiet room tone or the transcript matches a known Whisper
     // silence hallucination — for clear spoken commands the VAD result is never needed.
-    if ((peakDb < QUIET_ROOM_DBFS || isSilenceHallucination(text)) && wav && await hasNoVoice(wav, loudest, input.signal, log)) {
+    if ((peakDb < QUIET_ROOM_DBFS || possibleEcho) && wav && await hasNoVoice(wav, loudest, input.signal, log)) {
       return "";
     }
     return text;
@@ -274,6 +290,52 @@ async function hasNoVoice(wav: string, loudest: string, signal: AbortSignal | un
   return false;
 }
 
+// At most one short preview per engine and settings revision. Only reuse recognition
+// when the *entire* WAV going into Whisper is identical after the usual silence trim.
+// Always check the final recording's levels and voice activity separately.
+type Recognition = ReturnType<TranscriptionProvider["transcribe"]>;
+const previews = new WeakMap<AbortSignal, { digest: string; result: Recognition; expires: NodeJS.Timeout }>();
+
+async function recognizeLocal(policy: AbortSignal, preview: boolean, path: string, recognize: () => Recognition, signal?: AbortSignal) {
+  policy.throwIfAborted();
+  if (!preview && !previews.has(policy)) return recognize();
+  const digest = (await stat(path)).size <= 512_000
+    ? createHash("sha256").update(await readFile(path)).digest("hex") : undefined;
+  const previous = previews.get(policy);
+  if (previous) {
+    if (!preview || previous.digest !== digest) {
+      clearTimeout(previous.expires);
+      previews.delete(policy);
+    }
+    if (previous.digest === digest) {
+      try {
+        const result = await previous.result;
+        policy.throwIfAborted();
+        // Time in the preview does not belong to the final recording's latency.
+        return { ...result, timing: undefined };
+      } catch {
+        // A failed or interrupted preview never prevents a fresh final reading.
+      }
+    } else if (!preview) {
+      // A second cold model costs more than letting a short preview finish. Bound
+      // the wait on slower machines and never use the words of a different WAV.
+      await Promise.race([previous.result.catch(() => {}), delay(350, undefined, { signal, ref: false })]);
+    }
+  }
+  signal?.throwIfAborted();
+  policy.throwIfAborted();
+  if (!preview || !digest) return recognize();
+  const result = recognize();
+  const forget = () => { if (previews.get(policy)?.result === result) previews.delete(policy); };
+  const expires = setTimeout(forget, 10_000).unref();
+  previews.set(policy, { digest, result, expires });
+  try { return await result; } catch (error) {
+    clearTimeout(expires);
+    forget();
+    throw error;
+  }
+}
+
 /** A dictation that took this long gets a second line on how busy the graphics chip was, where the computer can say. */
 const SLOW_DICTATION_MS = 10_000;
 
@@ -285,7 +347,7 @@ const SLOW_DICTATION_MS = 10_000;
  * through (`support_field` in apps/desktop/src-tauri/src/logs/sanitize.rs).
  */
 export async function readDictation(ctx: { paths: { tmp: string }; log(message: string): void }, provider: TranscriptionProvider,
-  recording: { audioPath: string; wavPath: string; signal?: AbortSignal }): Promise<string> {
+  recording: { audioPath: string; wavPath: string; signal?: AbortSignal; localPolicy?: AbortSignal; preview?: boolean }): Promise<string> {
   const release = editorFirst.wait("dictation");
   const started = performance.now(), ticks = cpuTicks();
   const beside = editorFirst.snapshot().length;
@@ -347,13 +409,18 @@ export async function readDictation(ctx: { paths: { tmp: string }; log(message: 
     }
 
     const inputPath = trimmedWav ?? (provider.name === "whispercpp" && preparedWav ? preparedWav : recording.audioPath);
-    const result = await provider.transcribe({
+    const recognize = () => provider.transcribe({
       path: inputPath,
       tmpDir: ctx.paths.tmp,
       keepWavAt: preparedWav ? undefined : recording.wavPath,
       signal: recording.signal,
       dictation: true,
+      ...(recording.preview && { preview: true }),
     });
+    const result = recording.localPolicy && preparedWav
+      ? await recognizeLocal(recording.localPolicy, !!recording.preview, inputPath, recognize, recording.signal)
+      : await recognize();
+    recording.signal?.throwIfAborted();
     timing = result.timing && preDecodeMs > 0
       ? { ...result.timing, decodeMs: result.timing.decodeMs + preDecodeMs }
       : result.timing;
@@ -375,15 +442,17 @@ export async function readDictation(ctx: { paths: { tmp: string }; log(message: 
   } finally {
     release();
     if (trimmedWav) await rm(trimmedWav, { force: true }).catch(() => {});
-    const ended = performance.now(), ms = (span: number) => Math.round(span);
-    // 16 kHz, 16-bit, one channel: 32,000 bytes a second after the file's header.
-    const statPath = preparedWav ?? recording.wavPath;
-    const said = await stat(statPath).then(file => ` seconds=${Math.max(0, (file.size - 78) / 32_000).toFixed(1)}`, () => "");
-    const steps = read === undefined ? ""
-      : `${timing ? ` decode_ms=${ms(timing.decodeMs)} whisper_ms=${ms(timing.recognizeMs)}${timing.build ? ` whisper_build=${timing.build}` : ""}` : ` read_ms=${ms(read - started)}`} check_ms=${ms(ended - read)}`;
-    ctx.log(`[transcribe] dictation outcome=${outcome} provider=${provider.name}${said} chars=${chars} ms=${ms(ended - started)}${steps} ${loadText(cpuBusy(ticks))} background=${beside}`);
-    if (ended - started >= SLOW_DICTATION_MS) {
-      void graphicsLoad().then(chips => { for (const chip of chips) ctx.log(`[transcribe] dictation_graphics ${chip}`); });
+    if (!recording.preview) {
+      const ended = performance.now(), ms = (span: number) => Math.round(span);
+      // 16 kHz, 16-bit, one channel: 32,000 bytes a second after the file's header.
+      const statPath = preparedWav ?? recording.wavPath;
+      const said = await stat(statPath).then(file => ` seconds=${Math.max(0, (file.size - 78) / 32_000).toFixed(1)}`, () => "");
+      const steps = read === undefined ? ""
+        : `${timing ? ` decode_ms=${ms(timing.decodeMs)} whisper_ms=${ms(timing.recognizeMs)}${timing.build ? ` whisper_build=${timing.build}` : ""}` : ` read_ms=${ms(read - started)}`} check_ms=${ms(ended - read)}`;
+      ctx.log(`[transcribe] dictation outcome=${outcome} provider=${provider.name}${said} chars=${chars} ms=${ms(ended - started)}${steps} ${loadText(cpuBusy(ticks))} background=${beside}`);
+      if (ended - started >= SLOW_DICTATION_MS) {
+        void graphicsLoad().then(chips => { for (const chip of chips) ctx.log(`[transcribe] dictation_graphics ${chip}`); });
+      }
     }
   }
 }

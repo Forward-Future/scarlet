@@ -2,7 +2,7 @@ import { useCallback, useRef, useState } from "react";
 import { ELEVENLABS_CONNECTION_CHANGED, ELEVENLABS_RETRY_RECORDING, ELEVENLABS_SIGN_IN_REQUIRED, LIVE_DICTATION_RECORD_AGAIN,
   LIVE_DICTATION_SETTINGS_CHANGED, ScarletApiError } from "@scarlet/shared";
 import { appLog, errorName } from "./appLog";
-import { api, errorMessage } from "./client";
+import { api, errorMessage, localApi } from "./client";
 import type { RecorderResult } from "./recorder";
 
 /**
@@ -33,7 +33,7 @@ export function useSpeech(onText: (text: string, recording: RecorderResult) => v
   }, []);
 
   const handle = async (recording: RecorderResult, refreshWorkspace = false, deliver = onText) => {
-    const client = api;
+    const client = recording.localOnly ? localApi() : api;
     const ac = new AbortController();
     controller.current = ac;
     lastFailed.current = null;
@@ -61,7 +61,7 @@ export function useSpeech(onText: (text: string, recording: RecorderResult) => v
         refreshWorkspace = false;
       }
       const text = live ?? (await client.speechToText(recording.blob, {
-        signal: ac.signal, ...(connection !== undefined && { elevenLabsConnection: connection }),
+        signal: ac.signal, ...(recording.localOnly && { local: "final" as const }), ...(connection !== undefined && { elevenLabsConnection: connection }),
       })).text;
       ac.signal.throwIfAborted();
       const clean = heard = text.trim();
