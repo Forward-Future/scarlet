@@ -13,6 +13,7 @@
  * there, and with almost none it stays a straight cut. `joins` says what each join got, for the tool to report.
  */
 import { firstIndexBy } from "./intervals.js";
+import { shiftSphericalCamera } from "./sphericalCamera.js";
 import { clipEnd, pictureOrder, JOIN_SLACK, meets, sourceAt, sourceToTimeline } from "./time.js";
 import type {
   Clip, ColorClip, MediaClip, Timeline, Transition, TransitionDirection, TransitionPackMode, TransitionType,
@@ -281,6 +282,7 @@ function layer(clip: MediaClip | ColorClip, id: string, start: number, length: n
     volume: 0, audioFadeIn: 0, audioFadeOut: 0, videoFadeIn: 0, videoFadeOut: 0, transitionIn: undefined,
     // Keyframes are in the clip's own time, which the layer starts `offset` seconds into.
     keyframes: clip.keyframes?.map(k => ({ ...k, time: k.time - offset })),
+    ...(clip.sphericalCamera && { sphericalCamera: shiftSphericalCamera(clip.sphericalCamera, -offset) }),
     ...(clip.speedKeyframes && { speedKeyframes: clip.speedKeyframes.map(k => ({ ...k, time: k.time - offset })) }),
   };
 }
