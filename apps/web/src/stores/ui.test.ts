@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -9,6 +9,7 @@ afterEach(() => {
 it("starts and keeps choices for the session when the window's storage can't be read or written", async () => {
   const spies = (["getItem", "setItem", "removeItem"] as const).map(name =>
     vi.spyOn(Storage.prototype, name).mockImplementation(() => { throw new Error("Storage is disabled"); }));
+  onTestFinished(() => spies.forEach(spy => spy.mockRestore()));
   vi.resetModules();
   const { useUiStore } = await import("./ui");
   const ui = useUiStore.getState();
@@ -21,10 +22,9 @@ it("starts and keeps choices for the session when the window's storage can't be 
   expect(ui.showReviewBar).toBe(false);
   ui.setShowReviewBar(true);
   expect(useUiStore.getState().showReviewBar).toBe(true);
-  expect(ui.reviewBarAssetColor).toBe("#99999f");
+  expect(ui.reviewBarAssetColor).toBe("#50db98");
   ui.setReviewBarAssetColor("#89d2aa");
   expect(useUiStore.getState().reviewBarAssetColor).toBe("#89d2aa");
-  spies.forEach(spy => spy.mockRestore());
 });
 
 it("remembers dismissing the first editing result independently of the starter skills", async () => {
@@ -42,12 +42,12 @@ it("remembers dismissing the first editing result independently of the starter s
   }
 });
 
-it("restores the review bar preferences on launch and falls back to gray for an unknown color", async () => {
+it("restores the review bar preferences on launch and falls back to green for an unknown color", async () => {
   const key = "scarlet.reviewBarAssetColor";
   localStorage.setItem(key, "#ff0000");
   try {
     const { useUiStore } = await import("./ui");
-    expect(useUiStore.getState()).toMatchObject({ showReviewBar: false, reviewBarAssetColor: "#99999f" });
+    expect(useUiStore.getState()).toMatchObject({ showReviewBar: false, reviewBarAssetColor: "#50db98" });
     useUiStore.getState().setShowReviewBar(true);
     useUiStore.getState().setReviewBarAssetColor("#bd9ee5");
     vi.resetModules();
