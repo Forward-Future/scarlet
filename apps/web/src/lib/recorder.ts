@@ -7,11 +7,13 @@ export interface RecorderResult {
   blob: Blob;
   seconds: number;
   mimeType: string;
+  localOnly?: boolean;
   liveText?: RecorderStream["finish"];
   liveConnection?: RecorderStream["connection"];
 }
 
 export interface RecorderStream {
+  showPreview?(visible: boolean): void;
   connection?(): string | undefined;
   write(chunk: Float32Array): void;
   finish(signal: AbortSignal): Promise<string | undefined>;
@@ -287,11 +289,11 @@ function micHeard(mic: Mic) {
  * for remote hosts, long recordings, or environments without Web Audio capture.
  *
  * The microphone stays open a minute after each recording (`WARM_MS`), so the next starts at once and keeps the half
- * second before its press. "recording", the state that shows the red button, waits for the microphone's first real
+ * second before its press. "recording", the state that shows the stop button, waits for the microphone's first real
  * sound: until then the button says the microphone is starting, so the editor knows when to speak. What comes in
  * meanwhile is kept.
  */
-export function useRecorder(onResult: (r: RecorderResult) => void, opts?: { preferWav?: boolean; startStream?: StartRecorderStream }) {
+export function useRecorder(onResult: (r: RecorderResult) => void, opts?: { localOnly?: boolean; preferWav?: boolean; startStream?: StartRecorderStream }) {
   const [state, setState] = useState<RecorderState>(() =>
     typeof MediaRecorder === "undefined" || !navigator.mediaDevices?.getUserMedia ? "unsupported" : "idle",
   );
@@ -305,12 +307,11 @@ export function useRecorder(onResult: (r: RecorderResult) => void, opts?: { pref
   const readyTimer = useRef<number | null>(null);
   const cancelled = useRef(false);
   const pending = useRef<symbol | null>(null);
-  const preferWavRef = useRef(opts?.preferWav ?? true);
-  preferWavRef.current = opts?.preferWav ?? true;
+  const options = useRef(opts);
+  options.current = opts;
   const stream = useRef<RecorderStream | undefined>(undefined);
   const streamSession = useRef<symbol | null>(null);
-  const startStreamRef = useRef(opts?.startStream);
-  startStreamRef.current = opts?.startStream;
+  const showPreview = useCallback((visible: boolean) => stream.current?.showPreview?.(visible), []);
   const onResultRef = useRef(onResult);
   onResultRef.current = onResult;
 
@@ -361,7 +362,7 @@ export function useRecorder(onResult: (r: RecorderResult) => void, opts?: { pref
     if (pending.current || rec.current) { appLog("voice", "start-ignored", { reason: "busy" }); return; }
     if (state === "unsupported") { appLog("voice", "start-ignored", { reason: "unsupported" }); return; }
     const request = Symbol();
-    const startStream = startStreamRef.current;
+    const { startStream, preferWav = true, localOnly = false } = options.current ?? {};
     pending.current = request;
     streamSession.current = startStream ? request : null;
     const deliver = onResultRef.current;
@@ -370,7 +371,7 @@ export function useRecorder(onResult: (r: RecorderResult) => void, opts?: { pref
     setStreamUpdate(null);
     setState("requesting");
     try {
-      const reused = takeWarmMic(preferWavRef.current);
+      const reused = takeWarmMic(preferWav);
       let open: Mic;
       if (reused) {
         open = reused.mic;
@@ -399,7 +400,7 @@ export function useRecorder(onResult: (r: RecorderResult) => void, opts?: { pref
           }
           return;
         }
-        open = openMic(s, preferWavRef.current);
+        open = openMic(s, preferWav);
       }
       mic.current = open;
       const preroll = reused?.preroll ?? [];
@@ -458,7 +459,7 @@ export function useRecorder(onResult: (r: RecorderResult) => void, opts?: { pref
         setStreamUpdate(update => !liveText || update?.type === "interrupted" ? null : update);
         setState("idle");
         setElapsed(0);
-        if (deliverable) deliver({ blob, seconds, mimeType: blob.type, ...(liveText && { liveText }), ...(liveConnection && { liveConnection }) });
+        if (deliverable) deliver({ blob, seconds, mimeType: blob.type, ...(localOnly && { localOnly }), ...(liveText && { liveText }), ...(liveConnection && { liveConnection }) });
       };
       r.onerror = () => {
         if (rec.current !== r) return;
@@ -536,7 +537,7 @@ export function useRecorder(onResult: (r: RecorderResult) => void, opts?: { pref
     const endStream = () => {
       // A click can still be waiting for microphone access when the editor leaves the window.
       if (pending.current && pending.current === streamSession.current) stop(true);
-      // What was said by then is finished for review, as Stop does: only Esc throws a recording away.
+      // What was said by then is finished for review, as Stop does.
       else if (stream.current) stop();
     };
     const onVisibility = () => { if (document.hidden) endStream(); };
@@ -564,5 +565,5 @@ export function useRecorder(onResult: (r: RecorderResult) => void, opts?: { pref
     cleanup();
   }, [cleanup]);
 
-  return { state, elapsed, error, start, stop, readLevel, streamUpdate, recording: state === "recording" };
+  return { state, elapsed, error, start, stop, readLevel, streamUpdate, showPreview, recording: state === "recording" };
 }

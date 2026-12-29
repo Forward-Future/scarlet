@@ -646,10 +646,10 @@ export class ScarletClient extends ClientTransport {
     return this.post<{ note: Note; task?: Task }>(`/projects/${projectId}/notes`, body);
   }
   /** Transcribe a short voice clip (push-to-talk) to text. */
-  speechToText(audio: Blob, opts?: { signal?: AbortSignal; elevenLabsConnection?: string }) {
+  speechToText(audio: Blob, opts?: { signal?: AbortSignal; elevenLabsConnection?: string; local?: "preview" | "final" }) {
     const fd = new FormData();
     fd.append("audio", audio, `speech${audioExt(audio)}`);
-    return this.request<{ text: string }>("POST", withQuery("/speech", { elevenLabsConnection: opts?.elevenLabsConnection }),
+    return this.request<{ text: string }>("POST", opts?.local ? `/speech/local/${opts.local}` : withQuery("/speech", { elevenLabsConnection: opts?.elevenLabsConnection }),
       fd, opts?.signal ? { signal: opts.signal } : undefined);
   }
   /** Pre-warm the local dictation runtime while the editor speaks. */

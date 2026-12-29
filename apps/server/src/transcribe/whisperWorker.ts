@@ -36,6 +36,7 @@ export interface WhisperRequest {
   maxContext: number;
   /** `-pp`. */
   progress: boolean;
+  dictation?: boolean;
   signal?: AbortSignal;
   /** Each line whisper-cli writes to stderr while it reads this request. */
   onStderrLine?: (line: string) => void;
@@ -206,7 +207,7 @@ function send(job: Job) {
   job.cancel = () => request.signal?.removeEventListener("abort", abort);
   editorFirst.check();
   target.child.stdin!.write(JSON.stringify({ id: job.id, wav: request.wav, out: request.out, language: request.language,
-    prompt: request.prompt, max_context: request.maxContext, progress: request.progress }) + "\n");
+    prompt: request.prompt, max_context: request.maxContext, progress: request.progress, dictation: request.dictation }) + "\n");
 }
 
 export const whisperWorker = {

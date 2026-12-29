@@ -152,7 +152,12 @@ test("the Windows whisper-cli opens a model in a folder with an accented or Japa
   const script = readFileSync(new URL("build-whisper.mjs", import.meta.url), "utf8");
   const source = `whisper.cpp-${/const revision = "(\w+)"/.exec(script)[1]}`;
   // Two of its functions open a model.
-  write(`${source}/src/whisper.cpp`, "    std::wstring_convert<std::codecvt_utf8<wchar_t>> converter;\n".repeat(2));
+  write(`${source}/src/whisper.cpp`, "    std::wstring_convert<std::codecvt_utf8<wchar_t>> converter;\n".repeat(2) + `
+    int32_t exp_n_audio_ctx = 0;
+    // auto-detect language if not specified
+        const auto lang_id = whisper_lang_auto_detect_internal(
+        if (!whisper_encode_internal(*ctx, *state, seek, params.n_threads,
+`);
   write(`${source}/examples/cli/CMakeLists.txt`, "set(TARGET whisper-cli)\nadd_executable(${TARGET} cli.cpp)\n\ninclude(DefaultTargetOptions)\n");
   // Only the lines the script looks for.
   write(`${source}/examples/cli/cli.cpp`, `#include "grammar-parser.h"

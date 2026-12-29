@@ -269,7 +269,7 @@ it.each([
 it("names Scarlet, not a browser, where the window can’t record", async () => {
   // This test window has no recorder, as a webview without one.
   await show();
-  const micButton = container.querySelector<HTMLButtonElement>('button[aria-label="Talk to Scarlet"]')!;
+  const micButton = container.querySelector<HTMLButtonElement>('button[aria-label="Dictate"]')!;
   expect([micButton.disabled, micButton.title]).toEqual([true, "Scarlet can’t record audio on this computer"]);
 });
 
@@ -3452,4 +3452,56 @@ it("offers an optional Double-check switch for whole-video, timestamped, and rev
   expect(toggle()).toBeNull();
   await show({ modelPicker: false, rewording: { id: "tsk_q", text: "Old words", onChange: vi.fn(), onSave: vi.fn(), onCancel: vi.fn() } });
   expect(toggle()).toBeNull();
+});
+
+it.each(["recording", "transcribing", "cancel", "failure", "changed draft", "settings"])("only sends the final dictation once on explicit Send — %s", async when => {
+  let micProps!: ComponentProps<typeof mic.MicButton>;
+  vi.spyOn(mic, "MicButton").mockImplementation(props => { micProps = props; return <></>; });
+  let resolve!: (value: { text: string }) => void;
+  let reject!: (error: Error) => void;
+  vi.spyOn(api, "speechToText").mockImplementationOnce(() => new Promise((yes, no) => { resolve = yes; reject = no; }))
+    .mockResolvedValue({ text: "Retried" });
+  const props = { thread: buildThreads(current).find(t => t.needs === "decision")! };
+  const render = (covered: boolean) => act(async () => root.render(
+    <MemoryRouter><PageCovered.Provider value={covered}><Composer {...props} /></PageCovered.Provider></MemoryRouter>));
+  await render(false);
+  await type("Keep the intro.");
+  await act(async () => { micProps.onStart?.(); micProps.onRecording?.(true); });
+  if (when === "recording") await act(async () => micProps.onSend!());
+  await act(async () => {
+    micProps.onRecording?.(false);
+    micProps.onResult({ blob: new Blob(["fixture"]), seconds: 2, mimeType: "audio/wav" });
+  });
+  if (when !== "recording") await act(async () => micProps.onSend!());
+  expect(micProps.sending).toBe(true);
+  const revise = useProjectStore.getState().revise;
+  expect(revise).not.toHaveBeenCalled();
+  if (when === "cancel") await act(async () => micProps.onCancelTranscribe!());
+  if (when === "settings") await render(true);
+  if (when === "changed draft") await type("Changed");
+  await act(async () => when === "failure" ? reject(new Error("Interrupted")) : resolve({ text: "Cut the pause." }));
+  if (when === "failure") await act(async () => container.querySelector<HTMLButtonElement>(".composer-retry")!.click());
+  if (when === "settings") await render(false);
+  expect(micProps.sending).toBe(false);
+  if (when === "recording" || when === "transcribing") {
+    expect(revise).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(vi.mocked(revise).mock.calls)).toContain("Keep the intro. Cut the pause.");
+  } else {
+    expect(revise).not.toHaveBeenCalled();
+    expect(useUiStore.getState().agentDraft).toContain(when === "failure" ? "Retried" : when === "cancel" ? "Keep the intro." : "Cut the pause.");
+  }
+});
+
+it("uses a spoken time when sending straight from the microphone", async () => {
+  let micProps!: ComponentProps<typeof mic.MicButton>;
+  vi.spyOn(mic, "MicButton").mockImplementation(props => { micProps = props; return <></>; });
+  vi.spyOn(api, "speechToText").mockResolvedValue({ text: "At 2:10, cut the cough." });
+  await show({ messageClock: { duration: 600, version: project.head ?? undefined, seek: vi.fn() } });
+  await act(async () => { micProps.onStart?.(); micProps.onRecording?.(true); });
+  await act(async () => micProps.onSend!());
+  await act(async () => {
+    micProps.onRecording?.(false);
+    micProps.onResult({ blob: new Blob(["fixture"]), seconds: 2, mimeType: "audio/wav" });
+  });
+  expect(useProjectStore.getState().createNote).toHaveBeenCalledExactlyOnceWith(PRJ, expect.objectContaining({ time: 130 }));
 });

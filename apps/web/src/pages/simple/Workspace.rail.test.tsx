@@ -1584,7 +1584,7 @@ describe("the workspace and its column of edits", () => {
       afterEach(() => { Reflect.deleteProperty(navigator, "mediaDevices"); });
       const speak = async () => {
         await click(row);
-        await click(panel + ' [aria-label="Talk to Scarlet"]');
+        await click(panel + ' [aria-label="Dictate"]');
         expect(useUiStore.getState().speaking).toBe(true);
       };
       /** The recording went on, and its words land in the box of the conversation it was made in. */
@@ -1640,7 +1640,7 @@ describe("the workspace and its column of edits", () => {
 
       it("doesn't keep the mix from changing when it is spoken in the box for new edits, which stays", async () => {
         await mixes();
-        await click('[aria-label="Talk to Scarlet"]');
+        await click('[aria-label="Dictate"]');
         await click(".version-pill");
         await click('.version-row-select[aria-checked="false"]');
         expect(useProjectStore.getState().current!.project.branch).toBe("Shorts");
@@ -2802,7 +2802,7 @@ describe("the workspace and its column of edits", () => {
       onTestFinished(() => { Reflect.deleteProperty(navigator, "mediaDevices"); });
       await open(asks());
       await openChat();
-      await press(shown('[aria-label="Talk to Scarlet"]')[0]);
+      await press(shown('[aria-label="Dictate"]')[0]);
       expect(useUiStore.getState().speaking).toBe(true);
       await change("asks", answeredElsewhere);
       expect(useUiStore.getState().speaking).toBe(true);
