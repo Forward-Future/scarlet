@@ -73,6 +73,7 @@ export const scarletRenderAdapter: RenderAdapter = {
       color: fields.color,
       still: fields.still,
       tileSize: probe.tileSize,
+      ...(fields.projection && { projection: fields.projection }),
       kind,
       originalPlaybackType: originalPlaybackType(path, kind, probe.videoCodec, probe.audioCodec),
       formatName: probe.formatName,

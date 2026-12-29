@@ -3,7 +3,7 @@
  */
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { FILMSTRIP_SEEK_BATCH, sparseFilmstrip, type Project, type Timeline, type TimeRange } from "@scarlet/timeline";
+import { FILMSTRIP_SEEK_BATCH, sparseFilmstrip, type Project, type SphericalCameraPose, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { CaptionPictures } from "./nativeCaptions.js";
 import { nativeFrameBinary, renderNativeFrames, UnsupportedPicture } from "./nativeFrames.js";
 import { buildFilterGraph, type FilterGraph, type GraphOptions } from "./graph.js";
@@ -17,6 +17,7 @@ import { escapeFilterPath, logConversionFilters } from "./effects.js";
 import { colorInputFilters, LOG_C3_TRANSPORT, type LogConversion } from "./logConversion.js";
 import { drawableLut } from "./lutFile.js";
 import { drawtextFontArg } from "./fonts.js";
+import { clearSphericalMapping, sphericalViewFilter } from "./spherical.js";
 import { UNNAMED } from "./videoColors.js";
 
 /**
@@ -63,6 +64,8 @@ export interface FrameOptions {
   area?: [number, number, number, number];
   /** Lines over the picture at round percents of the whole source, each labelled, so an area of it can be named. Needs the source's size. */
   grid?: { width: number; height: number };
+  /** Rectilinear view of an equirectangular source, with the requested output width and height. */
+  sphericalView?: { pose: SphericalCameraPose; height: number };
   /** True when the asset is known to be a still image regardless of filename extension. */
   still?: boolean;
   ffmpegPath?: string;
@@ -131,7 +134,7 @@ async function frameFrom(file: string, tSeconds: number, opts: FrameOptions): Pr
   const native = Boolean(opts.native) && !opts.grid;
   // An area, native-size frame, lossless PNG or grid is processed on the CPU, where the picture is in memory.
   // So is an HDR picture's tone-mapping, which has no GPU filter in the bundled builds, and a Log picture's conversion.
-  const gpu = opts.decoder === "cuda" && !native && format === "jpeg" && !opts.area && !opts.grid && !opts.hdr && opts.sdrLook !== "iphone" && !opts.log && !opts.lut;
+  const gpu = opts.decoder === "cuda" && !native && format === "jpeg" && !opts.area && !opts.grid && !opts.hdr && opts.sdrLook !== "iphone" && !opts.log && !opts.lut && !opts.sphericalView;
   const toneFilters = [...await toneMapFilters(opts.hdr, opts.ffmpegPath, opts.sdrLook), ...logConversionFilters(opts.log),
     ...opts.lut ? [`lut3d=file=${escapeFilterPath(drawableLut(opts.lut) ?? opts.lut)}`] : [],
     ...(still ? [] : stillLookFilters(opts.sdrLook))];
@@ -142,7 +145,9 @@ async function frameFrom(file: string, tSeconds: number, opts: FrameOptions): Pr
     pictureFilters.unshift(`scale_cuda=${width}:-2:interp_algo=bicubic:format=yuv420p,hwdownload,format=yuv420p`);
   } else {
     if (opts.area) pictureFilters.push(`crop=iw*${area[2] - area[0]}:ih*${area[3] - area[1]}:iw*${area[0]}:ih*${area[1]}`);
-    if (!native) pictureFilters.push(`scale=${width}:${height}`);
+    if (opts.sphericalView) {
+      pictureFilters.push(sphericalViewFilter(opts.sphericalView.pose, even(width), even(opts.sphericalView.height)), ...clearSphericalMapping);
+    } else if (!native) pictureFilters.push(`scale=${width}:${height}`);
     pictureFilters.push(...toneFilters);
     if (opts.grid) pictureFilters.push(...percentGrid(area, width, height));
   }

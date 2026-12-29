@@ -43,7 +43,7 @@ const look = (clip: MediaClip) => ({ ...clip, id: "", label: "", timelineIn: 0, 
  * or keyframes would start again at the second piece.
  */
 const playsStraight = (clip: MediaClip) => !clip.freezeFrame && !clip.reverse && !clip.speedKeyframes?.length &&
-  !clip.keyframes?.length && !clip.volumeKeyframes?.length;
+  !clip.keyframes?.length && !clip.volumeKeyframes?.length && !clip.sphericalCamera?.keyframes?.length;
 
 /** Whether one clip's picture goes on in the next: the same footage from the same second, looking the same. */
 const goesOn = (a: Clip, b: Clip) => a.kind === "media" && b.kind === "media" && a.mediaId === b.mediaId &&
