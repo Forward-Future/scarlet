@@ -91,9 +91,9 @@ it.each(["pointerup", "pointercancel", "lostpointercapture"])("keeps the grabber
   expect(slider().hasAttribute("data-pressed")).toBe(false);
 });
 
-it("shows red spans and cut ticks and keeps B-roll after human approval", async () => {
+it("shows red spans and cut ticks and keeps graphics after human approval", async () => {
   await render({ timeAt: t => t - 2, assetColor: "#89d2aa" });
-  expect(host.textContent).not.toMatch(/To review|B-roll/);
+  expect(host.textContent).not.toMatch(/To review|Graphic\b/);
   expect(slider().getAttribute("aria-description")).toContain("Red sections show unseen edits");
   expect([...host.querySelectorAll<HTMLElement>(".review-bar-dot")].map(el => el.style.left)).toEqual(["200px", "252.5px"]);
   expect(host.querySelector('.review-bar-dot[data-kind="cut"]')?.hasAttribute("data-grouped")).toBe(true);
@@ -120,15 +120,15 @@ it("previews the closest cut at its join, then the edit or the asset without mov
   expect(frameAt).toHaveBeenLastCalledWith(25.5, false);
   const roll = () => host.querySelector(".review-bar-broll")?.textContent;
   expect(note()).toBe("3 edits");
-  expect(roll()).toBe("B-roll");
+  expect(roll()).toBe("Graphic");
   expect(host.querySelector(".review-bar-time")?.textContent).toBe("0:25");
   await pointer("pointermove", 200);
   await tick();
   expect(note()).toBe("1 edit");
-  expect(roll()).toBe("B-roll");
+  expect(roll()).toBe("Graphic");
   await pointer("pointermove", 340);
   expect(note()).toBeUndefined();
-  expect(roll()).toBe("B-roll");
+  expect(roll()).toBe("Graphic");
   await pointer("pointermove", 600);
   expect(note()).toBeUndefined();
   expect(roll()).toBeUndefined();
@@ -300,7 +300,7 @@ it("keeps a subpixel edit clickable and refreshes its hover label after approval
   expect(host.querySelector(".review-bar-note")?.textContent).toBe("1 edit");
   await render({ marks: [asset] });
   expect(host.querySelector(".review-bar-note")).toBeNull();
-  expect(host.querySelector(".review-bar-broll")?.textContent).toBe("B-roll");
+  expect(host.querySelector(".review-bar-broll")?.textContent).toBe("Graphic");
 });
 
 it("scrubs above and below the line even over a cut", async () => {
@@ -318,6 +318,7 @@ it("keeps a fixed clock and toggles artwork without clearing review marks", asyn
   usePlayerStore.getState().setTime(7200);
   expect(host.querySelector(".review-bar-elapsed")?.textContent).toBe("2:00:00");
   const toggle = host.querySelector<HTMLButtonElement>('[role="switch"]')!;
+  expect(toggle.textContent?.trim()).toBe("Graphics");
   expect(toggle.getAttribute("aria-checked")).toBe("true");
   await act(async () => toggle.click());
   expect(host.querySelector(".review-bar")?.hasAttribute("data-graphics")).toBe(false);
@@ -327,7 +328,7 @@ it("keeps a fixed clock and toggles artwork without clearing review marks", asyn
   expect(host.querySelector(".review-bar")?.hasAttribute("data-graphics")).toBe(true);
 });
 
-it("keeps the frame, time and B-roll note on the same moment when only the dot snaps to a cut", async () => {
+it("keeps the frame, time and graphic note on the same moment when only the dot snaps to a cut", async () => {
   await render({ duration: 2000, marks: [
     { kind: "cut", label: "Cut", start: 500, open: openCut },
     { kind: "asset", label: "Map", start: 504, end: 520 },
@@ -341,5 +342,5 @@ it("keeps the frame, time and B-roll note on the same moment when only the dot s
   await tick();
   expect(frameAt).toHaveBeenLastCalledWith(510, false);
   expect(host.querySelector(".review-bar-time")?.textContent).toBe("8:30");
-  expect(host.querySelector(".review-bar-broll")?.textContent).toBe("B-roll");
+  expect(host.querySelector(".review-bar-broll")?.textContent).toBe("Graphic");
 });

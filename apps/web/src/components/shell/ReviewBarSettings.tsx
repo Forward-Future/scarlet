@@ -26,7 +26,7 @@ export function ReviewBarSettings() {
       </div>
       {show && (
         <div className="transcription-status justify-between">
-          <label htmlFor="review-bar-asset-color">Color for motion graphics, B-roll and other assets</label>
+          <label htmlFor="review-bar-asset-color">Color for graphics</label>
           <PreferenceSelect compact id="review-bar-asset-color" value={color} options={colors} onChange={setColor} />
         </div>
       )}

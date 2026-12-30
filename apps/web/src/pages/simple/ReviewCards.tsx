@@ -258,7 +258,7 @@ export function RejectedEditCard({ edit }: { edit: ThreadEdit }) {
 export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editDid, selectedMoment, skippedInCard, showCutResult,
   shownMarker, reviewRange, checkIndex, onChooseCheck, visiting, beforeCut, cutBeforeTimeline, cutBeforeError, onRetryCutBefore,
   media, removedLength, otherCuts, scriptKey, scriptOpen, onToggleScript, shownSources, sourceKey, sourceOpen, onToggleSource, cutSwitched, cutTake, appliedSide, workspaceActive,
-  cutKey, onChooseCutSide, setCompareHost, onRevise, onKeep, kept, onSentAdd, onPressAdd, onFailedAdd, appliedTarget, rejectTarget, openEditKey, rejectedEdits, rejectedFrom, onEngineReject, onSentReject, asking }: {
+  cutKey, onChooseCutSide, setCompareHost, onRevise, onClose, onKeep, kept, onSentAdd, onPressAdd, onFailedAdd, appliedTarget, rejectTarget, openEditKey, rejectedEdits, rejectedFrom, onEngineReject, onSentReject, asking }: {
   projectId: string;
   focusThread: Thread;
   reviewingEdit: ThreadEdit;
@@ -294,6 +294,7 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editDid
   setCompareHost: (el: HTMLElement | null) => void;
   onRevise(): void;
   /** Absent when the edit is already applied in Done and has nothing to keep. */
+  onClose: () => void;
   onKeep?: () => void;
   /** Already kept (or, for a to-do, marked done): Keep has nothing left to do. */
   kept?: boolean;
@@ -394,6 +395,7 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editDid
           approveLabel={shownMarker ? "Done" : "Keep"} approveKey={shownMarker ? "D" : "K"}
           reject={appliedTarget && rejectTarget && <RejectEdit key={`reject ${openEditKey}`} projectId={projectId} thread={focusThread}
             target={rejectTarget} edits={rejectedEdits} editsOn={appliedTarget.version} editsFrom={rejectedFrom} onEngine={onEngineReject} onSent={onSentReject} />} />
+        {!shownMarker && <button type="button" className="btn btn-ghost" title="Close without changing the edit (Esc)" onClick={onClose}>Close</button>}
       </span>}
     </div>
   </section>;
