@@ -1891,6 +1891,10 @@ it("opens a Done cut from a red dot without offering another Keep, even after re
   expect(editPanel()).toBeTruthy();
   expect(editPanel()!.querySelector('[data-key="K"]')).toBeNull();
   await press("k");
+  await click(editPanel()!.querySelector('[title="Close without changing the edit (Esc)"]')!);
+  expect(editPanel()).toBeNull();
+  await pressReviewBar(200);
+  expect(editPanel()).toBeTruthy();
   expect(keep).not.toHaveBeenCalled();
 });
 

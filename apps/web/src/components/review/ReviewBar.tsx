@@ -208,7 +208,7 @@ export function ReviewBar({ version, duration, marks: reviewMarks, timeAt, onSee
       note={<span className="review-bar-caption">
         <span ref={readout} className="review-bar-time" />
         {!!hover?.count && <span className="review-bar-note">{hover.count} {kind}{hover.count === 1 ? "" : "s"}</span>}
-        {hover?.asset && <span className="review-bar-broll">B-roll</span>}
+        {showGraphics && hover?.asset && <span className="review-bar-broll">Graphic</span>}
       </span>}>
       <div ref={slider} className="review-bar-slider" role="slider" aria-label={basic ? "Full video scrubber" : "Review bar"} tabIndex={0}
         aria-description={basic ? "Use the arrow keys to seek through the whole video."
@@ -268,9 +268,9 @@ export function ReviewBar({ version, duration, marks: reviewMarks, timeAt, onSee
     </ScrubPreview>
     {!basic && <div className="review-bar-footer">
       <span><span ref={elapsed} className="review-bar-elapsed" /> / {clock(total)}</span>
-      <button type="button" role="switch" aria-checked={showGraphics} title="Show motion graphics and B-roll"
+      <button type="button" role="switch" aria-checked={showGraphics} title="Show graphics"
         onClick={() => setGraphics(showGraphics ? "off" : null)}>
-        Motion graphics<i aria-hidden="true" />
+        Graphics<i aria-hidden="true" />
       </button>
     </div>}
   </div>;

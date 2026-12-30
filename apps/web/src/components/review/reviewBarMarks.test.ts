@@ -94,7 +94,7 @@ describe("review bar on the working edit", () => {
     expect(reviewBarMarks(project([{ edit: grouped, state: "kept" }]))).toEqual([]);
   });
 
-  it("tracks visible artwork and B-roll independently of approval, speed, or the presence of a review row", () => {
+  it("tracks only visible graphics independently of approval, speed, or the presence of a review row", () => {
     const media: MediaAsset[] = [
       { id: "cam", kind: "video", name: "Camera", path: "cam.mov" },
       { id: "gfx", kind: "graphic", name: "Title", path: "title.mov" },
@@ -112,16 +112,14 @@ describe("review bar on the working edit", () => {
       { ...makeTrack("audio", "Sound"), clips: [makeMediaClip("cam", 0, 16, 0)] },
     ] };
     const data = { ...project([{ edit }]), timeline: video, media };
-    expect(reviewBarMarks(data).map(m => m.kind)).toEqual(["asset", "edit", "asset", "asset"]);
+    expect(reviewBarMarks(data).map(m => m.kind)).toEqual(["asset", "edit"]);
     data.reviews.get(thread.id)!.markers[0]!.state = "kept";
     expect(reviewBarMarks(data)).toEqual([
       { kind: "asset", label: "Title", start: 3, end: 5 },
-      { kind: "asset", label: "B-roll", start: 10, end: 14 },
-      { kind: "asset", label: "Logo", start: 30, end: 32 },
     ]);
   });
 
-  it("ignores synced primary camera and screen recordings on upper tracks while keeping short B-roll and web clips", () => {
+  it("excludes synced cameras, short B-roll and web footage on every track", () => {
     const media: MediaAsset[] = [
       { id: "screen", kind: "video", name: "Screen.mp4", path: "screen.mp4", duration: 2000 },
       { id: "cam", kind: "video", name: "Camera.mp4", path: "cam.mp4", duration: 2005 },
@@ -149,7 +147,7 @@ describe("review bar on the working edit", () => {
     const video = { ...timeline, tracks: [base, camTrack, sideTrack, insetTrack, overlay] };
     const marks = reviewBarMarks({ timeline: video, media, threads: [], reviews: new Map() });
     expect(marks.map(m => [m.label, m.start, m.end])).toEqual([
-      ["Loop.mp4", 0, 10], ["Card.mov", 2, 6], ["Loop.mp4", 10, 20], ["Clip.mp4", 20, 25], ["Loop.mp4", 20, 30],
+      ["Card.mov", 2, 6],
     ]);
   });
 

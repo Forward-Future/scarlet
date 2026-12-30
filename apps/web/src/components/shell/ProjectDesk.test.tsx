@@ -135,6 +135,21 @@ function expectNoTabRow() {
   expect(addProject()).toBeTruthy();
 }
 
+it("keeps the recording editor mounted until dictation finishes", async () => {
+  const [first, second] = await open(2);
+  await act(async () => useUiStore.getState().setSpeaking(true));
+  await click(tabs()[1]);
+  await click(byText("Grid"));
+  await click(container.querySelectorAll(".project-tab-close")[0]);
+  expect(tabs()).toHaveLength(2);
+  expect(useProjectStore.getState().current?.id).toBe(first!.id);
+  expect(container.textContent).toContain("Finish or cancel dictation");
+  await act(async () => useUiStore.getState().setSpeaking(false));
+  expect(container.textContent).not.toContain("Finish or cancel dictation");
+  await click(tabs()[1]);
+  await waitForProject(second!.id);
+});
+
 it("keeps the active project tools in the tab row only while editing multiple projects", async () => {
   const [first, second] = await open(2);
   const tools = () => container.querySelector(".project-tabs [data-tools]")?.textContent;

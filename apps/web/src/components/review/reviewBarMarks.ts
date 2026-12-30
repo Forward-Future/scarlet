@@ -24,70 +24,19 @@ interface ReviewBarInput {
 const coveredDuration = (ranges: TimeRange[]) =>
   ranges.length ? mergeRanges(ranges).reduce((sum, r) => sum + Math.max(0, r.end - r.start), 0) : 0;
 
-const isRawVideo = (file: MediaAsset | undefined): file is MediaAsset =>
-  !!file && file.kind === "video" && !file.graphic && !file.source && !file.hasAlpha && file.provenance?.by !== "agent";
-
 const isWholeTrackChange = (change: Change) =>
   (change.ops?.length ?? 0) > 0 && change.ops!.every(op => op.op === "updateTrack" || op.op === "setTimeline");
 
 /** Artwork stays marked for as long as it plays, whoever placed it and however it was reviewed. */
 function assetMarks(timeline: Timeline, media: readonly MediaAsset[], duration: number): ReviewBarMark[] {
   const files = new Map(media.map(file => [file.id, file]));
-  const base = timeline.tracks.find(track => track.kind === "video"
-    && track.clips.some(c => c.kind === "media" && isRawVideo(files.get(c.mediaId))));
-  const recordings = new Set<string>();
-  const baseRanges: TimeRange[] = [];
-  let baseMediaDuration = 0;
-  for (const clip of base?.clips ?? []) {
-    if (clip.kind !== "media") continue;
-    const file = files.get(clip.mediaId);
-    if (!isRawVideo(file)) continue;
-    recordings.add(file.id);
-    const range = clipRange(clip);
-    if (range.end > range.start) baseRanges.push(range);
-    if (file.duration && file.duration > baseMediaDuration) baseMediaDuration = file.duration;
-  }
-  const baseCoverage = coveredDuration(baseRanges);
-  // A synced camera or screen recording on another track (such as V2 above a screen track, or a
-  // camera carrying the dialogue audio) is primary footage, not B-roll or a motion graphic.
-  const audioRanges = new Map<string, TimeRange[]>();
-  for (const track of timeline.tracks) {
-    if (track.kind === "audio" && !track.muted) {
-      for (const clip of track.clips) {
-        if (clip.kind !== "media" || clip.enabled === false) continue;
-        const file = files.get(clip.mediaId);
-        if (!isRawVideo(file) || recordings.has(file.id)) continue;
-        const range = clipRange(clip);
-        if (range.end > range.start) (audioRanges.get(file.id) ?? audioRanges.set(file.id, []).get(file.id)!).push(range);
-      }
-      continue;
-    }
-    if (track.kind !== "video" || track === base || !baseCoverage) continue;
-    const byMedia = new Map<string, TimeRange[]>();
-    for (const clip of track.clips) {
-      if (clip.kind !== "media") continue;
-      const file = files.get(clip.mediaId);
-      if (!isRawVideo(file) || recordings.has(file.id)) continue;
-      const range = clipRange(clip);
-      if (range.end > range.start) (byMedia.get(file.id) ?? byMedia.set(file.id, []).get(file.id)!).push(range);
-    }
-    for (const [mediaId, ranges] of byMedia) {
-      const file = files.get(mediaId)!;
-      const similarLength = !baseMediaDuration || !file.duration || file.duration >= baseMediaDuration * 0.5;
-      if (similarLength && coveredDuration(ranges) >= baseCoverage * 0.8) recordings.add(mediaId);
-    }
-  }
-  for (const [mediaId, ranges] of audioRanges) {
-    if (coveredDuration(ranges) >= duration * 0.5) recordings.add(mediaId);
-  }
   const marks: ReviewBarMark[] = [];
   for (const track of timeline.tracks) {
     if (track.kind !== "video" || track.hidden) continue;
     for (const clip of track.clips) {
       if (clip.kind !== "media" || clip.enabled === false || clip.opacity === 0) continue;
       const file = files.get(clip.mediaId);
-      if (!file || file.kind === "audio") continue;
-      if (isRawVideo(file) && recordings.has(file.id)) continue;
+      if (!file || (file.kind !== "graphic" && !file.graphic)) continue;
       const range = clipRange(clip);
       if (range.end > range.start) marks.push({ kind: "asset", ...range, label: clip.label || file.name });
     }

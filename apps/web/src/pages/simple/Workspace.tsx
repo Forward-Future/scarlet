@@ -2785,7 +2785,7 @@ export function Workspace() {
         sourceOpen={sourceOpen} onToggleSource={() => setScriptFor(sourceOpen ? undefined : sourceKey)} cutSwitched={cutSwitched} cutTake={shownSide?.take}
         appliedSide={appliedSide} workspaceActive={workspaceActive} cutKey={cutKey} onChooseCutSide={chooseCutSide}
         setCompareHost={setCompareHost} onRevise={() => actions.revise(focusThread, shownChange)}
-        onKeep={editAppliedInDone ? undefined : keepShown} kept={editAlreadyKept} asking={editAsks && { run: editAsks, answer: answerEdit }}
+        onClose={closeEdit} onKeep={editAppliedInDone ? undefined : keepShown} kept={editAlreadyKept} asking={editAsks && { run: editAsks, answer: answerEdit }}
         // Add asks Scarlet to make or find what the to-do says to add. Its row says Adding… meanwhile, ⌘Z takes the request
         // back as it does a revision, and the card goes on as Keep does, so a run of to-dos is one press each. It goes on
         // at the press, not once the request is in, so a quick run of A presses adds every to-do and skips none.

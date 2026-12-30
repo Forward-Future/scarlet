@@ -364,8 +364,20 @@ function Projects({ tabbed }: { tabbed: boolean }) {
     void navigate(address, { replace: true, flushSync: true });
   }
 
+  const speaking = useUiStore(s => s.speaking);
+  const [showVoiceNotice, setShowVoiceNotice] = useState(false);
+  useEffect(() => { if (!speaking) setShowVoiceNotice(false); }, [speaking]);
+
+  // Changing the project or grid can unmount the composer that owns the microphone.
+  function holdForDictation() {
+    if (!useUiStore.getState().speaking) return false;
+    setShowVoiceNotice(true);
+    return true;
+  }
+
   function select(tab: ProjectTab, showGrid: boolean, open = tabs, replace = false) {
     if (tab.key === key && grid === showGrid && !expanding) return callOff();
+    if (!replace && holdForDictation()) return;
     const away = !!leaving.current;
     if (tab.key === key) {
       callOff(false);
@@ -416,6 +428,7 @@ function Projects({ tabbed }: { tabbed: boolean }) {
   }
 
   function close(tab: ProjectTab, deleted = false) {
+    if (!deleted && tab.key === key && holdForDictation()) return;
     const { tabs, visible, places } = latest.current;
     const remaining = tabs.filter(t => t.key !== tab.key);
     const index = tabs.indexOf(tab);
@@ -494,6 +507,7 @@ function Projects({ tabbed }: { tabbed: boolean }) {
     }}
     onGrid={() => active && select(active, !grid)}
     onProjects={action => {
+      if (holdForDictation()) return;
       leavingForLibrary();
       void navigate("/", { state: { newProject: action === "new" } });
     }} />;
@@ -501,6 +515,7 @@ function Projects({ tabbed }: { tabbed: boolean }) {
   // slot preserves its player and project subscription when the preference changes.
   return <>
     {showTabs && controls}
+    {speaking && showVoiceNotice && <div className="project-voice-notice" role="status">Finish or cancel dictation before switching projects.</div>}
     <div className={tabbed ? "project-desk-body" : "contents"} data-grid={grid || undefined}>
       <div className={tabbed ? "project-desk-editor" : "contents"}>
         <ProjectDeskContext.Provider value={tabbed ? {
