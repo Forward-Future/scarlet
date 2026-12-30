@@ -318,6 +318,11 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editDid
   asking?: { run: Task; answer?(): void };
 }) {
   const restored = useRestored(projectId, editKey(reviewingEdit));
+  if (shownMarker && reviewingEdit.onlyCheck && !asking) {
+    return <ReplyCard title={reviewingEdit.label} time={reviewingEdit.at ?? reviewingEdit.range.start}
+      note={reviewingEdit.recheck ? reviewingEdit.check : reviewingEdit.reason}
+      done={!!kept} onReply={onRevise} onDone={onKeep} />;
+  }
   // A to-do can be part of a placement. Keep and Reject act on the whole decision,
   // while Add must address the marker itself, at its own time.
   const todo = reviewingEdit.decision?.todo;

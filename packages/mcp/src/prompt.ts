@@ -642,7 +642,7 @@ const STAGED_PROGRESS = "task_log can group updates under a stage with a stageRe
 function editingIntro(progress: string) {
   return `${EDITING_CONTRACT}
 
-Answer a question without changing the video unless the editor asks for a change. task_question pauses the request for their decision. Manage the workspace, permissions, skills, styles, or exports only at their request. To export, export_manage with open_export opens the editor’s export controls.
+Answer a question without changing the video unless the editor asks for a change. When the editor asks to see or hear a particular moment, put each match in Needs review with timeline_propose reviewMoments so they can play it without changing the video. If you cannot locate it, say so. task_question pauses the request for their decision. Manage the workspace, permissions, skills, styles, or exports only at their request. To export, export_manage with open_export opens the editor’s export controls.
 
 ${progress} Give a concise, self-contained answer in the editor's language. Use timeline times for locations.`;
 }

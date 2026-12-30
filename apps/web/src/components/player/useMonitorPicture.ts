@@ -27,8 +27,8 @@ function captureFrame(video: HTMLVideoElement | undefined, target?: HTMLCanvasEl
   } catch { return; }
 }
 
-// WebKit can take the native picture away a paint before it replaces the page. Keep pixels in
-// the page behind it already. Sample at the media clock's cadence, never on every video frame.
+// WebKit can detach the native picture just before navigation. Keep a paused frame
+// behind it, but never let a differently rounded still peek out under moving video.
 export function useVideoUnderlay(video: RefObject<HTMLVideoElement | null>, parked: boolean) {
   const underlay = useRef<HTMLCanvasElement>(null);
   useLayoutEffect(() => {
@@ -36,20 +36,23 @@ export function useVideoUnderlay(video: RefObject<HTMLVideoElement | null>, park
     const canvas = underlay.current;
     if (!el || !canvas || parked || !el.closest(".watch-monitor")) return;
     let time: number | undefined;
-    let nextSample = 0;
-    const paint = (event?: Event) => {
-      if (event?.type === "timeupdate" && performance.now() < nextSample) return;
-      if (!decoded(el) || isParked(el) || time === el.currentTime) return;
-      if (captureFrame(el, canvas)) {
-        time = el.currentTime;
-        nextSample = performance.now() + 200;
-      }
+    const hide = () => { canvas.hidden = true; time = undefined; };
+    const paint = () => {
+      if (!el.paused || !decoded(el) || isParked(el)) return hide();
+      if (time === el.currentTime) return;
+      if (!captureFrame(el, canvas)) return hide();
+      time = el.currentTime;
+      canvas.hidden = false;
     };
-    const events = ["loadeddata", "seeked", "pause", "timeupdate"];
-    for (const event of events) el.addEventListener(event, paint);
+    const hideEvents = ["play", "playing", "seeking", "emptied", "error"];
+    const paintEvents = ["loadeddata", "seeked", "pause"];
+    for (const event of hideEvents) el.addEventListener(event, hide);
+    for (const event of paintEvents) el.addEventListener(event, paint);
     paint();
     return () => {
-      for (const event of events) el.removeEventListener(event, paint);
+      hide();
+      for (const event of hideEvents) el.removeEventListener(event, hide);
+      for (const event of paintEvents) el.removeEventListener(event, paint);
     };
   }, [video, parked]);
   return underlay;

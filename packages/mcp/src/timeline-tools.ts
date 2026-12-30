@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { z } from "zod/v3";
 import {
   boundedRippleOps,
@@ -222,6 +223,11 @@ export function registerTimelineTools(deps: TimelineToolsDeps) {
 
 ${OPS_DOC}`,
     {
+      reviewMoments: z.array(z.object({
+        label: z.string().trim().min(1).max(120),
+        start: z.number().finite().nonnegative(),
+        end: z.number().finite().nonnegative().optional(),
+      })).min(1).optional().describe("With requested intent, give just the moments to play in Needs review. Use timeline seconds and a short title for each. Omit end for a point. Saves markers only, with no change to picture or sound."),
       ops: z.array(z.record(z.unknown())).optional().describe("Operations to apply to the current head (see op types)"),
       grades: z.array(z.record(z.unknown())).min(1).max(32).optional().describe("Instead of ops or timeline, save color_analyze variants as [{previewId}] on the version previewed, or [{mediaId, trackId?, grade, replaceGradeIndex?}] for all enabled uses on visible video tracks. clipIds can replace mediaId and trackId. Each clip once. Preserves other effects."),
       timeline: z.record(z.unknown()).optional().describe("Full replacement Timeline JSON (use for initial assemblies); omit when using ops"),
@@ -251,7 +257,7 @@ ${OPS_DOC}`,
       briefPictures: BriefPicturesInput,
       includeEvidence: includeEvidenceInput,
     },
-    async ({ ops, grades, timeline, description, reason, noteIds, fromVersion, intent, reviewGroup, autoApprove, timelineEdits, skipRender, range, pictureLayout, framing, shots, saveShot, withoutVisual, withdraws, layeredSound, briefPictures, includeEvidence }) => {
+    async ({ reviewMoments, ops, grades, timeline, description, reason, noteIds, fromVersion, intent, reviewGroup, autoApprove, timelineEdits, skipRender, range, pictureLayout, framing, shots, saveShot, withoutVisual, withdraws, layeredSound, briefPictures, includeEvidence }) => {
       const readProject = proposePipeline.projectForSave();
       // Every clip edge the edit makes is measured on its recording, however the edit makes it: a ripple, a clip added
       // or trimmed, a whole new timeline. One pass built its video from added clips, which nothing measured, and began
@@ -283,6 +289,20 @@ ${OPS_DOC}`,
         if (inside.length) throw new Error(inside.slice(0, 12).map(e => edgeInSoundText(e)).join("; ") +
           `${inside.length > 12 ? `; and ${inside.length - 12} more` : ""}. ${EDGES_IN_SOUND}`);
       };
+      if (reviewMoments) {
+        if (intent !== "requested" || ops || grades || timeline || framing || shots || saveShot || pictureLayout || range || timelineEdits || reviewGroup || withdraws)
+          throw new Error("Give reviewMoments with requested intent in a separate save, without edits, grouping or withdrawals.");
+        const before = fromVersion ? await peekTimeline(fromVersion) : await baseTimeline();
+        const duration = timelineDuration(before);
+        if (reviewMoments.some(({ start, end = start }) => start >= duration || end < start || end > duration))
+          throw new Error(`Give each moment a start inside the video and an optional end from there through ${duration} seconds.`);
+        return propose({ description, reason, intent, noteIds, skipRender: true, autoApprove: !taskId && autoApprove ? true : undefined,
+          ops: reviewMoments.map(({ label, start, end }) => ({ op: "addMarker", marker: {
+            id: randomUUID(), kind: "agent", time: start, end, text: label, resolved: false,
+          } })),
+          timelineEdits: reviewMoments.map(({ label, start, end = start }) => ({ label, check: label, range: { start, end } })),
+        }, before, [], { readProject, includeEvidence });
+      }
       if (grades && (timeline || ops || pictureLayout || range || shots)) throw new Error("Use grades without ops, timeline, shots, pictureLayout or ripple range.");
       if (!ops?.length && !timeline && !framing && !grades && !shots) {
         if (saveShot) return json(await saveAskedShot({ client, projectId, waitLeft }, saveShot));

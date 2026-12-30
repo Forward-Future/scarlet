@@ -34,6 +34,7 @@ it("keeps dialogue take-selection advice in the selected skill", () => {
 it("answers a question without editing and leaves any proposal to the model", () => {
   // "Why was this page shown?" got an answer and a suggested edit the editor never asked for (2026-11-29).
   const prompt = buildSystemPrompt({ project: "A project.", skills: [] });
+  expect(prompt).toContain("each match in Needs review with timeline_propose reviewMoments");
   expect(prompt).toContain("Answer a question without changing the video");
   expect(prompt).toContain("task_question pauses");
   expect(prompt).not.toContain("offer it with");

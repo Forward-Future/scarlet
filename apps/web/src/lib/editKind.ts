@@ -20,7 +20,7 @@ export function editKindWord(edit: Pick<ThreadEdit, "kind">): string | undefined
  */
 export function editRowWord(edit: Pick<ThreadEdit, "kind" | "marker" | "onlyCheck" | "beforeCut">): string {
   if (edit.beforeCut) return "Cut";
-  return editKindWord(edit) ?? (edit.marker ? "To do" : edit.onlyCheck ? "Check" : "Edit");
+  return editKindWord(edit) ?? (edit.onlyCheck ? "Check" : edit.marker ? "To do" : "Edit");
 }
 
 /**

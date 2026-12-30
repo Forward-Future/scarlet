@@ -1073,6 +1073,31 @@ function seedTimeline(tl: Timeline) {
 }
 
 describe("timeline_propose", () => {
+  it("saves each requested moment for review without changing any footage", async () => {
+    const timeline = firstCutTimeline();
+    seedTimeline(timeline);
+    const reviewMoments = [{ label: "First hello", start: 0 }, { label: "Welcome back", start: 1, end: 1.8 }];
+    const show = (extra: object = {}) => client.callTool({ name: "timeline_propose", arguments: {
+      intent: "requested", description: "Located the greetings.", reviewMoments, ...extra,
+    } }) as Promise<CallToolResult>;
+    for (const extra of [{ ops: [{ op: "rippleDelete", start: 0, end: 1 }] }, { intent: "suggestion" },
+      { reviewMoments: [{ label: "Off the end", start: 9999 }] }, { reviewMoments: [{ label: "Backwards", start: 1, end: 0 }] }]) {
+      expect((await show(extra)).isError).toBe(true);
+    }
+    expect(mock.requests.some(r => r.method === "POST" && r.path.endsWith("/changes"))).toBe(false);
+    const saved = await show();
+    expect(saved.isError, textOf(saved)).toBeFalsy();
+    const request = mock.requests.findLast(r => r.method === "POST" && r.path.endsWith("/changes"));
+    const body = ProposeChangeRequest.parse(request!.body);
+    expect(body).toMatchObject({ skipRender: true, intent: "requested", timelineEdits: [
+      { label: "First hello", check: "First hello", range: { start: 0, end: 0 } },
+      { label: "Welcome back", check: "Welcome back", range: { start: 1, end: 1.8 } },
+    ] });
+    const result = applyOps(timeline, body.ops!);
+    expect(result.tracks).toEqual(timeline.tracks);
+    expect(result.markers).toMatchObject([{ kind: "agent", time: 0 }, { kind: "agent", time: 1, end: 1.8 }]);
+  });
+
   it("accepts an optional reason for a new agent edit and keeps it separate from the chat summary", async () => {
     seedTimeline(firstCutTimeline());
     const description = "Mark the highlight.";

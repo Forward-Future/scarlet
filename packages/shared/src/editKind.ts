@@ -113,6 +113,7 @@ type Placed = {
   ask?: string;
   restated?: boolean;
   markerId?: string;
+  reviewMoment?: true;
   clipId?: string;
   placedClip?: PlacedClip;
 };
@@ -692,6 +693,7 @@ function opFacets(change: Change, { before, after, media }: Clocks, fallbackPlac
         const to = at !== undefined && rawEnd !== undefined && rawEnd > time! ? Math.max(at, now(rawEnd)) : at;
         return [{ facet: "marker", range: at !== undefined ? { start: at, end: to! } : undefined,
           ...(markerId && { markerId }),
+          ...(kind === "agent" && { reviewMoment: true as const }),
           ...(kind === "todo" && text?.trim() && { ask: text.trim(), restated: typeof patch?.text === "string" }) }];
       }
       case "removeMarker":
@@ -978,11 +980,13 @@ export function classifyEdits(change: Change, ranges: TimeRange[], clocks: Clock
   kinds: EditKind[]; markers: boolean[]; asks: (string | undefined)[]; restated: boolean[];
   /** The edit has no step of its own and none the change couldn't place: Scarlet named it and changed nothing there. */
   nothing: boolean[];
+  reviewMoments?: Set<number>;
   framing?: Map<number, FramingChange[]>;
   /** The edits with a step of their own besides placing the main picture or leaving a marker. */
   acted?: Set<number>;
 } {
   const found = placeEdits(change, ranges, clocks, rippleJoins);
+  const reviewMoments = new Set(found.flatMap(({ verdict, here }, i) => verdict === "marker" && here.every(f => f.reviewMoment) ? [i] : []));
   const acted = new Set(found.flatMap(({ here }, spot) => here.some(({ facet }) => facet !== "picture" && facet !== "marker") ? [spot] : []));
   const framing = new Map<number, FramingChange[]>();
   if (clocks.before && clocks.after && found.some(f => f.verdict === "zoom" || f.verdict === "reframe")) {
@@ -1019,6 +1023,7 @@ export function classifyEdits(change: Change, ranges: TimeRange[], clocks: Clock
     nothing: found.map(f => !!f.nothing),
     ...(framing.size && { framing }),
     ...(acted.size && { acted }),
+    ...(reviewMoments.size && { reviewMoments }),
   };
 }
 
@@ -1077,10 +1082,10 @@ function placeEdits(change: Change, ranges: TimeRange[], clocks: Clocks = {},
     }
     return { verdict: decide(here.map(f => f.facet), clocks, all), here };
   };
-  // An all-To-do save names one row per marker in operation order. Matching by time alone
+  // A save of to-dos or requested moments names one row per marker in operation order. Matching by time alone
   // would give two rows at the same instant both instructions and both marker IDs.
   if (ranges.length > 1 && change.ops?.length === ranges.length && facets.length === ranges.length &&
-    facets.every((f, i) => change.ops![i]?.op === "addMarker" && f.facet === "marker" && f.markerId && f.ask &&
+    facets.every((f, i) => change.ops![i]?.op === "addMarker" && f.facet === "marker" && f.markerId && (f.ask || f.reviewMoment) &&
       f.range?.start === ranges[i]!.start && f.range.end === ranges[i]!.end)) {
     return facets.map(f => verdict([f]));
   }
