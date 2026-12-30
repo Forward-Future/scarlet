@@ -2469,7 +2469,8 @@ it("omits the Graphic pill on a graphic's card while keeping Revise, Keep and Re
   const panel = editPanel()!;
   expect(panel.querySelector(".edit-card-length")).toBeNull();
   expect([...panel.querySelectorAll(".edit-card-acts button")].map(b => [b.textContent, b.getAttribute("aria-label"), b.getAttribute("aria-keyshortcuts"), b.getAttribute("title")]))
-    .toEqual([["Revise", null, "R", "Revise (R)"], ["Keep", null, "K", "Keep (K)"], ["Reject", "Reject edit", "X", "Reject edit (X)"]]);
+    .toEqual([["Revise", null, "R", "Revise (R)"], ["Keep", null, "K", "Keep (K)"], ["Reject", "Reject edit", "X", "Reject edit (X)"],
+      ["Close", null, null, "Close without changing the edit (Esc)"]]);
   // T is no key of the card's.
   await press("t");
   expect(createTask).not.toHaveBeenCalled();
@@ -2671,7 +2672,7 @@ it("keeps a linked sponsor reminder actionable at its own position inside a sing
   await show();
   await click(rowNamed("Sponsor intro + Sponsor spot"));
   await act(async () => {});
-  expect([...editPanel()!.querySelectorAll(".edit-card-acts button")].map(b => b.textContent)).toEqual(["Add", "Revise", "Keep", "Reject"]);
+  expect([...editPanel()!.querySelectorAll(".edit-card-acts button")].map(b => b.textContent)).toEqual(["Add", "Revise", "Keep", "Reject", "Close"]);
   await click(buttonIn(editPanel()!, "Add")!);
   expect(createTask).toHaveBeenCalledWith(PRJ, expect.objectContaining({
     instruction: expect.stringContaining(todo.text), context: expect.objectContaining({ changeId, editIndex: 1, time: 9, end: 9 }),
