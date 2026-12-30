@@ -223,14 +223,14 @@ export function registerTimelineTools(deps: TimelineToolsDeps) {
 
 ${OPS_DOC}`,
     {
+      ops: z.array(z.record(z.unknown())).optional().describe("Operations to apply to the current head (see op types)"),
+      grades: z.array(z.record(z.unknown())).min(1).max(32).optional().describe("Instead of ops or timeline, save color_analyze variants as [{previewId}] on the version previewed, or [{mediaId, trackId?, grade, replaceGradeIndex?}] for all enabled uses on visible video tracks. clipIds can replace mediaId and trackId. Each clip once. Preserves other effects."),
+      timeline: z.record(z.unknown()).optional().describe("Full replacement Timeline JSON (use for initial assemblies); omit when using ops"),
       reviewMoments: z.array(z.object({
         label: z.string().trim().min(1).max(120),
         start: z.number().finite().nonnegative(),
         end: z.number().finite().nonnegative().optional(),
       })).min(1).optional().describe("With requested intent, give just the moments to play in Needs review. Use timeline seconds and a short title for each. Omit end for a point. Saves markers only, with no change to picture or sound."),
-      ops: z.array(z.record(z.unknown())).optional().describe("Operations to apply to the current head (see op types)"),
-      grades: z.array(z.record(z.unknown())).min(1).max(32).optional().describe("Instead of ops or timeline, save color_analyze variants as [{previewId}] on the version previewed, or [{mediaId, trackId?, grade, replaceGradeIndex?}] for all enabled uses on visible video tracks. clipIds can replace mediaId and trackId. Each clip once. Preserves other effects."),
-      timeline: z.record(z.unknown()).optional().describe("Full replacement Timeline JSON (use for initial assemblies); omit when using ops"),
       description: z.string().min(1).describe("Short past-tense plain-English summary for the chat of what changed"),
       reason: editReasonInput,
       noteIds: z.array(z.string()).optional().describe("Review note ids this change responds to"),
@@ -257,7 +257,7 @@ ${OPS_DOC}`,
       briefPictures: BriefPicturesInput,
       includeEvidence: includeEvidenceInput,
     },
-    async ({ reviewMoments, ops, grades, timeline, description, reason, noteIds, fromVersion, intent, reviewGroup, autoApprove, timelineEdits, skipRender, range, pictureLayout, framing, shots, saveShot, withoutVisual, withdraws, layeredSound, briefPictures, includeEvidence }) => {
+    async ({ ops, grades, timeline, reviewMoments, description, reason, noteIds, fromVersion, intent, reviewGroup, autoApprove, timelineEdits, skipRender, range, pictureLayout, framing, shots, saveShot, withoutVisual, withdraws, layeredSound, briefPictures, includeEvidence }) => {
       const readProject = proposePipeline.projectForSave();
       // Every clip edge the edit makes is measured on its recording, however the edit makes it: a ripple, a clip added
       // or trimmed, a whole new timeline. One pass built its video from added clips, which nothing measured, and began
