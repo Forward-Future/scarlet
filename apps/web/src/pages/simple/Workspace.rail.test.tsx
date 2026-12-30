@@ -1834,6 +1834,28 @@ describe("the workspace and its column of edits", () => {
     });
   });
 
+  it("opens a requested moment for playback and leaves it in Needs review until Done", async () => {
+    const { data } = setupReview();
+    const change = data.changes.find(c => c.id === "chg_approved_2")!;
+    const edit = { changeId: change.id, spot: 0, label: "The wrap", range: { start: 11, end: 13 },
+      previous: [], marker: true as const, onlyCheck: true as const, check: "The wrap" };
+    vi.mocked(api.threadEdits).mockImplementation(async (_project, id) => ({
+      version: data.project.head!, edits: id === change.id ? [edit] : [],
+    }));
+    const keep = vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
+    useProjectStore.setState({ current: { ...data, changes: [change], tasks: [], notes: [] } });
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    const row = container.querySelector<HTMLButtonElement>(".review-rail-list button.simple-edit")!;
+    expect(row.textContent).toContain("The wrap");
+    await act(async () => row.click());
+    const card = container.querySelector(".edit-card.is-reply")!;
+    expect(card.textContent).toContain("0:11");
+    expect(card.textContent).not.toMatch(/To do|Add|Reject|Keep/);
+    expect(keep).not.toHaveBeenCalled();
+    await act(async () => card.querySelector<HTMLButtonElement>('[data-log-control="mark-done"]')!.click());
+    expect(keep).toHaveBeenCalledTimes(1);
+  });
+
   it("steps through applied and kept edits in video order in Done without offering Keep or Unkeep on safe edits", async () => {
     const { data } = setupReview();
     const change = data.changes.find(c => c.id === "chg_approved_2")!;

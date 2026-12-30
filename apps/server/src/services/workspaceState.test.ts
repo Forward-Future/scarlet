@@ -261,6 +261,30 @@ describe("workspace state and edit control", () => {
     expect((await remove()).status).toBe(200);
   });
 
+  it("keeps each requested moment in Needs review until the editor marks that one Done", async () => {
+    const { ctx } = workspace;
+    const task = createTask(ctx, { projectId: project.id, kind: "edit", agent: "claude", instruction: "Show me both greetings",
+      createdBy: { type: "human", name: "Editor" }, context: { branch: "main" } });
+    saveTask(ctx, { ...task, state: "running" });
+    const moments = [{ id: "one", time: 0, text: "First greeting" }, { id: "two", time: 11, end: 14, text: "Second greeting" }];
+    const { change } = proposeChange(ctx, editorUser(), project.id, {
+      taskId: task.id, description: "Found the greetings.", intent: "requested", skipRender: true,
+      ops: moments.map(marker => ({ op: "addMarker", marker: { ...marker, kind: "agent" } })),
+      timelineEdits: moments.map(({ time, end, text }) => ({ label: text, check: text, range: { start: time, end: end ?? time } })),
+    });
+    expect(change.state).toBe("approved");
+    saveTask(ctx, { ...ctx.repos.tasks.get(task.id)!, state: "done", summary: "Found the greetings." });
+    const waiting = async () => (await api<WorkspaceStateResponse>("GET",
+      `/projects/${project.id}/workspace-state?section=needs_review`)).json.edits!.items;
+    expect(await waiting()).toMatchObject([
+      { label: "First greeting", at: 0, status: "flagged" },
+      { label: "Second greeting", range: { start: 11, end: 14 }, status: "flagged" },
+    ]);
+    const done = await api("POST", `/projects/${project.id}/kept-edits`, { threadId: task.id, edits: [{ changeId: change.id, spot: 0 }] });
+    expect(done.status).toBe(204);
+    expect(await waiting()).toMatchObject([{ label: "Second greeting" }]);
+  });
+
   it("classifies Needs review, Working, and Done across edits, calls, suggestions, questions, and mixes", async () => {
     const { ctx } = workspace;
     const user = editorUser();

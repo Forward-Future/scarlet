@@ -923,9 +923,14 @@ export function* savedEditSteps(thread: Pick<Thread, "changes"> & Partial<Pick<T
           edit.markerIds = markerIds;
           for (const id of markerIds) coveredMarkerIds.add(id);
         }
-        const todo = edit.check ?? classified.asks[spot];
-        if (todo) edit.todo = todo;
-        if (!edit.check && todo && !classified.restated[spot]) edit.markerSays = todo;
+        if (classified.reviewMoments?.has(spot) && edit.check) {
+          // A requested moment has a marker to follow the footage, but nothing to add.
+          edit.onlyCheck = true;
+        } else {
+          const todo = edit.check ?? classified.asks[spot];
+          if (todo) edit.todo = todo;
+          if (!edit.check && todo && !classified.restated[spot]) edit.markerSays = todo;
+        }
       } else if (!edit.beforeCut) {
         const placedClips = placedClipsBySpot?.[spot];
         if (placedClips?.length) {

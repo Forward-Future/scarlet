@@ -502,10 +502,10 @@ export function editRowTooltip(edit: EditLike, ctx: RowTooltipContext = {}): Row
     } else {
       parts.push(...cutParts(cutWord, edit.rejected && hasSpan ? [cutRangeLabel(edit.range), lengthLabel(span)] : []));
     }
-  } else if (edit.marker) {
-    parts.push("To do");
   } else if (edit.onlyCheck) {
     parts.push("Needs a look");
+  } else if (edit.marker) {
+    parts.push("To do");
   } else if (edit.kind === "restore") {
     parts.push(edit.rejected ? "Rejected put back" : "Put back");
     const added = addedSeconds(edit, ctx.change);

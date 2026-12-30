@@ -386,7 +386,7 @@ function* branchSteps(
           }
         } else if (edit.check && !isKept) {
           section = "needs_review";
-          status = edit.marker ? "todo" : "flagged";
+          status = edit.marker && !edit.onlyCheck ? "todo" : "flagged";
         } else {
           section = "done";
           status = isKept && (edit.check || edit.marker || decidedChanges.has(edit.changeId)) ? "kept" : "applied";
@@ -409,7 +409,7 @@ function* branchSteps(
 
         emit({
           section,
-          itemType: edit.marker ? "todo_marker" : "applied_edit",
+          itemType: edit.marker && !edit.onlyCheck ? "todo_marker" : "applied_edit",
           branch: branchInfo.name,
           threadId: thread.id,
           threadTitle: thread.title,

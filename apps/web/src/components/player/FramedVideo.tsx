@@ -81,7 +81,7 @@ export function FramedVideo({
   return <div className="video-surface" {...hold} onClick={onClick}>
     <div className="video-frame" data-picture={!!aspect || !!props.poster || undefined}
       style={aspect ? { "--picture-aspect": aspect } as CSSProperties : undefined}>
-      <canvas ref={underlay} width={0} height={0} aria-hidden className={`absolute inset-0 h-full w-full pointer-events-none ${crop ? "object-cover" : "object-contain"}`} />
+      <canvas ref={underlay} hidden width={0} height={0} aria-hidden className={`absolute inset-0 h-full w-full pointer-events-none ${crop ? "object-cover" : "object-contain"}`} />
       <video {...props} ref={setVideoRef} src={src} muted={parked || muted} className={`relative block h-full w-full ${crop ? "object-cover" : "object-contain"}`}
         onPlay={guardSwap(onPlay)}
         onPause={guardSwap(onPause)}

@@ -2,6 +2,27 @@ import { expect, it } from "vitest";
 import { Change } from "@scarlet/timeline";
 import { changeEdits } from "./threadEdits.js";
 
+it("keeps overlapping requested moments independent of each other and of to-dos", () => {
+  const markers = [
+    { id: "intro", time: 0, end: 4, kind: "agent", text: "Introduction" },
+    { id: "name", time: 1, kind: "agent", text: "Guest name" },
+    { id: "logo", time: 1, kind: "todo", text: "Add the logo" },
+  ];
+  const change = Change.parse({ id: "spots", projectId: "project", fromVersion: "base", toVersion: "marked",
+    state: "approved", description: "Found the introduction", author: { type: "agent", name: "Scarlet" }, ranges: [],
+    ops: markers.map(marker => ({ op: "addMarker", marker })),
+    timelineEdits: markers.map(({ time, end, text }) => ({ label: text, check: text, range: { start: time, end: end ?? time } })),
+  });
+  const edits = changeEdits(change);
+  expect(edits).toMatchObject([
+    { marker: true, onlyCheck: true, check: "Introduction", range: { start: 0, end: 4 } },
+    { marker: true, onlyCheck: true, check: "Guest name", range: { start: 1, end: 1 } },
+    { marker: true, todo: "Add the logo" },
+  ]);
+  expect(edits[0]!.todo).toBeUndefined();
+  expect(edits[2]!.onlyCheck).toBeUndefined();
+});
+
 const partial = Change.parse({ id: "batch", projectId: "project", fromVersion: "base", toVersion: "proposal",
   appliedOnto: "base", appliedVersion: "applied", state: "approved", description: "Tighten the interview",
   author: { type: "agent", name: "Scarlet" },
