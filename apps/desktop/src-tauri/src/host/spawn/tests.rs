@@ -41,7 +41,8 @@ fn passes_over_a_copy_it_cannot_launch_for_the_next_one_on_path() {
 fn runs_npm_for_an_install_without_the_batch_interpreter() {
     let dir = tempfile::tempdir().unwrap();
     let npm = dir.path().join("node_modules").join("npm");
-    std::fs::create_dir_all(&npm).unwrap();
+    std::fs::create_dir_all(npm.join("bin")).unwrap();
+    std::fs::write(npm.join("bin/npm-cli.js"), "").unwrap();
     std::fs::write(npm.join("package.json"), r#"{"bin":{"npm":"bin/npm-cli.js","npx":"bin/npx-cli.js"}}"#).unwrap();
     let env = crate::util::env_map();
     let shim = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
@@ -50,6 +51,43 @@ fn runs_npm_for_an_install_without_the_batch_interpreter() {
     assert_eq!(spec, SpawnSpec { file: find_on_path("node.exe", &env).unwrap(), args: vec![entry, "install".into()], verbatim: false });
     // Any other batch launcher is still refused.
     assert!(runner_spec(&shim("other.cmd"), &[], &env).is_err());
+}
+
+#[test]
+fn refuses_a_missing_package_program_and_targets_the_working_copy_directly() {
+    let dir = tempfile::tempdir().unwrap();
+    let shim = dir.path().join("claude.cmd");
+    let package = dir.path().join("node_modules/@anthropic-ai/claude-code");
+    let program = package.join("claude.exe");
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::write(&shim, "@echo off\r\nexit /b 1\r\n").unwrap();
+    std::fs::write(package.join("package.json"), r#"{"bin":{"claude":"claude.exe"}}"#).unwrap();
+    let env = HashMap::new();
+    let args = ["auth".to_owned(), "login".to_owned(), "--claudeai".to_owned()];
+    let spec = || command::npm_spec(&shim, "claude", &args, &env);
+    assert!(spec().unwrap_err().to_string().contains("missing npm CLI entry point"));
+    std::fs::write(&program, "").unwrap();
+    let expected = SpawnSpec { file: program.to_string_lossy().into_owned(), args: args.to_vec(), verbatim: false };
+    assert_eq!(spec().unwrap(), expected);
+    #[cfg(windows)]
+    assert_eq!(runner_spec(shim.to_str().unwrap(), &args, &env).unwrap(), expected);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn sign_in_status_uses_the_working_package_even_when_its_batch_file_is_stale() {
+    let dir = tempfile::tempdir().unwrap();
+    let shim = dir.path().join("codex.cmd");
+    let package = dir.path().join("node_modules/@openai/codex");
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::write(&shim, "@echo off\r\nexit /b 1\r\n").unwrap();
+    std::fs::write(package.join("package.json"), r#"{"bin":{"codex":"login.js"}}"#).unwrap();
+    std::fs::write(package.join("login.js"), "console.log(process.argv.slice(2).join(' '))").unwrap();
+    let env = crate::util::env_map();
+    let args = ["login".into(), "status".into()];
+    let result = exec_agent_capture(shim.to_str().unwrap(), &args, &env, Duration::from_secs(15)).await;
+    assert_eq!(result.code, Some(0));
+    assert_eq!(result.stdout.trim(), "login status");
 }
 
 #[test]

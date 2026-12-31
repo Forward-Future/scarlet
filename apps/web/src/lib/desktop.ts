@@ -4,7 +4,7 @@
  * a random loopback port), the engine/agent-host status, and
  * a few native helpers. The renderer checks this bridge before loading the editor.
  */
-import type { AgentAvailability, ExtraProvider, HandoffFile, UpdateBuild } from "@scarlet/shared";
+import type { AgentAvailability, ExtraProvider, HandoffFile, SignInFailure, UpdateBuild } from "@scarlet/shared";
 import type { ChatModel as AgentPick } from "@scarlet/timeline";
 import { Channel, invoke as nativeInvoke } from "@tauri-apps/api/core";
 import { appLog, errorName, withoutAddresses } from "./appLog";
@@ -101,6 +101,7 @@ export interface AgentLoginStatus {
   url?: string;
   /** The CLI accepts a pasted authorization code (Claude's manual fallback or Gemini's OAuth code). */
   acceptsCode: boolean;
+  failureReason?: SignInFailure["failureReason"];
   message?: string;
 }
 

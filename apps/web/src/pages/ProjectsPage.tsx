@@ -428,10 +428,10 @@ export function ProjectsPage() {
             <FfmpegSetupBanner onboarding={empty && !adding} />
             <InlineError>{dropError}</InlineError>
             {signIn ? (
-              <FirstSignIn adding={adding} switchingFromKey={switchingFromKey} progress={firstSignIn ? step => {
+              <FirstSignIn adding={adding} switchingFromKey={switchingFromKey} progress={firstSignIn ? (step, failure) => {
                 // A key discovered during installation must not dismiss an active browser sign-in.
                 if (step === "sign_in_started") setSignInAsked("first");
-                recordOnboarding(step);
+                recordOnboarding(step, failure);
               } : undefined} later={() => {
                 if (switchingFromKey) return setSignInAsked(null);
                 if (firstSignIn) recordOnboarding(firstLook ? "sample" : "look_around");

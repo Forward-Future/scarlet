@@ -6,7 +6,7 @@
  */
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { create } from "zustand";
-import type { OnboardingStep } from "../../lib/onboarding";
+import type { recordOnboarding } from "../../lib/onboarding";
 import { highestVersion, isVersionAtLeast, type AgentAvailability, type ComputerProviderUpdates } from "@scarlet/shared";
 import { desktop, isDesktop, type AgentLoginStatus, type HostStatus } from "../../lib/desktop";
 import { errorMessage, IS_MOCK } from "../../lib/client";
@@ -60,7 +60,7 @@ function capitalize(s: string) {
 // The first screen can close (including when opening the sample) before the desktop process
 // reports its result. Follow only this login, even if a different account signs in meanwhile.
 const watching = new Map<string, () => void>();
-function followFirstLogin(agent: SignInAgent, progress: (step: OnboardingStep) => void) {
+function followFirstLogin(agent: SignInAgent, progress: typeof recordOnboarding) {
   progress("sign_in_waiting");
   const stop = followDesktop<AgentLoginStatus>(
     on => desktop.onAgentLogin(s => { if (s.agent === agent) on(s); }),
@@ -72,7 +72,11 @@ function followFirstLogin(agent: SignInAgent, progress: (step: OnboardingStep) =
         const ui = useUiStore.getState();
         if (!ui.agentSelected && !useModelPreferences.getState().defaultProjectModel) ui.setAgent({ agent });
       }
-      progress(s.state === "done" ? "signed_in" : s.state === "failed" ? "sign_in_failed" : "cancelled");
+      if (s.state === "failed") {
+        progress("sign_in_failed", { provider: agent, failureReason: s.failureReason ?? "process_exit" });
+      } else {
+        progress(s.state === "done" ? "signed_in" : "cancelled");
+      }
       dispose();
     },
   );
@@ -87,7 +91,7 @@ function followFirstLogin(agent: SignInAgent, progress: (step: OnboardingStep) =
 }
 
 /** Track (and drive) the desktop sign-in flow for one agent. */
-function useAgentLogin(agent: SignInAgent, progress?: (step: OnboardingStep) => void) {
+function useAgentLogin(agent: SignInAgent, progress?: typeof recordOnboarding) {
   const [status, setStatus] = useState<AgentLoginStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const attempt = useRef<Promise<AgentLoginStatus> | null>(null);
@@ -133,7 +137,7 @@ function useAgentLogin(agent: SignInAgent, progress?: (step: OnboardingStep) => 
         if (progress) followFirstLogin(agent, progress);
       } catch (e) {
         attempt.current = null;
-        progress?.("sign_in_failed");
+        progress?.("sign_in_failed", { provider: agent, failureReason: "start" });
         setStatus(null);
         setError(errorMessage(e));
       }
@@ -539,7 +543,7 @@ export function AgentSignIn({ agent, compact = false }: { agent: AgentAvailabili
  * signs in, so a new editor doesn't meet an Install step first. Claude Code and Codex install with npm, so a computer
  * without Node.js says how to get it.
  */
-export function SignInWith({ agent, progress }: { agent: AgentAvailability; progress?: (step: OnboardingStep) => void }) {
+export function SignInWith({ agent, progress }: { agent: AgentAvailability; progress?: typeof recordOnboarding }) {
   const id = agent.id as SignInAgent;
   const login = useAgentLogin(id, progress);
   const install = useInstalls(s => s[id]);

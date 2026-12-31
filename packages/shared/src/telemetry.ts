@@ -87,12 +87,19 @@ export const UsageCheckpoint = z.union([
       "video_tools_missing", "video_tools_install_started", "video_tools_installed", "video_tools_install_failed",
       "sample_import_clicked", "sample_import_cancelled", "sample_import_failed"]),
   }).strict(),
+  z.object({
+    event: z.literal("onboarding.progress"),
+    step: z.literal("sign_in_failed"),
+    provider: z.enum(["claude", "codex", "gemini"]),
+    failureReason: z.enum(["start", "timeout", "unconfirmed", "process_exit", "network", "callback_in_use", "access_denied", "missing_git_bash", "incompatible"]),
+  }).strict(),
   z.object({ event: z.enum(["edit.previewed", "export.opened"]) }).strict(),
   z.object({ event: z.enum(["export.dismissed", "export.started"]), route: z.enum(EXPORT_ROUTES) }).strict(),
   z.object({ event: z.enum(["export.destination_cancelled", "export.saved"]), route: fileRoute }).strict(),
   z.object({ event: z.literal("export.save_failed"), route: fileRoute, failureReason: z.enum(FAILURE_REASONS).optional() }).strict(),
 ]);
 export type UsageCheckpoint = z.infer<typeof UsageCheckpoint>;
+export type SignInFailure = Pick<Extract<UsageCheckpoint, { step: "sign_in_failed" }>, "provider" | "failureReason">;
 
 /**
  * The requests counted as feature use: things an editor (or an agent on their behalf) chose to do. The names are
