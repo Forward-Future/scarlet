@@ -600,3 +600,28 @@ it("throws on invalid remote payloads without calling readSnapshot or BEGIN IMME
     expect(h.events, testCase.name).toEqual([]);
   }
 });
+
+it("syncs the new-project default independently of presets, stale imports and older computers", () => {
+  const a = createHarness(), b = createHarness();
+  const old = { agent: "claude", model: "sample-old" };
+  const picked = { agent: "claude", model: "sample-model", effort: "high", serviceTier: "fast" };
+  const legacy = b.sync.snapshot();
+  a.settings.update({ defaultProjectModel: picked });
+  b.settings.update({ initialProjectModel: old });
+  const stale = b.sync.snapshot();
+  const revision = taskModelRevision(a.settings.get());
+  expect(b.sync.accept(a.sync.snapshot(), Date.now())).toBe(revision);
+  expect(b.settings.get().defaultProjectModel).toEqual(picked);
+  b.settings.update({ initialProjectModel: old });
+  b.sync.accept(legacy, Date.now());
+  expect(b.settings.get().defaultProjectModel).toEqual(picked);
+  a.sync.accept(stale, Date.now());
+  expect(a.settings.get().defaultProjectModel).toEqual(picked);
+  b.settings.update({ defaultProjectModel: old });
+  a.sync.accept(b.sync.snapshot(), Date.now() + 1000);
+  expect(a.settings.get().defaultProjectModel).toEqual(old);
+  expect(a.settings.get().taskModels).toEqual(legacy.tasks.map(t => t.value).filter(Boolean));
+  const future = b.sync.snapshot();
+  future.defaultProjectModel!.time = Date.now() + 60000;
+  expect(() => a.sync.accept(future, Date.now())).toThrow(/future/);
+});

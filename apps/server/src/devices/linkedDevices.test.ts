@@ -4389,6 +4389,7 @@ it("syncs the whole Task models card after a save and confirms it only when the 
   const motion = { ...DEFAULT_TASK_MODELS[0]!, model: "test:graphics", effort: "high", serviceTier: "fast" };
   const review = { id: REVIEW_TASK_ID, name: "Review", description: "", model: "test:review", effort: "high" };
   const models = {
+    defaultProjectModel: { agent: "claude" as const, model: "sample-model", effort: "high", serviceTier: "fast" },
     listening: { model: "test:ears", effort: "high", serviceTier: "fast" },
     watching: { model: "test:eyes", effort: "high" },
     imageGeneration: { model: "test:images", effort: "medium" },
@@ -4401,6 +4402,7 @@ it("syncs the whole Task models card after a save and confirms it only when the 
     expect(peer()?.state).toBe("synced");
   }, { timeout: 6_000 });
 
+  expect((await laptop.remote(studio.links).settings()).settings).not.toHaveProperty("defaultProjectModel");
   // Choosing Main model for Review removes its override. Untuned choices must clear old tuning.
   const reset = { listening: { model: "test:ears" }, watching: "auto", imageGeneration: "off", taskModels: [motion] };
   await laptop.client.updateSettings(reset);
@@ -4408,6 +4410,7 @@ it("syncs the whole Task models card after a save and confirms it only when the 
   await laptop.links.library.sync();
   expect(studio.ctx.settings()).toMatchObject({ ...reset, talkingToYou: "Only on the studio.", checkIn: "less", telemetryEnabled: false });
   expect(studio.ctx.settings().listening).toEqual(reset.listening);
+  expect(studio.ctx.settings().defaultProjectModel).toEqual(models.defaultProjectModel);
   expect(laptop.links.library.status().taskModelSync?.peers[0]?.state).toBe("synced");
 });
 

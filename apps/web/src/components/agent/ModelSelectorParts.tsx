@@ -18,10 +18,20 @@ import { formatQuotaTooltip, isSubscriptionProvider } from "./subscriptionQuota"
 export type PickerScope = "all" | AgentId;
 
 /** The rows a scope and a search show, favorites first. A search looks across every provider. */
-export function scopeModels(choices: ModelChoice[], favorites: readonly string[], search: string, active: PickerScope, openingKey?: string) {
+export function scopeModels(choices: ModelChoice[], favorites: readonly string[], search: string, active: PickerScope, openingKey?: string, selectedKey = openingKey) {
   const query = modelSearchText(search);
   const matches = choices.filter(m => !query || modelSearchText(`${AGENT_LABEL[m.agent]} ${m.label} ${m.model ?? ""}`).includes(query));
-  const scoped = query || active === "all" ? matches : matches.filter((m) => m.agent === active);
+  // Linked catalogs can name the same release by an alias and by its full ID. Keep the actual
+  // selected key for tuning and checkmarks, then prefer a favorite over the first matching row.
+  const rows = new Map<string, ModelChoice>();
+  const rank = (m: ModelChoice) => m.key === selectedKey ? 2 : favorites.includes(m.key) ? 1 : 0;
+  for (const m of matches) {
+    if (!query && active !== "all" && m.agent !== active) continue;
+    const key = m.custom ? m.key : JSON.stringify([m.agent, m.label.trim().toLowerCase()]);
+    const prior = rows.get(key);
+    if (!prior || rank(m) > rank(prior)) rows.set(key, m);
+  }
+  const scoped = [...rows.values()];
   // Keep the opening choice near the top without moving a row out from under a click.
   const first = scoped.findIndex(m => m.key === openingKey);
   if (first > 0) scoped.unshift(...scoped.splice(first, 1));
