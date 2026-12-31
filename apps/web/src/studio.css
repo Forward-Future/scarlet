@@ -1065,6 +1065,10 @@
   > :not(:first-child, dialog, fieldset), > fieldset > :not(:first-child, dialog) { grid-column: 2; min-width: 0; margin: 0; }
 }
 .settings-page .transcription-heading { gap: 14px; }
+.settings-page[data-section="connectors"] .card > :first-child :is(.btn-primary, .btn-ghost) { width: 160px; max-width: 100%; }
+@container (max-width: 410px) {
+  .settings-page[data-section="connectors"] .card > :first-child > :is(button, div:last-child:not(.transcription-heading)) { margin-left: var(--setting-indent); }
+}
 .settings-page .learning-preferences .transcription-header { grid-template-columns: minmax(0, 1fr) auto; }
 /* Beside a title and two lines or more, the icon stays level with the title's block instead of floating halfway down. */
 .settings-page .transcription-heading:has(p) { align-items: flex-start; }

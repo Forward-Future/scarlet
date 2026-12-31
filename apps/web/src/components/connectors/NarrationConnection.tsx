@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { NarrationConnection as Status, NarrationPage } from "@scarlet/shared";
 import { errorMessage, IS_MOCK, localRequest } from "../../lib/client";
+import { ConnectionState } from "./ConnectionState";
 import { trackSave } from "../../lib/pendingSaves";
 import { PreferenceSelect } from "../ui/PreferenceSelect";
 import { ConfirmDialog, InlineError, Spinner, Toggle } from "../ui/primitives";
@@ -87,7 +88,7 @@ export function NarrationConnection() {
   const nameless = (page: NarrationPage | undefined, id: string | undefined, words: string, loading = busy) =>
     id && !named(page, id) ? loading ? "Loading…" : words : undefined;
 
-  return <section className="card space-y-4 p-5" aria-label="ElevenLabs narration">
+  return <section className="card transcription-preferences" aria-label="ElevenLabs narration">
     <div className="flex items-center gap-3 flex-wrap">
       <div className="transcription-heading min-w-0 flex-1 basis-48">
         <span className="transcription-glyph" aria-hidden><svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor">
@@ -103,6 +104,9 @@ export function NarrationConnection() {
         : status.connected ? <button type="button" className="btn-ghost" disabled={busy} onClick={() => setAsking(true)}>Disconnect</button>
         : !editing && <button type="button" className="btn-primary" onClick={() => setEditing(true)}>Connect ElevenLabs</button>}
     </div>
+    {!IS_MOCK && status && !editing && <div className="transcription-status text-muted">
+      <ConnectionState connected={status.connected} />
+    </div>}
     {editing && <form className="space-y-3" onSubmit={event => {
       event.preventDefault();
       const input = event.currentTarget.elements.namedItem("key") as HTMLInputElement;
