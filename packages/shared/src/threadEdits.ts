@@ -133,10 +133,15 @@ export function adjustmentReview(prior?: Pick<Change, "skipManualReview"> | null
   return prior?.skipManualReview === "adjustments" || prior?.skipManualReview === "both" ? { skipManualReview: "adjustments" } : {};
 }
 
+// A saved pass can omit the author. Only a known human working outside a task made a hand adjustment.
+function isHandAdjustment(change: Change): boolean {
+  return !change.taskId && change.author?.type === "human";
+}
+
 // Other conversations that flagged this edit see the saved change without its owning task.
 function skipsAutomaticReview(change: Change): boolean {
   return change.skipManualReview === "both" || change.skipManualReview === "revision" ||
-    (change.skipManualReview === "adjustments" && !change.taskId && change.author.type === "human");
+    (change.skipManualReview === "adjustments" && isHandAdjustment(change));
 }
 
 /** Why a revision asks for a look when Scarlet gave it no reason of its own. */
@@ -831,7 +836,7 @@ export function* savedEditSteps(thread: Pick<Thread, "changes"> & Partial<Pick<T
     // return just the new result without naming the earlier edit, including cuts read from the footage.
     const revision = change.taskId && !change.rejects && !change.appliedReview && !change.approvedSpots
       ? revisions.get(change.taskId) : undefined;
-    const adjustment = change.author.type === "human" && !change.taskId && !rejects(change);
+    const adjustment = isHandAdjustment(change) && !rejects(change);
     const skipReview = skipsAutomaticReview(change);
     const manualReplacement = !skipReview && (!!revision || adjustment);
     const unlinked = revision && !entries.some(e => e.replaces);
