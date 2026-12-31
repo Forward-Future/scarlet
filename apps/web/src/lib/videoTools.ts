@@ -28,16 +28,21 @@ export function finishVideoSetup(ready: boolean) {
 
 let check: Promise<void> | undefined;
 
-export function checkVideoTools() {
+export function checkVideoTools(onboarding = false) {
   if (useVideoTools.getState().installing) return;
   if (check) return check;
   useVideoTools.setState({ checking: true });
   const current = desktop.ffmpegStatus().then(status => {
     if (check !== current) return;
-    useVideoTools.setState({ status, error: "" });
+    const previous = useVideoTools.getState();
+    const installError = previous.status?.canInstall && !previous.status.installed ? previous.error : "";
+    const missing = !status.installed && status.canInstall;
+    useVideoTools.setState({ status, error: missing ? installError : "" });
+    // Reopening Projects or Settings after a failed download must leave Retry available.
+    if (missing && !installError) void installVideoTools(onboarding);
     if (status.installed) finishVideoSetup(true);
   }).catch(e => {
-    if (check === current) useVideoTools.setState({ status: null, error: errorMessage(e) });
+    if (check === current) useVideoTools.setState({ status: null, error: errorMessage(e) || "Couldn’t check FFmpeg." });
   }).finally(() => {
     if (check === current) {
       check = undefined;
@@ -53,7 +58,7 @@ export async function requireVideoTools(onboarding = false): Promise<boolean> {
   if (!isDesktop() || IS_MOCK) return true;
   const previous = useVideoTools.getState();
   if (previous.waiting) return previous.waiting.ready;
-  if (!previous.installing && (!previous.status || previous.checking)) await checkVideoTools();
+  if (!previous.installing && ((!previous.status && !previous.error) || previous.checking)) await checkVideoTools(onboarding);
   const { status, waiting } = useVideoTools.getState();
   if (status?.installed) return true;
   if (waiting) return waiting.ready;
@@ -76,7 +81,7 @@ export async function installVideoTools(onboarding: boolean) {
     if (status.installed) finishVideoSetup(true);
   } catch (e) {
     if (onboarding) recordOnboarding("video_tools_install_failed");
-    useVideoTools.setState({ error: errorMessage(e) });
+    useVideoTools.setState({ error: errorMessage(e) || "Couldn’t install FFmpeg." });
   } finally {
     useVideoTools.setState({ installing: false });
   }
