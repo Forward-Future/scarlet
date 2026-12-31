@@ -10,6 +10,8 @@ Settings → General → Review bar turns the scrubber into one white line acros
 
 With the review bar enabled, Scarlet remembers what played in the current video on this computer, including in full screen. Scrubbing, jumping, original files and Before don't count. Leave red marks in place until the editor sends a message. A successful send clears only the parts watched up to that press, including cuts played through. New edits show red again where they change the video. Watching never makes a Keep decision or resolves a question.
 
+When the video updates, keep the red marks steady until the new positions are ready, then replace them together (2026-12-31). Scrubbing still works while the bar updates. An old mark can’t open an edit on the new video.
+
 The existing review interactions below apply to the new line. Where they refer to a red dot, the entire red span or cut tick is now clickable. Undo only brings back marks that still need watching.
 
 Hover shows a steady frame with the time below it, plus a count of nearby edits or cuts and a B-roll label when present. Both fit together without shifting the frame. Click a red dot to open the nearest edit there, or click elsewhere to seek. Dragging anywhere, including from red, scrubs without opening a card or changing the zoom. Playback resumes on release if it was playing. For an edit awaiting review, Keep clears just that decision’s red marks. A red dot for an edit in Done opens the same actions as its row, without Keep (2026-12-29). Undo puts them back. A new revision needs its own review.

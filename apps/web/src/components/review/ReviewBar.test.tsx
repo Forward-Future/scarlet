@@ -282,6 +282,24 @@ it.each([false, true])("restores the transport after scrubbing with playback ini
   }
 });
 
+it("swaps red marks together across overlapping refreshes without activating partial results", async () => {
+  const positions = () => [...host.querySelectorAll<HTMLElement>(".review-bar-dot")].map(dot => dot.style.left);
+  await render({ version: "first" });
+  await render({ version: "second", locating: true, marks: [] });
+  const next = [{ kind: "edit" as const, start: 60, end: 80, label: "Title", open: openOther }];
+  await render({ version: "third", locating: true, marks: next });
+  expect(positions()).toEqual(["200px", "252.5px"]);
+  usePlayerStore.getState().setTime(65);
+  await key("Enter");
+  await pointer("pointermove", 650);
+  expect(host.querySelector(".review-bar-note")).toBeNull();
+  expect(openOther).not.toHaveBeenCalled();
+  await render({ version: "third", marks: next });
+  expect(positions()).toEqual(["600px"]);
+  await key("Enter");
+  expect(openOther).toHaveBeenCalledOnce();
+});
+
 it("does not open a retired cut if a decision arrives between press and release", async () => {
   await render();
   await pointer("pointerdown", 250);

@@ -86,7 +86,7 @@ export interface OpenPass {
 export type HoveredReviewRow = { threadId: string; editKey?: string; call?: number };
 /** `state`: amber while it asks for a look, filled once kept, as its row in the chat says. */
 type ReviewMarker = { edit: ThreadEdit; state?: "check" | "kept" };
-export type LocatedReview = { head: string | null; markers: ReviewMarker[] };
+export type LocatedReview = { head: string | null; markers: ReviewMarker[]; locating?: boolean };
 export type ReportReviewMarkers = (threadId: string, review?: LocatedReview) => void;
 
 export interface ChatActions {

@@ -192,6 +192,7 @@ interface PreviewProps {
     reviewHistory?: ReviewHistory;
     /** Only show review marks on the working video's clock. Every preview has a scrubber. */
     reviewMarks?: ReviewBarMark[];
+    locatingReviewMarks?: boolean;
     expandedCut?: ExpandedCut };
   /**
    * Play this rendered version instead, through `clock`, while everything on screen stays on the version shown.
@@ -1184,7 +1185,8 @@ export function CutPreview({ threadView, workingCache, draftVersion, draft, draf
         {/* Keep the overview's preview decoder outside the monitor and independent of the zoomed timeline. */}
         {hasPreview &&
           <ReviewBar key={timelineSubject} version={workingOverview ? shownCut.timeline?.version : source?.id ?? draftVersion}
-            marks={expanded || source ? undefined : unseenMarks} duration={overviewDuration} timeAt={simple.displayClock?.toDisplay}
+            marks={expanded || source ? undefined : unseenMarks} locating={simple.locatingReviewMarks}
+            duration={overviewDuration} timeAt={simple.displayClock?.toDisplay}
             frameAt={workingOverview ? overviewFrame : frameAt} hoverVideo={simple.displayClock ? undefined : hoverVideo}
             assetColor={assetColor} fps={fps} onSeek={t => seekFull(overviewTime(t))} onSelectTime={t => selectTime(overviewTime(t))}
             onScrubStart={scrubStart} />}
