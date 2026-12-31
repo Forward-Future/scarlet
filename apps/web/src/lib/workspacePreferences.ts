@@ -8,7 +8,7 @@ const exact = new Set([
   "captionFormat", "conversationsWidth", "exportQuality", "exportStarShown", "firstEditHint",
   "firstEditResultDismissed", "interfaceZoom", "lastPlace", "lastProject", "modelPicker.v1", "newProjectDevice", "playerMuted",
   "projectDeviceFilter", "projectTabs", "projectView", "reviewBarAssetColor", "reviewGraphics", "revisionNotices.v1",
-  "sdrPreview", "showReviewBar",
+  "sdrPreview", "showProjectTabs", "showReviewBar",
   "signInLater", "simpleTranscriptWidth", "skillSuggestionsDismissed", "speedUpRate",
 ]);
 const scoped = [

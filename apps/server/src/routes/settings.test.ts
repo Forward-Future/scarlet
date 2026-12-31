@@ -201,12 +201,12 @@ it("falls back to a working whisper-cli on PATH when a dev checkout only has a z
 
 it("loads cleanly and strips retired alpha feature switches saved by earlier builds", async () => {
   app.ctx.db.prepare("INSERT OR REPLACE INTO settings (id, json) VALUES (1, ?)").run(
-    JSON.stringify({ alphaFeatures: { transitions: true, versions: true, unifiedReview: false } }),
+    JSON.stringify({ alphaFeatures: { transitions: true, versions: true, unifiedReview: false, projectTabs: false } }),
   );
   const res = await app.app.request("/api/settings", { headers: { Authorization: `Bearer ${accessToken(app.ctx)}` } });
   expect(res.status).toBe(200);
   const body = (await res.json()) as { settings: ServerSettings };
-  expect(body.settings.alphaFeatures).toEqual({ learnFromVideos: false, projectTabs: false });
+  expect(body.settings.alphaFeatures).toEqual({ learnFromVideos: false });
 });
 
 it("enables prompt suggestions for new and existing libraries and remembers an explicit opt-out", async () => {
@@ -219,17 +219,13 @@ it("enables prompt suggestions for new and existing libraries and remembers an e
   expect((await save({ promptSuggestions: true })).settings.promptSuggestions).toBe(true);
 });
 
-it("defaults project tabs and learning to off and preserves independent alpha choices", async () => {
-  expect(app.ctx.settings().alphaFeatures).toEqual({ learnFromVideos: false, projectTabs: false });
+it("keeps learning off by default and remembers the choice across other changes", async () => {
+  expect(app.ctx.settings().alphaFeatures).toEqual({ learnFromVideos: false });
   expect((await save({ alphaFeatures: { learnFromVideos: true } })).status).toBe(200);
   await save({ transcription: { language: "fr" } });
-  expect(app.ctx.settings().alphaFeatures).toEqual({ learnFromVideos: true, projectTabs: false });
-  await save({ alphaFeatures: { projectTabs: true } });
-  expect(app.ctx.settings().alphaFeatures).toEqual({ learnFromVideos: true, projectTabs: true });
+  expect(app.ctx.settings().alphaFeatures).toEqual({ learnFromVideos: true });
   await save({ alphaFeatures: { learnFromVideos: false } });
-  expect(app.ctx.settings().alphaFeatures).toEqual({ learnFromVideos: false, projectTabs: true });
-  await save({ alphaFeatures: { projectTabs: false } });
-  expect(app.ctx.settings().alphaFeatures).toEqual({ learnFromVideos: false, projectTabs: false });
+  expect(app.ctx.settings().alphaFeatures).toEqual({ learnFromVideos: false });
 });
 
 it("counts real human editing requests across projects, excluding pre-seeded sample and background tasks", async () => {
@@ -273,7 +269,7 @@ it("preserves every engine preference when the library is closed and reopened", 
     taskModelConfigurations: [{ id: "abcdefghijkl", name: "Draft", settings: {
       listening: "off", watching: "auto", imageGeneration: "test:images", taskModels: [],
     } }],
-    mediaStorage: "copy", remoteVideoFolders: [dataDir], alphaFeatures: { learnFromVideos: true, projectTabs: true },
+    mediaStorage: "copy", remoteVideoFolders: [dataDir], alphaFeatures: { learnFromVideos: true },
   } satisfies Required<ServerSettings>;
   const saved = await save(choices);
   expect(saved.status).toBe(200);

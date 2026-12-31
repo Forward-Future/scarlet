@@ -22,6 +22,7 @@ import { LinkedDevicesSettings } from "../components/shell/LinkedDevicesSettings
 import { LocalModelNotice, TranscriptionGuide, useLocalModelStatus, useNeedsCrisperSetup } from "../components/shell/LocalModelNotice";
 import { PreferenceSelect } from "../components/ui/PreferenceSelect";
 import { InterfaceZoomSettings } from "../components/shell/InterfaceZoomSettings";
+import { ProjectTabsSettings } from "../components/shell/ProjectTabsSettings";
 import { ReviewBarSettings } from "../components/shell/ReviewBarSettings";
 import { TranscriptionLanguageHints } from "../components/shell/TranscriptionLanguageHints";
 import { RequestsAtOnceSettings } from "../components/shell/RequestsAtOnce";
@@ -772,6 +773,7 @@ export function SettingsPage() {
             {tab === "general" && (
               <div className="general-settings">
                 <InterfaceZoomSettings />
+                <ProjectTabsSettings />
                 <SettingsCards height={630}>
                   <SettingsRevision.Provider value={revision}>
                     <TalkingToYouSettings />
