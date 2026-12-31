@@ -120,6 +120,10 @@ it("sets a persistent default for new projects with the full model selector and 
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const hosts = useHostsStore.getState(), prefs = useModelPreferences.getState(), ui = useUiStore.getState();
   const host = buildDb().hosts[0]!;
+  const update = vi.spyOn(api, "updateSettings").mockImplementation(async patch => ({
+    settings: { ...buildDb().settings, ...patch } as ServerSettings,
+  }));
+  onTestFinished(() => { update.mockRestore(); });
   const previous = { agent: "claude", model: "opus" } as const;
   const local = { agent: "ollama", model: "qwen3:8b" } as const;
   const claude = {
@@ -161,6 +165,7 @@ it("sets a persistent default for new projects with the full model selector and 
     await act(() => fast.click());
     expect(useModelPreferences.getState().defaultProjectModel).toEqual({ agent: "claude", model: "opus", effort: "low", serviceTier: "fast" });
     expect(useUiStore.getState().agent).toEqual(previous);
+    expect(update).toHaveBeenLastCalledWith({ defaultProjectModel: useModelPreferences.getState().defaultProjectModel });
     // Switching to All lists every visible provider's models; choosing Ollama persists cleanly.
     const allBtn = [...dialog()!.querySelectorAll<HTMLButtonElement>('[aria-label="Providers"] button')].find(b => b.textContent === "All")!;
     await act(() => allBtn.click());

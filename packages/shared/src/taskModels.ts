@@ -2,7 +2,7 @@
  * Task models: kinds of work the editor gives to a model of their choosing (Settings → Models). The model running a
  * request hands each piece of such work to that model (`hand_off`), and its edits join the request.
  */
-import { contentHash } from "@scarlet/timeline";
+import { contentHash, type ChatModel } from "@scarlet/timeline";
 import { z } from "zod/v3";
 import { AgentEffort, AgentOptionId, ModelTuning } from "./agents.js";
 
@@ -62,10 +62,11 @@ export const TaskModelConfiguration = z.object({
 export type TaskModelConfiguration = z.infer<typeof TaskModelConfiguration>;
 
 /** A sync report confirms both current choices and all saved configurations, regardless of their display order. */
-export function taskModelRevision({ listening, watching, imageGeneration, taskModels, taskModelConfigurations }: TaskModelChoices & {
+export function taskModelRevision({ defaultProjectModel, listening, watching, imageGeneration, taskModels, taskModelConfigurations }: TaskModelChoices & {
+  defaultProjectModel?: ChatModel;
   taskModelConfigurations?: TaskModelConfiguration[];
 }): string {
-  const choices = { listening, watching, imageGeneration, taskModels };
+  const choices = { ...(defaultProjectModel && { defaultProjectModel }), listening, watching, imageGeneration, taskModels };
   if (!taskModelConfigurations?.length) return contentHash(choices);
   const sorted = [...taskModelConfigurations].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
   return contentHash({ ...choices, taskModelConfigurations: sorted });

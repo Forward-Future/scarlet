@@ -4,7 +4,7 @@ import { conflict } from "../errors.js";
 
 /** Settings are a single JSON row; zod defaults fill anything missing. */
 const DEFAULT_SETTINGS_INPUT = { transcription: {}, render: {} };
-const TASK_MODEL_KEYS = ["listening", "watching", "imageGeneration", "taskModels", "taskModelConfigurations"] as const;
+const TASK_MODEL_KEYS = ["defaultProjectModel", "listening", "watching", "imageGeneration", "taskModels", "taskModelConfigurations"] as const;
 
 type LocalProvider = "whispercpp" | "none";
 export type DefaultProvider = LocalProvider | (() => LocalProvider);
@@ -20,7 +20,7 @@ export function deepMerge(base: Record<string, unknown>, patch: Record<string, u
       continue;
     }
     // Each picker saves a complete choice. An omitted option returns to the provider default.
-    const cur = k === "listening" || k === "watching" || k === "imageGeneration" ? undefined : out[k];
+    const cur = k === "defaultProjectModel" || k === "listening" || k === "watching" || k === "imageGeneration" ? undefined : out[k];
     if (v && typeof v === "object" && !Array.isArray(v) && cur && typeof cur === "object" && !Array.isArray(cur)) {
       out[k] = deepMerge(cur as Record<string, unknown>, v as Record<string, unknown>);
     } else {
@@ -53,6 +53,7 @@ function forStorage(raw: string | undefined, previous: ServerSettings, merged: S
   for (const key of TASK_MODEL_KEYS) {
     if (patch[key] === undefined && original[key] != null) stored[key] = original[key];
   }
+  if (patch.defaultProjectModel === null) delete stored.defaultProjectModel;
   if (patch.taskModelConfigurations === null) delete stored.taskModelConfigurations;
   // Older releases sharing this library treat every task as a hand-off and accept only 20.
   // Keep the automatic reviewer outside that list on disk so they can still read and save settings.
@@ -65,7 +66,7 @@ function forStorage(raw: string | undefined, previous: ServerSettings, merged: S
 
 export class SettingsRepo {
   /** When linking is available, record model revisions in the same transaction as the choices. */
-  onTaskModelsChanged?: (previous: ServerSettings, next: ServerSettings) => void;
+  onTaskModelsChanged?: (previous: ServerSettings, next: ServerSettings, initial: boolean) => void;
   private cache: ServerSettings | null = null;
   private raw?: string;
   private revision = 0;
@@ -148,6 +149,9 @@ export class SettingsRepo {
   update(patch: Record<string, unknown>, check?: (next: ServerSettings, previous: ServerSettings) => void): ServerSettings {
     this.db.savepoint(() => {
       const previous = this.get();
+      // Import the old desktop preference once, without overwriting a linked choice that arrived during startup.
+      const initial = "initialProjectModel" in patch && !("defaultProjectModel" in patch);
+      if (initial && !previous.defaultProjectModel) patch = { ...patch, defaultProjectModel: patch.initialProjectModel };
       // A number of render jobs the editor saves is theirs; until then the engine sizes it to the computer. A patch that
       // only repeats the saved number (a form sending the whole section back) chooses nothing.
       const render = patch.render as Record<string, unknown> | undefined;
@@ -161,7 +165,7 @@ export class SettingsRepo {
       if (this.raw === undefined) this.db.prepare("INSERT INTO settings (id, json) VALUES (1, ?)").run(JSON.stringify(previous));
       this.db.prepare("UPDATE settings SET json = ? WHERE id = 1").run(JSON.stringify(forStorage(this.raw, previous, merged, patch)));
       if (this.onTaskModelsChanged && TASK_MODEL_KEYS.some(key => key in patch)) {
-        this.onTaskModelsChanged(previous, this.get());
+        this.onTaskModelsChanged(previous, this.get(), initial);
       }
     });
     return this.get();

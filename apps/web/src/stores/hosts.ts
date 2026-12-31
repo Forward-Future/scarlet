@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { AGENT_LABEL, agentCapabilities, compareVersions, CUSTOM_MODEL_HARNESS, isAgentConfiguredOnHost, type AgentAvailability, type AgentHost, type AgentId, type ModelOptions, type ServerSettings, type SubscriptionQuota } from "@scarlet/shared";
 import { activeDevice, errorMessage, IS_MOCK, localApi } from "../lib/client";
-import { readSettings } from "../lib/settingsSaves";
+import { readSettings, saveSettings } from "../lib/settingsSaves";
 import { computerApi, sameComputer, showsThisComputer } from "../lib/computerApi";
 import { desktop, isDesktop } from "../lib/desktop";
 import { changedDuringLoad } from "./changedDuringLoad";
@@ -166,8 +166,22 @@ export const useHostsStore = create<HostsState>((set, get) => {
     const current = sameComputer();
     // An older host scan or picker read must not bring back warnings after a refresh or a saved change.
     try {
-      const result = await readSettings();
-      if (current() && id === settingsReadId && result?.settings) get().applyModelSettings(result.settings);
+      const prefs = useModelPreferences.getState();
+      const { settings } = await readSettings();
+      if (!current() || id !== settingsReadId || !settings) return;
+      get().applyModelSettings(settings);
+      // Only this desktop owns its cached default. Never import it into a remote project's engine.
+      if (activeDevice && !showsThisComputer()) return;
+      const cached = prefs.defaultProjectModel;
+      if (useModelPreferences.getState().defaultProjectModel !== cached) return;
+      if (settings.defaultProjectModel) {
+        prefs.setDefaultProjectModel(settings.defaultProjectModel);
+      } else if (cached) {
+        const saved = await saveSettings({ initialProjectModel: cached });
+        if (current() && useModelPreferences.getState().defaultProjectModel === cached && saved.settings.defaultProjectModel) {
+          prefs.setDefaultProjectModel(saved.settings.defaultProjectModel);
+        }
+      }
     } catch { /* Keep the last known choices if the computer did not answer. */ }
   },
   refreshModels() {
