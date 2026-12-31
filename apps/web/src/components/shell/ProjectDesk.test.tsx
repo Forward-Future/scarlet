@@ -1090,8 +1090,6 @@ it("puts back the tab just closed when the editor goes to Settings before the ne
 
 it("refreshes local tabs while the linked catalog waits for reconnection", async () => {
   computer.active = "11111111-2222-3333-4444-555555555555";
-  const { settings } = await api.settings();
-  vi.spyOn(api, "settings").mockResolvedValue({ settings: { ...settings, alphaFeatures: { ...settings.alphaFeatures, projectTabs: true } } });
   const { projects: [first] } = await api.projects();
   useUiStore.setState({ wsStatus: "closed" });
   const remote = vi.fn().mockResolvedValue(undefined);
