@@ -1107,3 +1107,21 @@ it("puts back the tab just closed when the editor goes to Settings before the ne
   expect(loadTabs().tabs.map(t => t.id)).toEqual([first.id, second.id]);
   expect(selected()).toBe(0);
 });
+
+it("refreshes local tabs while the linked catalog waits for reconnection", async () => {
+  computer.active = "11111111-2222-3333-4444-555555555555";
+  const { settings } = await api.settings();
+  vi.spyOn(api, "settings").mockResolvedValue({ settings: { ...settings, alphaFeatures: { ...settings.alphaFeatures, projectTabs: true } } });
+  const { projects: [first] } = await api.projects();
+  useUiStore.setState({ wsStatus: "closed" });
+  const remote = vi.fn().mockResolvedValue(undefined);
+  useProjectStore.setState({ loadList: remote });
+  const local = vi.spyOn(api, "projects");
+  await renderDesk(first!.id);
+  local.mockClear();
+  await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+  expect(local).toHaveBeenCalled();
+  expect(remote).not.toHaveBeenCalled();
+  await act(async () => useUiStore.setState({ wsStatus: "open" }));
+  expect(remote).toHaveBeenCalledOnce();
+});
