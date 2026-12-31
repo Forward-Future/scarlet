@@ -281,6 +281,7 @@ it("accepts only fixed usage checkpoints, respects opt-out and never relays extr
   const checkpoints = [
     { event: "onboarding.progress", step: "shown" },
     { event: "onboarding.progress", step: "sign_in_failed" },
+    { event: "onboarding.progress", step: "sign_in_failed", provider: "codex", failureReason: "callback_in_use" },
     { event: "onboarding.progress", step: "video_tools_install_failed" },
     { event: "onboarding.progress", step: "sample_import_cancelled" },
     { event: "edit.previewed" },
@@ -298,6 +299,10 @@ it("accepts only fixed usage checkpoints, respects opt-out and never relays extr
     { event: "private words" }, { event: "export.started" }, { event: "export.started", route: "private words" },
     { event: "export.saved", route: "youtube" }, { event: "edit.previewed", time: 30 },
     { event: "onboarding.progress", step: "signed_in", account: "private words" },
+    { event: "onboarding.progress", step: "signed_in", provider: "claude", failureReason: "timeout" },
+    { event: "onboarding.progress", step: "sign_in_failed", provider: "private words", failureReason: "timeout" },
+    { event: "onboarding.progress", step: "sign_in_failed", provider: "claude", failureReason: "private words" },
+    { event: "onboarding.progress", step: "sign_in_failed", provider: "gemini", failureReason: "network", message: "private words" },
     { event: "onboarding.progress", step: "private words" }, { event: "onboarding.progress", route: "render" },
     { event: "export.opened", step: "shown" }, { event: "export.saved", route: "render", path: "private words" },
     { event: "export.save_failed", route: "render", failureReason: "private words" },

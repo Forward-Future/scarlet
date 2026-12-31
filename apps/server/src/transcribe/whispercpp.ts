@@ -10,7 +10,7 @@ import { extractWav, FfmpegError, run } from "../render/ffmpeg.js";
 import { decodedRecording } from "../services/recordingAudio.js";
 import { isPcmMonoWav, readWavDataLayout } from "../util.js";
 import { SAMPLE_RATE } from "./ctcAlign.js";
-import { localWorkerCrash } from "./workerFailure.js";
+import { localWorkerFailure, retryableDecodeFailure } from "./workerFailure.js";
 import { clip } from "../logText.js";
 import { crisperWorker } from "./crisperWorker.js";
 import { dictationPrompt } from "./dictationHints.js";
@@ -210,11 +210,23 @@ export class WhisperCppProvider implements TranscriptionProvider {
     }
     const wav = input.keepWavAt ?? join(input.tmpDir, newId("wcpp") + ".wav");
     try {
-      await extractWav(input.path, wav, {
-        signal: input.signal,
-        audio: input.audio,
-        onCutShort: input.onCutShort,
+      // A decoder crash happens before Whisper's own recovery can help. Retry just the decode, replacing
+      // any partial WAV. Only the successful attempt can tell us whether the recording was cut short.
+      let cutShort = false;
+      const decode = (singleThread: boolean) => extractWav(input.path, wav, {
+        signal: input.signal, audio: input.audio, singleThread,
+        onCutShort: input.onCutShort && (() => { cutShort = true; }),
       });
+      try {
+        await decode(false);
+      } catch (error) {
+        input.signal?.throwIfAborted();
+        if (!input.checkpoint || !retryableDecodeFailure(error)) throw error;
+        this.opts.log?.("[transcribe] The audio decoder stopped. Trying the same track again with one thread.");
+        cutShort = false;
+        await decode(true);
+      }
+      if (cutShort) input.onCutShort?.();
       if (input.checkpoint) return await this.transcribeChunks(wav, input, input.checkpoint);
       const decoded = performance.now();
       const { result, build } = await this.recognize(wav, input.tmpDir, input.signal, input.language, prompt, input.onProgress, input.preview ? "preview" : input.dictation, input.onHold);
@@ -412,7 +424,7 @@ export class WhisperCppProvider implements TranscriptionProvider {
     } catch (error) {
       signal?.throwIfAborted();
       // A broken input, a missing model, or a full disk won't improve on CPU.
-      if (!localWorkerCrash(error)) throw error;
+      if (localWorkerFailure(error) !== "crashed") throw error;
       this.opts.log?.(portable
         ? "[whisper] The optimized Linux worker stopped. Trying this audio on the portable CPU build."
         : "[whisper] The Mac transcription worker stopped. Trying this audio on the CPU.");
@@ -489,13 +501,14 @@ export class WhisperCppProvider implements TranscriptionProvider {
         await once(threads);
       } catch (error) {
         signal?.throwIfAborted();
-        // Windows already fell through to the bundled CPU build (or has no Vulkan build).
-        // Give a crashed parallel reader one isolated, single-threaded attempt with the same weights.
-        if (!this.opts.serve || script || binary !== this.opts.binary || !/\.exe$/i.test(binary)
-          || threads <= 1 || !localWorkerCrash(error)) throw error;
+        // The Mac's CPU fallback uses the same executable as Metal. If that process also dies by
+        // signal, give it the same isolated, single-threaded attempt as the bundled Windows CPU build.
+        const cpuStopped = cpu && error instanceof FfmpegError && /exited with (?:signal|code null)/i.test(error.message);
+        if (!this.opts.serve || script || binary !== this.opts.binary || !(cpuStopped || /\.exe$/i.test(binary))
+          || threads <= 1 || localWorkerFailure(error) !== "crashed") throw error;
         await rm(base + ".json", { force: true });
         signal?.throwIfAborted();
-        this.opts.log?.("[whisper] The Windows CPU worker stopped. Trying this audio with one thread.");
+        this.opts.log?.("[whisper] The CPU worker stopped. Trying this audio with one thread.");
         await once(1);
       }
       const result = await this.readRun(base);

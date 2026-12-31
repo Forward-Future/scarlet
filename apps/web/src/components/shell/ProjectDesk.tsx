@@ -36,6 +36,7 @@ function useCatalog(enabled: boolean, tabs: ProjectTab[]) {
   const { view, peers } = useDeviceList(enabled);
   const [local, setLocal] = useState<ProjectSummary[]>();
   const device = activeDevice;
+  const offline = useUiStore(s => !!device && s.wsStatus !== "open");
   // A linked catalog can be stale. Only the owning computer can confirm a missing tab.
   useEffect(() => {
     if (!enabled) return;
@@ -57,7 +58,8 @@ function useCatalog(enabled: boolean, tabs: ProjectTab[]) {
     let live = true;
     const refresh = () => {
       if (document.hidden) return;
-      void useProjectStore.getState().loadList();
+      // The connection already retries. Keep local tabs current without probing an offline project host.
+      if (!offline) void useProjectStore.getState().loadList();
       if (device) void clientForDevice().projects().then(data => {
         if (live) setLocal(data.projects);
       }).catch(() => { /* Keep the last local list while reconnecting. */ });
@@ -70,7 +72,7 @@ function useCatalog(enabled: boolean, tabs: ProjectTab[]) {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [enabled, device]);
+  }, [enabled, device, offline]);
   return useMemo(() => {
     if (!list) return new Map<string, ProjectTab>();
     const entries = list.map(p => projectTab(p, device || undefined));

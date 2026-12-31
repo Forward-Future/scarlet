@@ -191,6 +191,23 @@ fn prepare_workspace(windows: bool, mut ensure: impl FnMut() -> Result<()>, wait
     ensure()
 }
 
+/// A Windows installer moves the old engine away before putting the new one in place.
+/// Wait off the UI thread for that same installation, never search for another copy.
+async fn resolve_at_start(
+    mut resolve: impl FnMut() -> Result<EngineLaunch>,
+    delays_ms: &[u64],
+    over: impl Fn() -> bool,
+) -> Option<Result<EngineLaunch>> {
+    let mut launch = resolve();
+    for delay in delays_ms {
+        if launch.is_ok() { break; }
+        tokio::time::sleep(Duration::from_millis(*delay)).await;
+        if over() { return None; }
+        launch = resolve();
+    }
+    Some(launch)
+}
+
 /// How often Scarlet looks for a library whose drive is away.
 const LIBRARY_CHECK: Duration = Duration::from_secs(2);
 
@@ -361,29 +378,40 @@ impl EngineManager {
             return; // already running
         }
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        let launch = match resolve_engine_launch(&self.paths.home, self.paths.resource_dir.as_deref()) {
-            Ok(l) => l,
-            Err(e) => {
-                log::error!("engine: cannot start, no engine to run: {e:#}");
-                self.update(|s| {
-                    s.state = "error".into();
-                    s.error = Some(e.to_string());
-                });
-                self.stopped.store(true, Ordering::SeqCst);
-                return;
-            }
-        };
         self.update(|s| {
             s.state = "starting".into();
             s.url = None;
             s.token = None;
             s.error = None;
-            s.engine = Some(launch.describe());
-            s.engine_kind = Some(launch.kind.clone());
+            s.engine = None;
+            s.engine_kind = None;
             s.engine_version = None;
         });
         let me = self.clone();
         tauri::async_runtime::spawn(async move {
+            let delays: &[u64] = if cfg!(windows) && !tauri::is_dev() { &[200, 500, 1000, 2000] } else { &[] };
+            let Some(launch) = resolve_at_start(
+                || resolve_engine_launch(&me.paths.home, me.paths.resource_dir.as_deref()),
+                delays,
+                || me.superseded(generation),
+            ).await else { return };
+            if me.superseded(generation) { return; }
+            let launch = match launch {
+                Ok(launch) => launch,
+                Err(e) => {
+                    log::error!("engine: cannot start, no engine to run: {e:#}");
+                    me.update_if_current(generation, |s| {
+                        s.state = "error".into();
+                        s.error = Some(e.to_string());
+                        me.stopped.store(true, Ordering::SeqCst);
+                    });
+                    return;
+                }
+            };
+            me.update_if_current(generation, |s| {
+                s.engine = Some(launch.describe());
+                s.engine_kind = Some(launch.kind.clone());
+            });
             let failed = |error: &anyhow::Error| {
                 let os_code = error_os_code(error);
                 let code = os_code.map(|c| format!(" code={c}")).unwrap_or_default();
@@ -998,6 +1026,25 @@ mod tests {
         if result.is_err() { kill_group(pid).await; }
         reader.await.unwrap();
         assert!(matches!(result, Ok(None)), "the startup handshake waited for the dead engine's media helper");
+    }
+
+    #[tokio::test]
+    async fn retries_an_engine_being_installed_until_it_appears_or_the_start_is_over() {
+        let mut attempts = 0;
+        let launch = resolve_at_start(|| {
+            attempts += 1;
+            if attempts < 3 { return Err(anyhow!("missing")); }
+            Ok(EngineLaunch { program: "engine".into(), prefix_args: vec![], kind: "sidecar".into() })
+        }, &[0; 4], || false).await.unwrap().unwrap();
+        assert_eq!(launch.kind, "sidecar");
+        assert_eq!(attempts, 3);
+        for (delays, over, expected) in [(vec![], false, 1), (vec![0; 4], false, 5), (vec![0; 4], true, 1)] {
+            let mut calls = 0;
+            let failed = resolve_at_start(|| { calls += 1; Err(anyhow!("missing")) }, &delays, || over).await;
+            assert_eq!(calls, expected);
+            assert_eq!(failed.is_none(), over);
+            if let Some(result) = failed { assert_eq!(result.unwrap_err().to_string(), "missing"); }
+        }
     }
 
     #[test]
