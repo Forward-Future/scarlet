@@ -1,4 +1,4 @@
-import { changeEdits, cutTook, collapsedSweep, editPlacedClips, playsSame, unlistedTodoMarkers, unlistedTodos, type EditRef, type User } from "@scarlet/shared";
+import { adjustmentReview, changeEdits, cutTook, collapsedSweep, editPlacedClips, playsSame, unlistedTodoMarkers, unlistedTodos, type EditRef, type User } from "@scarlet/shared";
 import { adjustCut, adjustEdit, applyOps, clipEnd, cutAdjustBounds, diffTimelines, editAdjustmentClipIds, followLooks, frameAligned, HistoryConflict, historyLineage, laidByUndone, mainFootage, makeTimeMap, mergeSave, newId, OpError, planRevert, playedAtJoin, playsAsBefore, putBackCut, putBackLooks, putBackMarkers, putBackSplit, removedJoins, sameClock, sameContent, sameLook, sourceAt, subtractRanges, timelineDuration, undoneSince, unplayedRanges, withoutUndone, type Change, type Clip, type CutNeighbours, type Project, type TimeRange, type Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
@@ -1057,6 +1057,7 @@ export function adjustAppliedCut(ctx: Ctx, user: User, projectId: string, thread
       decidedBy: author,
       state: "approved",
       threadId,
+      ...adjustmentReview(prior),
       ...(pullsToZero && { rejects: true as const }),
       fromVersion: head,
       toVersion: saved.version,
@@ -1149,6 +1150,7 @@ export function adjustAppliedEdit(ctx: Ctx, user: User, projectId: string, threa
       decidedBy: author,
       state: "approved",
       threadId,
+      ...adjustmentReview(prior),
       ...(rejected && { rejects: true as const }),
       fromVersion: head,
       toVersion: saved.version,

@@ -45,7 +45,7 @@ import {
 import { FULL_TIMELINE_DEFAULTS, fullTimelinePage, round3, summarizeTimelinePage } from "./analysis.js";
 import { BriefPicturesInput } from "./brief-pictures.js";
 import { joinAudio } from "./dialogue-join.js";
-import { clipEditsInput, editReasonInput, includeEvidenceInput, makeIntentInput, reviewGroupInput, unreadFields } from "./mcp-schema.js";
+import { clipEditsInput, editReasonInput, includeEvidenceInput, makeIntentInput, reviewGroupInput, skipManualReviewInput, unreadFields } from "./mcp-schema.js";
 import { EDGES_IN_SOUND, type MediaSession, type SoundingEdge } from "./media-session.js";
 import type { SessionErrorHelpers } from "./media-state.js";
 import type { FrameAdjustment, ProposePipeline } from "./propose-pipeline.js";
@@ -248,6 +248,7 @@ ${OPS_DOC}`,
       saveShot: SaveShotInput.optional().describe("Keep a finished look in the editor's style, so later videos can start from it exactly. Only when their own words ask to keep or reuse it. Give it with a save or on its own"),
       withoutVisual: z.boolean().optional().describe("Treat a side-shift as independent of a visual added in this save and omit empty-space notices. Allow a saved shot to leave a picture’s place empty."),
       intent: intentInput,
+      skipManualReview: skipManualReviewInput,
       reviewGroup: reviewGroupInput,
       timelineEdits: clipEditsInput,
       ...(!taskId && { autoApprove: z.boolean().optional().describe("Apply a standalone edit authored directly by the editor") }),
@@ -257,7 +258,7 @@ ${OPS_DOC}`,
       briefPictures: BriefPicturesInput,
       includeEvidence: includeEvidenceInput,
     },
-    async ({ ops, grades, timeline, reviewMoments, description, reason, noteIds, fromVersion, intent, reviewGroup, autoApprove, timelineEdits, skipRender, range, pictureLayout, framing, shots, saveShot, withoutVisual, withdraws, layeredSound, briefPictures, includeEvidence }) => {
+    async ({ ops, grades, timeline, reviewMoments, description, reason, noteIds, fromVersion, intent, skipManualReview, reviewGroup, autoApprove, timelineEdits, skipRender, range, pictureLayout, framing, shots, saveShot, withoutVisual, withdraws, layeredSound, briefPictures, includeEvidence }) => {
       const readProject = proposePipeline.projectForSave();
       // Every clip edge the edit makes is measured on its recording, however the edit makes it: a ripple, a clip added
       // or trimmed, a whole new timeline. One pass built its video from added clips, which nothing measured, and began
@@ -318,7 +319,7 @@ ${OPS_DOC}`,
       }
       if (range && (typeof pictureLayout === "object" || !before || !ops?.length || ops.some(o => o.op !== "rippleDelete" || o.trackIds)))
         throw new Error("A bounded ripple edit takes only rippleDelete ops across all tracks on the existing timeline.");
-      const body: ProposeChangeRequest = { description, reason, noteIds, intent, reviewGroup, autoApprove: !taskId && autoApprove === true ? true : undefined, skipRender,
+      const body: ProposeChangeRequest = { description, reason, noteIds, intent, skipManualReview, reviewGroup, autoApprove: !taskId && autoApprove === true ? true : undefined, skipRender,
         ...(withdraws?.length && { withdraws }) };
       const frameChanges: FrameAdjustment[] = [];
       let cutEdits: CutEditPlaced[] = [];
@@ -614,6 +615,7 @@ ${OPS_DOC}`,
     "Propose centered audio-only crossfades between touching dialogue clips on the same audible track. Pass the clip ids on either side of each join. The total overlap is `duration`, two project frames when omitted; your skill says which. Uses real source handles and preserves picture timing and manual fades. All joins form one proposal.",
     {
       intent: intentInput,
+      skipManualReview: skipManualReviewInput,
       reviewGroup: reviewGroupInput,
       joins: z.array(z.object({ leftClipId: z.string(), rightClipId: z.string() })).min(1),
       duration: z.number().finite().positive().optional().describe("Total overlap in seconds"),
@@ -622,12 +624,12 @@ ${OPS_DOC}`,
       includeEvidence: includeEvidenceInput,
       noteIds: z.array(z.string()).optional(),
     },
-    async ({ intent, reviewGroup, joins, duration, description, reason, noteIds, includeEvidence }) => {
+    async ({ intent, skipManualReview, reviewGroup, joins, duration, description, reason, noteIds, includeEvidence }) => {
       const readProject = proposePipeline.projectForSave();
       const { project } = await readProject();
       const before = await baseTimeline();
       const ops = audioCrossfadeOps(before, project.media, joins, duration ?? 2 / project.settings.fps);
-      return propose({ intent, reviewGroup, ops, description, reason, noteIds }, before, [], { includeEvidence, readProject });
+      return propose({ intent, skipManualReview, reviewGroup, ops, description, reason, noteIds }, before, [], { includeEvidence, readProject });
     },
   );
 
@@ -636,6 +638,7 @@ ${OPS_DOC}`,
     "Put a transition on joins between clips on a video track, or take it off (none). A transition is how the picture moves from one clip to the next, centred on the join. Built-in types: dissolve (0.5 s), dip (through a colour, 0.6 s), push / swipe (0.4 s), slide (0.4 s), whip / whip pan (fast push with directional motion blur, 0.3 s), zoom / smooth zoom (optical zoom punch with radial blur and mirrored edges, direction in/out, 0.4 s), blur / blur dissolve (soft Gaussian defocus ramp, 0.4 s), light / light leak (warm organic exposure bloom, 0.5 s), burn / film burn (amber-red analog flash sweep, 0.5 s), wipe / diagonal wipe (angled feathered reveal, 0.4 s), spin / whip spin (rotational whip with motion blur, direction left/right, 0.35 s), or pack (an imported custom video transition pack, named by packId or packName). The sound at the join is not changed. Find a join by the clip it leads into (clipId) or by its time on the track (at, timeline seconds; the bottom video track unless trackId). Most transitions use footage either side of the join (dip, light, burn, and alpha/screen packs also work without spare handles); if handles are shorter than half its length on a side it runs shorter, and with none it stays a straight cut: the result says what each join got. All joins form one proposal.",
     {
       intent: intentInput,
+      skipManualReview: skipManualReviewInput,
       reviewGroup: reviewGroupInput,
       joins: z.array(z.object({ clipId: z.string().optional(), at: z.number().finite().nonnegative().optional(), trackId: z.string().optional() })).min(1),
       type: TransitionType.optional(),
@@ -651,7 +654,7 @@ ${OPS_DOC}`,
       includeEvidence: includeEvidenceInput,
       noteIds: z.array(z.string()).optional(),
     },
-    async ({ intent, reviewGroup, joins, type, duration, direction, color, packId, packName, packMode, none, description, reason, noteIds, includeEvidence }) => {
+    async ({ intent, skipManualReview, reviewGroup, joins, type, duration, direction, color, packId, packName, packMode, none, description, reason, noteIds, includeEvidence }) => {
       const readProject = proposePipeline.projectForSave();
       const { project } = await readProject();
       const before = await baseTimeline();
@@ -691,7 +694,7 @@ ${OPS_DOC}`,
         });
       }
       const { ops, report } = transitionOps(before, project.media, project.settings.fps, joins, style);
-      const { result, notApplied } = await proposePipeline.proposeWithChange({ intent, reviewGroup, ops, description, reason, noteIds }, before, [], { includeEvidence, readProject });
+      const { result, notApplied } = await proposePipeline.proposeWithChange({ intent, skipManualReview, reviewGroup, ops, description, reason, noteIds }, before, [], { includeEvidence, readProject });
       if (notApplied) return result;
       return { ...result, content: [...result.content, { type: "text" as const, text: `Joins:\n${report.join("\n")}` }] };
     },
@@ -702,6 +705,7 @@ ${OPS_DOC}`,
     "Put a video's picture in time with its own sound, all through the edit: lip_sync measures how far off they are. Its sound stays where it is, so cuts placed by ear and recordings synced to it by sound stay as they are; its picture plays from `soundLeads` seconds later in the recording (earlier when negative), so a mouth moves with the words. `soundLeads` is set, not added: every clip of the video that plays beside its own sound is put that far from it whatever it was before, so a second call replaces the first and 0 puts the picture back as recorded. A clip that played its own sound hands it to the dialogue track below its own and goes silent, so its picture can move. A clip with none of its own sound beside it moves by the whole amount. Where the recording's picture runs out, a clip is shortened: the result lists each clip moved and any picture lost. One proposal.",
     {
       intent: intentInput,
+      skipManualReview: skipManualReviewInput,
       mediaId: z.string().describe("The video whose picture to move"),
       soundLeads: z.number().finite().min(-5).max(5).describe("Seconds the recording's sound comes before its picture, as lip_sync gives it: positive moves the picture later in the recording"),
       description: z.string().min(1).default("Put the picture in time with its sound").describe("Short past-tense summary for the chat (no decimal seconds)"),
@@ -709,13 +713,13 @@ ${OPS_DOC}`,
       includeEvidence: includeEvidenceInput,
       noteIds: z.array(z.string()).optional(),
     },
-    async ({ intent, mediaId, soundLeads, description, reason, noteIds, includeEvidence }) => {
+    async ({ intent, skipManualReview, mediaId, soundLeads, description, reason, noteIds, includeEvidence }) => {
       const readProject = proposePipeline.projectForSave();
       const { project } = await readProject();
       const before = await baseTimeline();
       const { ops, report } = pictureSyncOps(before, project.media, mediaId, soundLeads);
       if (!ops.length) return text(`Nothing to change: every clip of ${mediaId} already plays its picture ${soundLeads} s after its sound.`);
-      const { result, notApplied } = await proposePipeline.proposeWithChange({ intent, ops, description, reason, noteIds }, before, [], { includeEvidence, readProject });
+      const { result, notApplied } = await proposePipeline.proposeWithChange({ intent, skipManualReview, ops, description, reason, noteIds }, before, [], { includeEvidence, readProject });
       if (notApplied) return result;
       const lines = [
         `Moved the picture of ${report.moved.length} clip${report.moved.length === 1 ? "" : "s"}${report.unchanged ? ` (${report.unchanged} already there)` : ""}.`,

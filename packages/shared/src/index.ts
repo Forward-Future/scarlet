@@ -101,6 +101,7 @@ export { callNumbers, cutInPass, passRunOver, stagingTask, waitingCalls } from "
 export * from "./cutScope.js";
 export {
   addedTodoMarkers,
+  adjustmentReview,
   changeEdits,
   changeRemovals,
   collapsedSweep,
@@ -109,6 +110,7 @@ export {
   editRevisionCount,
   editVersion,
   finishReview,
+  isManualRevisionRequest,
   isRejectRequest,
   LEFT_OUT,
   matchesEdit,

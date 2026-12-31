@@ -2,7 +2,7 @@ import { clipEnd, clipRange, findClip, firstIndex, firstIndexBy, historyLineage,
 import { framedPassage, type clipMutations } from "./editKind.js";
 import { groupReviewEdits } from "./reviewGroups.js";
 import type { Thread } from "./threads.js";
-import { filterSupersededEditSteps, finishReview, matchesEdit, NAMED_SLACK, savedEditSteps, type EditCheck, type EditRef, type ProjectFiles, type SavedEdit, type ThreadEdit } from "./threadEdits.js";
+import { filterSupersededEditSteps, finishReview, isManualRevisionRequest, matchesEdit, NAMED_SLACK, savedEditSteps, type EditCheck, type EditRef, type ProjectFiles, type SavedEdit, type ThreadEdit } from "./threadEdits.js";
 import { piecesOf as piecesOn, playedAt, takenOut, type CutOut, type Footage, type MediaPiece, type RemovedPiece } from "./cutFootage.js";
 
 /** How far apart, in seconds on the working cut, two named edits can sit and still be the same place. */
@@ -337,6 +337,7 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
   // the very same footage is the edit already listed, whatever the words, and asks nothing new: the editor's answer
   // stands. A doubt a later request raises, or one about an edit its save moved or changed, still asks again.
   const runOf = new Map(thread.changes.map(item => [item.id, item.taskId]));
+  const revisions = new Set(thread.tasks.filter(isManualRevisionRequest).map(t => t.id));
   const sameRun = (a: ThreadEdit, b: ThreadEdit) => !!runOf.get(a.changeId) && runOf.get(a.changeId) === runOf.get(b.changeId);
   // A save's kind for a stretch says what that save did there, so the hold read as "restore" in the save that put its
   // footage back. What's in the video is the same; a zoom, a caption or a sound fix on those frames is another edit.
@@ -369,7 +370,10 @@ export function* threadTimelineSteps(thread: Thread, head: Timeline, links: Revi
     const sameSave = first.reviewChangeId === later.changeId;
     if (later.check || later.summary || later.reason) first.reviewChangeId = later.changeId;
     if (later.check) {
-      const changed = later.check !== first.check && !restated(first, later);
+      // A new request needs its own Keep even when it returns the same label and check at the same place.
+      const run = runOf.get(later.changeId);
+      const fresh = run && revisions.has(run) && run !== runOf.get(first.reviewRef?.changeId ?? first.changeId);
+      const changed = fresh || (later.check !== first.check && !restated(first, later));
       if (changed) first.reviewRef = { changeId: later.changeId, spot: later.spot };
       if (changed || later.recheck) {
         first.recheck = later.recheck;

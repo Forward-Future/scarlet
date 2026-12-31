@@ -215,6 +215,8 @@ export const Change = z.object({
   pendingAreaMedia: z.array(Id).optional(),
   /** All the work in this save serves one review decision. Keys are local to a request. */
   reviewGroup: z.string().trim().min(1).max(100).optional(),
+  /** Exception to automatic review for this revision, subsequent edge adjustments, or both. */
+  skipManualReview: z.enum(["revision", "adjustments", "both"]).optional(),
   /** Whether the visible spots can be approved independently. Absent on older rows. */
   canApproveSpots: z.boolean().optional(),
   /** Verified against this proposal's immutable base, operations and ranges at the given frame rate. */

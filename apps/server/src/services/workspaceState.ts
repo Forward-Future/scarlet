@@ -18,6 +18,7 @@ import {
   isHandOff,
   isImageGenerate,
   isListenCheck,
+  isManualRevisionRequest,
   isProjectEditTask,
   isRejectRequest,
   isThreadDone,
@@ -140,12 +141,12 @@ function* summaryProjection(ctx: Ctx, snap: ProjectSnapshot, head: Timeline, fps
   const digest = createHash("sha256");
   digest.update(JSON.stringify([snap.project.id, head.version, fps, snap.links, snap.media]));
   for (const change of changes) digest.update(JSON.stringify(change));
-  // The projection reads task membership and whether a request undoes an edit. A new
+  // The projection reads task membership, manual revisions and rejections. A new
   // request with no edits of its own should not invalidate every earlier projection.
   for (const thread of threads) {
     if (!thread.changes.length && !thread.flagged?.length) continue;
     digest.update(JSON.stringify([thread.id, thread.changes.map(c => c.id), thread.flagged?.map(c => c.id),
-      thread.tasks.map(t => [t.id, isRejectRequest(t)])]));
+      thread.tasks.map(t => [t.id, isRejectRequest(t), isManualRevisionRequest(t) && [t.context.changeId, t.context.editIndex]])]));
   }
   const key = digest.digest("hex");
   let cache = summaryRows.get(ctx);

@@ -98,6 +98,10 @@ export const includeEvidenceInput = z.boolean().optional().describe(
   "Analyze the edit after saving. Adds picture timing, framing, insert cues, sound and sync measurements, available pictures and the full diff. Omit for just the save summary and any adjustments.",
 );
 
+export const skipManualReviewInput = Change.shape.skipManualReview.describe(
+  "Only when the editor or applicable skill waives automatic review. Use revision for this requested revision, adjustments for later hand adjustments to this edit, or both for a rule like ‘manual edits don’t need review’. Omit by default. Explicit checks and pending decisions still stand.",
+);
+
 export const reviewGroupInput = Change.shape.reviewGroup.describe(
   "One short key for one decision. Give the whole save and every save made solely for it the same key within this request, so Keep and Reject act on them together. Use a fresh key for each decision. Leave shared or independent work in separate saves even when it overlaps.",
 );

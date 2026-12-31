@@ -905,7 +905,7 @@ describe("listing a thread's edits in the chat", () => {
     expect(listed[1]).toMatchObject({ changeId: "revision", previous: [{ changeId: batch.id, spot: 0 }] });
     // The edit was the editor's to check and they sent it back, so its new version is theirs to check too.
     expect(listed[1]!.check).toBe(REVISED_CHECK);
-    // A revision of an edit Scarlet didn't flag asks for a look only if Scarlet flags it.
+    // An automatic replacement alone does not send a safe edit to review.
     const plain = { ...revision, id: "plain", timelineEdits: [{ label: "Trim the false start", range: { start: 1.8, end: 1.8 }, replaces: { changeId: batch.id, spot: 1 } }] };
     expect(threadEditList(thread([batch, plain]))[0]).toMatchObject({ changeId: "plain" });
     expect(threadEditList(thread([batch, plain]))[0]!.check).toBeUndefined();
@@ -919,6 +919,56 @@ describe("listing a thread's edits in the chat", () => {
       summary: "Raised the narration 4 dB, which brings the room tone up with it" });
     // A revision's card says what the revision did, not what the edit it replaced did.
     expect(listed[1]!.summary).toBeUndefined();
+  });
+
+  it("asks for a fresh decision on each editor-requested revision, even from Done", () => {
+    const caption = { label: "Opening caption", range: { start: 1, end: 3 } };
+    const original = { ...change, timelineEdits: [caption], kept: [{ threadId: "request", spot: 0, at: change.createdAt! }] };
+    const request = Task.parse({ id: "rev", projectId: "project", kind: "edit", agent: "claude", state: "done",
+      createdBy: { type: "human", name: "Editor" }, instruction: "Hold it longer", createdAt: "2026-01-02T00:00:00Z",
+      context: { threadId: "request", changeId: original.id, editIndex: 0 } });
+    const revised = { ...caption, range: { start: 1, end: 4 }, replaces: { changeId: original.id, spot: 0 } };
+    const save = { ...change, id: "longer", taskId: request.id, fromVersion: "v1", toVersion: "v2", createdAt: request.createdAt,
+      timelineEdits: [revised, { label: "Other edit", range: { start: 10, end: 12 } }] };
+    const review = { ...thread([original, save]), tasks: [request] };
+    const listed = (changes: Change[], tasks = review.tasks) => threadEditList({ ...review, changes, tasks }, [], [original, save]);
+    expect(threadTimeline(review, head, links, () => earlier, 30).map(e => [e.changeId, e.check]))
+      .toEqual([["longer", REVISED_CHECK], ["longer", undefined]]);
+    expect(listed([save])[0]!.check).toBe(REVISED_CHECK);
+    expect(listed([original, { ...save, timelineEdits: [{ ...revised, check: "Check the last word." }] }])[0]!.check)
+      .toBe("Check the last word.");
+    expect(listed([original, save], [{ ...request, createdBy: { type: "scarlet", name: "Scarlet" } }])[0]!.check).toBeUndefined();
+    const skip = { ...save, skipManualReview: "revision" as const };
+    const flagged = { ...original, timelineEdits: [{ ...caption, check: "Check the timing." }] };
+    expect(listed([flagged, skip])[0]!.check).toBeUndefined();
+    expect(threadEditList({ ...review, changes: [skip] }, [], [flagged, skip])[0]!.check).toBeUndefined();
+    expect(listed([flagged, { ...skip, timelineEdits: [{ ...revised, check: "Verify spelling." }] }])[0]!.check).toBe("Verify spelling.");
+    expect(listed([original, { ...save, skipManualReview: "adjustments" }])[0]!.check).toBe(REVISED_CHECK);
+    // A revision can save its result without naming the earlier edit.
+    const unlinked = { ...save, timelineEdits: [caption] };
+    expect(listed([original, unlinked]).find(e => e.changeId === save.id)?.check).toBe(REVISED_CHECK);
+    expect(listed([original, { ...unlinked, skipManualReview: "both" }]).find(e => e.changeId === save.id)?.check).toBeUndefined();
+    // Identical wording on a later request must not reuse the earlier Keep when the two rows fold together.
+    const repeated = { ...review, changes: [{ ...original, timelineEdits: [{ ...caption, check: REVISED_CHECK }] }, unlinked] };
+    expect(threadTimeline(repeated, head, links, () => earlier, 30))
+      .toMatchObject([{ check: REVISED_CHECK, reviewRef: { changeId: save.id, spot: 0 } }]);
+  });
+
+  it("retires only the targeted automatic check when the next revision skips review without a replacement link", () => {
+    const run = (id: string, changeId: string) => Task.parse({ id, projectId: "project", kind: "edit", agent: "claude", state: "done",
+      createdBy: { type: "human", name: "Editor" }, instruction: "Revise the caption", createdAt: change.createdAt,
+      context: { threadId: "request", changeId, editIndex: 0 } });
+    const caption = { label: "Opening caption", range: { start: 1, end: 3 } };
+    const first = { ...change, taskId: "first", timelineEdits: [caption, { label: "Title", range: { start: 6, end: 8 } }] };
+    const second = { ...change, id: "again", taskId: "second", fromVersion: "v1", toVersion: "v2", createdAt: "2026-01-02T00:00:00Z",
+      skipManualReview: "both" as const, timelineEdits: [caption] };
+    const review = { ...thread([first, second]), tasks: [run("first", "initial"), run("second", first.id)] };
+    expect(threadTimeline(review, head, links, () => earlier, 30).map(e => [e.label, e.check]))
+      .toEqual([["Opening caption", undefined], ["Title", REVISED_CHECK]]);
+    expect(threadEditList(review).filter(e => e.check).map(e => e.label)).toEqual(["Title"]);
+    const flagged = { ...first, timelineEdits: [{ ...caption, check: "Check spelling." }] };
+    expect(threadTimeline({ ...review, changes: [flagged, second] }, head, links, () => earlier, 30)[0]!.check).toBe("Check spelling.");
+    expect(threadEditList({ ...review, changes: [first] })[0]!.check).toBe(REVISED_CHECK);
   });
 
   it("keeps an edit that a revision only trimmed inside listed as that edit, not as a cut at its end", () => {
@@ -1179,6 +1229,9 @@ describe("a doubt a later request raises about an edit already in the video", ()
     expect(threadEditList(framing).map(e => [e.changeId, e.label, e.check, e.elsewhere, e.previous])).toEqual([
       ["zooms", "Frame the spreadsheet", undefined, undefined, []],
       ["own-fix", "Close the gap", REVISED_CHECK, true, [{ changeId: "pass", spot: 1 }]]]);
+    // The request that raised the doubt sees the waiver even though it doesn't own the revision task.
+    const skipped = { ...framing, flagged: [{ ...pass, flags }, { ...own, skipManualReview: "revision" as const }] };
+    expect(threadEditList(skipped).find(e => e.changeId === own.id)?.check).toBeUndefined();
     // Undoing the revision puts the version with the doubt back in the video, and back in the list.
     const undone = threadTimeline(framing, { ...head, version: "undo" }, [...links, { version: "undo", parent: "v2", revertsVersion: "v2" }], () => earlier, 30);
     expect(undone.filter(e => e.elsewhere).map(e => [e.changeId, e.check])).toEqual([["pass", flags[0]!.check]]);
@@ -1573,8 +1626,10 @@ describe("a doubt a later request raises about an edit already in the video", ()
     };
     expect(list()).toMatchObject([{ kind: "audio", range: { start: 20, end: 40 } }, { kind: "broll", range: { start: 60, end: 66 } }]);
     for (const spot of [0, 1]) drag(spot);
+    expect(list().map(e => e.check)).toEqual([REVISED_CHECK, REVISED_CHECK]);
     expect(list()).toMatchObject([{ kind: "audio", range: { start: 21, end: 40 } }, { kind: "broll", range: { start: 61, end: 66 } }]);
     for (const spot of [0, 1]) drag(spot);
+    expect(list().map(e => e.check)).toEqual([REVISED_CHECK, REVISED_CHECK]);
     expect(list()).toMatchObject([{ kind: "audio", range: { start: 22, end: 40 } }, { kind: "broll", range: { start: 62, end: 66 } }]);
   });
 

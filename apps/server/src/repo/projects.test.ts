@@ -135,6 +135,30 @@ it("counts for the library what the project's chat counts: a pass's calls that s
   expect(count()).toBe(1);
 });
 
+it("counts only the latest manual revision until it is kept, even in an otherwise settled project", () => {
+  const { id: projectId } = repos.projects.insert(createProject("Interview"));
+  const count = () => repos.projects.summaries(projectId)[0]!.pendingChanges;
+  const caption = { label: "Opening caption", range: { start: 2, end: 5 } };
+  const author = { type: "human" as const, name: "Editor" };
+  const original = repos.changes.put(Change.parse({ id: "original", projectId, threadId: "request", description: caption.label,
+    state: "approved", author: { type: "agent", name: "Scarlet" }, fromVersion: "v0", toVersion: "v1",
+    createdAt: new Date(0).toISOString(), timelineEdits: [caption] }));
+  expect(count()).toBe(0);
+  repos.tasks.put(Task.parse({ id: "revision", projectId, kind: "edit", agent: "claude", instruction: "Hold it longer",
+    context: { threadId: "request", changeId: original.id, editIndex: 0 }, state: "done", createdBy: author, createdAt: new Date(1000).toISOString() }));
+  const revised = repos.changes.put({ ...original, id: "revised", taskId: "revision", fromVersion: "v1", toVersion: "v2",
+    createdAt: new Date(2000).toISOString(), timelineEdits: [{ ...caption, replaces: { changeId: original.id, spot: 0 } }] });
+  expect(count()).toBe(1);
+  const keep = [{ threadId: "request", spot: 0, at: new Date(3000).toISOString() }];
+  repos.changes.put({ ...revised, kept: keep });
+  expect(count()).toBe(0);
+  const dragged = repos.changes.put({ ...original, id: "dragged", author, fromVersion: "v2", toVersion: "v3",
+    createdAt: new Date(4000).toISOString(), timelineEdits: [{ ...caption, replaces: { changeId: revised.id, spot: 0 } }] });
+  expect(count()).toBe(1);
+  repos.changes.put({ ...dragged, rejects: true });
+  expect(count()).toBe(0);
+});
+
 it("sends how long each project's video runs with the library, and works out a head saved before lengths were kept", () => {
   const cut = repos.projects.insert(createProject("Cut"));
   const fresh = repos.projects.insert(createProject("Fresh"));

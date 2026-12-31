@@ -1,5 +1,5 @@
 import { resolveLutFile } from "@scarlet/render";
-import { addedTodoMarkers, afterRemoval, boundedRippleOps, changeEdits, classifyEdits, cutAnchorOn, cutScope, driftOp, editMarkerIds, markedStretches, NAMED_SLACK, namesOnFrames, onLimits, reviewItemPath, rippleDrift, selectedRange, selectionPlacements, todoRowLabel, unlistedTodoMarkers, type ProposeChangeRequest, type User } from "@scarlet/shared";
+import { addedTodoMarkers, adjustmentReview, afterRemoval, boundedRippleOps, changeEdits, classifyEdits, cutAnchorOn, cutScope, driftOp, editMarkerIds, isManualRevisionRequest, markedStretches, NAMED_SLACK, namesOnFrames, onLimits, reviewItemPath, rippleDrift, selectedRange, selectionPlacements, todoRowLabel, unlistedTodoMarkers, type ProposeChangeRequest, type User } from "@scarlet/shared";
 import {
   applyOpInPlace,
   applyOps,
@@ -626,6 +626,9 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
     timelineEdits: body.timelineEdits,
     ...(composition && { framedVisualId: body.framedVisualId }),
     ...(sourceTask && body.pendingAreaMedia?.length && { pendingAreaMedia: [...new Set(body.pendingAreaMedia)] }),
+    // Only a manual revision can waive its own review. Other saves can set the rule for later drags.
+    ...(body.skipManualReview && sourceTask && isManualRevisionRequest(sourceTask)
+      ? { skipManualReview: body.skipManualReview } : adjustmentReview(body)),
     ...(body.reviewGroup && { reviewGroup: body.reviewGroup }),
     state: "ready",
     renders: body.skipRender ? [] : diff.spots.map((spot) => ({ ...spotWindows(diff, spot, handle), before: null, after: null })),
