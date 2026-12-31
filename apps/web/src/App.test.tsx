@@ -55,8 +55,9 @@ it.each(["local", "linked"])("keeps the same %s editor and player through Settin
   const { useUiStore } = await import("./stores/ui");
   const { usePlayerStore } = await import("./stores/player");
   const db = buildDb(), project = db.projects.find(p => p.id === PRJ)!;
-  const localSettings = vi.spyOn(client.localApi(), "settings").mockResolvedValue({ settings: db.settings });
+  vi.spyOn(client.localApi(), "settings").mockResolvedValue({ settings: db.settings });
   if (host === "linked") vi.spyOn(client.api, "settings").mockResolvedValue({ settings: db.settings });
+  if (host === "linked") useUiStore.getState().setShowProjectTabs(false);
   const load = vi.fn(async () => {});
   useProjectStore.setState({ load, status: "ready", current: { id: PRJ, project, timeline: db.timelines[project.head!]!,
     media: project.media, changes: [], notes: [], renders: db.renders, tasks: [], taskEvents: {} } });
@@ -196,9 +197,9 @@ it.each(["local", "linked"])("keeps the same %s editor and player through Settin
       // Tabs are this computer's choice, even in a project on another computer.
       await key(",", true);
       await waitFor(() => expect(back()).toBeTruthy());
-      const alphaFeatures = { ...db.settings.alphaFeatures, projectTabs: true };
-      localSettings.mockResolvedValue({ settings: { ...db.settings, alphaFeatures } });
-      await act(async () => useUiStore.getState().setAlphaFeatures(alphaFeatures));
+      const tabs = container.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Project tabs and grid"]')!;
+      expect(tabs.getAttribute("aria-checked")).toBe("false");
+      await act(async () => tabs.click());
       expect(back()!.getAttribute("href")).toBe(address);
       await act(async () => back()!.click());
       await waitFor(() => expect(container.querySelector(".project-desk-editor")).toBeTruthy());
@@ -268,7 +269,7 @@ it("changes a tab's computer and its project in one step", async () => {
   vi.spyOn(desktop, "log").mockResolvedValue(undefined);
   const client = await import("./lib/client");
   client.connectDesktopEngine("http://127.0.0.1:5999", "token");
-  const settings = { settings: { ...db.settings, alphaFeatures: { ...db.settings.alphaFeatures!, projectTabs: true } } };
+  const settings = { settings: db.settings };
   vi.spyOn(client.localApi(), "settings").mockResolvedValue(settings);
   vi.spyOn(client.api, "settings").mockResolvedValue(settings);
   const { useAuthStore } = await import("./stores/auth");

@@ -66,7 +66,6 @@ function Rail() {
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  useUiStore.getState().setAlphaFeatures({ projectTabs: true });
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -353,8 +352,6 @@ it("closes a deleted project when switching to its stale tab without showing an 
 it("closes only the missing linked tab on a fresh launch, leaving the local copy open", async () => {
   const { projects: [first] } = await api.projects();
   computer.active = "11111111-2222-3333-4444-555555555555";
-  const { settings } = await api.settings();
-  vi.spyOn(api, "settings").mockResolvedValue({ settings: { ...settings, alphaFeatures: { ...settings.alphaFeatures, projectTabs: true } } });
   const local = projectTab(first!);
   const remote = projectTab(first!, computer.active);
   saveTabs({ tabs: [remote, local], places: new Map(), grid: false, visible: [] });
@@ -404,9 +401,7 @@ it("closes the tab after a successful move from Project settings", async () => {
 const STUDIO = "11111111-2222-3333-4444-555555555555";
 /** Opens the first project with project tabs off, on this computer or on the Studio, whose projects the window has kept. */
 async function openAlone(host: string) {
-  const { settings } = await api.settings();
-  vi.spyOn(api, "settings").mockResolvedValue({ settings: { ...settings, alphaFeatures: { ...settings.alphaFeatures, projectTabs: false } } });
-  useUiStore.getState().setAlphaFeatures({ projectTabs: false });
+  useUiStore.getState().setShowProjectTabs(false);
   if (host === "linked") {
     computer.active = STUDIO;
     linkedDevices.clearDeviceCache();
@@ -672,9 +667,6 @@ it("closes a linked tab if a late Trash confirmation arrives after returning to 
 
 it("leaves the linked computer when opening a local copy of the same project", async () => {
   computer.active = "11111111-2222-3333-4444-555555555555";
-  useUiStore.getState().setAlphaFeatures({ projectTabs: false });
-  const { settings } = await api.settings();
-  vi.spyOn(api, "settings").mockResolvedValue({ settings: { ...settings, alphaFeatures: { ...settings.alphaFeatures, projectTabs: true } } });
   const move = vi.spyOn(window.location, "replace").mockImplementation(() => {});
   const [first] = await open();
   expect(tabs()).toHaveLength(2);
@@ -686,8 +678,6 @@ it("leaves the linked computer when opening a local copy of the same project", a
 
 it("starts a clicked video just once when switching back from another computer", async () => {
   computer.active = "11111111-2222-3333-4444-555555555555";
-  const { settings } = await api.settings();
-  vi.spyOn(api, "settings").mockResolvedValue({ settings: { ...settings, alphaFeatures: { ...settings.alphaFeatures, projectTabs: true } } });
   const move = vi.spyOn(window.location, "replace").mockImplementation(() => {});
   const [first] = await open(2);
   await click(byText("Grid"));
@@ -696,7 +686,6 @@ it("starts a clicked video just once when switching back from another computer",
   computer.active = "";
   const reopen = async () => {
     await act(async () => root.render(null));
-    useUiStore.getState().setAlphaFeatures({ projectTabs: true });
     await renderDesk(first!.id);
   };
   await reopen();
@@ -706,8 +695,8 @@ it("starts a clicked video just once when switching back from another computer",
   expect(container.querySelector('[data-playing="true"]')).toBeNull();
 });
 
-it("leaves the normal editor and saved session alone when the alpha is off", async () => {
-  useUiStore.getState().setAlphaFeatures({});
+it("leaves the normal editor and saved session alone when tabs are off", async () => {
+  useUiStore.getState().setShowProjectTabs(false);
   const [first] = await open(2);
   expect(useProjectStore.getState().current?.id).toBe(first!.id);
   expect(container.querySelector("output")).toBeTruthy();
@@ -719,12 +708,7 @@ it("leaves the normal editor and saved session alone when the alpha is off", asy
 
 it.each(["local", "linked"])("keeps the %s editor mounted when Settings turns project tabs on and off", async host => {
   if (host === "linked") computer.active = "11111111-2222-3333-4444-555555555555";
-  const { settings } = await api.settings();
-  const local = vi.spyOn(api, "settings");
-  const chooseTabs = (projectTabs: boolean) => {
-    local.mockResolvedValue({ settings: { ...settings, alphaFeatures: { ...settings.alphaFeatures, projectTabs } } });
-    useUiStore.getState().setAlphaFeatures({ projectTabs });
-  };
+  const chooseTabs = useUiStore.getState().setShowProjectTabs;
   chooseTabs(false);
   const [first] = await open(2);
   const editor = container.querySelector("output")!;
@@ -750,7 +734,7 @@ it("comes back to the frame in view when project tabs are turned on again after 
   expect(monitors()).toHaveLength(2);
   const chooseInSettings = async (projectTabs: boolean) => {
     await renderDesk(first!.id, true);
-    await act(async () => useUiStore.getState().setAlphaFeatures({ projectTabs }));
+    await act(async () => useUiStore.getState().setShowProjectTabs(projectTabs));
     await renderDesk(first!.id);
   };
   await chooseInSettings(false);
@@ -761,24 +745,22 @@ it("comes back to the frame in view when project tabs are turned on again after 
   expect(usePlayerStore.getState().time).toBe(8.75);
 });
 
-it("comes back to the Grid Scarlet closed in once the settings are read, when it started without them", async () => {
+it("restores Grid before any alpha settings arrive", async () => {
   const [first] = await open(2);
   await click(byText("Grid"));
   await act(async () => root.render(null));
-  // The first read failed, so the project opens as it does with project tabs off.
-  useUiStore.getState().setAlphaFeatures({});
+  expect(useUiStore.getState().alphaFeaturesLoaded).toBe(false);
   await renderDesk(first!.id);
-  expect(monitors()).toHaveLength(0);
-  await act(async () => useUiStore.getState().setAlphaFeatures({ projectTabs: true }));
   expect(monitors()).toHaveLength(2);
 });
 
-it("falls back to the normal editor if the linked project's local preference cannot be read", async () => {
-  computer.active = "11111111-2222-3333-4444-555555555555";
+it("opens linked projects in tabs by default even when settings are unavailable", async () => {
+  computer.active = STUDIO;
   vi.spyOn(api, "settings").mockRejectedValue(new Error("Unavailable"));
   await open();
   expect(container.querySelector("output")).toBeTruthy();
-  expect(tabs()).toHaveLength(0);
+  expect(tabs()).toHaveLength(2);
+  expect(monitors()).toHaveLength(0);
 });
 
 it("restores all grid clocks on a native quit without replaying any monitor", async () => {
@@ -917,8 +899,6 @@ it("stops loading once a computer is slow to answer, so the way back to Projects
 it("says so when a computer is slow to answer for a second project of its own", async () => {
   const studio = "22222222-2222-3333-4444-555555555555";
   computer.active = studio;
-  const { settings } = await api.settings();
-  vi.spyOn(api, "settings").mockResolvedValue({ settings: { ...settings, alphaFeatures: { ...settings.alphaFeatures, projectTabs: true } } });
   const list = (await api.projects()).projects.slice(0, 2);
   saveTabs({ tabs: list.map(p => projectTab(p, studio)), places: new Map(), grid: false, visible: [] });
   useProjectStore.setState({ list, listStatus: "ready" });

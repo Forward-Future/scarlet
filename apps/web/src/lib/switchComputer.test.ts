@@ -25,7 +25,7 @@ async function windowOnStudio() {
     const body = route === "skills" ? { skills: [{ ...db.skills[0]!, id: there ? "skl_studio" : "skl_here" }] }
       : route === "hosts" ? { hosts: [{ id: there ? "host_studio" : "host_here", agents: [] }] }
       : route.startsWith("projects") ? { projects: [{ id: there ? "prj_studio" : "prj_here", name: "Project" }] }
-      : route === "settings" ? { settings: { alphaFeatures: { projectTabs: true } } }
+      : route === "settings" ? { settings: db.settings }
       : route === "exports" ? { renders: [] }
       : {};
     return new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });

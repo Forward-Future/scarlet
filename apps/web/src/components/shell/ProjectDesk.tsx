@@ -9,12 +9,10 @@ import { useDeviceList } from "../../lib/linkedDevices";
 import { PageCovered } from "../../lib/pageVisibility";
 import { player } from "../../lib/player";
 import { projectNotFound } from "../../lib/requestError";
-import { readSettings } from "../../lib/settingsSaves";
 import { onFlushSaves, savesSettled } from "../../lib/pendingSaves";
 import { openedElsewhere, readyForComputer } from "../../lib/switchComputer";
 import { captureProjectPlace } from "../../lib/updatePlace";
 import { useUiStore } from "../../stores/ui";
-import { BootSplash } from "./BootSplash";
 import { usePlayerStore } from "../../stores/player";
 import { ProjectTabCache } from "../../stores/projectTabCache";
 import { useProjectStore } from "../../stores/project";
@@ -109,31 +107,9 @@ export function ProjectRoute() {
   return <LibraryOpen.Provider value={prepared}><ProjectDesk /></LibraryOpen.Provider>;
 }
 
-/** Tabs belong to this window. Opening a linked project must not adopt that computer's preference. */
-export function ProjectDesk() {
-  const here = useUiStore(s => s.alphaFeaturesLoaded ? s.alphaFeatures.projectTabs : undefined);
-  const [localChoice, setLocalChoice] = useState<boolean>();
-  const covered = useContext(PageCovered);
-  const device = activeDevice;
-  useEffect(() => {
-    if (!device || covered) return;
-    let live = true;
-    void readSettings(clientForDevice()).then(({ settings }) => {
-      if (live) setLocalChoice(settings.alphaFeatures?.projectTabs === true);
-    }).catch(() => { if (live) setLocalChoice(previous => previous ?? false); });
-    return () => { live = false; };
-  }, [covered, device]);
-  // A tab on another computer opens before its settings are read. The tabs it was picked from are on.
-  const known = useRef<boolean>(undefined);
-  const enabled = (device ? localChoice : here) ?? known.current;
-  useLayoutEffect(() => { known.current = enabled; }, [enabled]);
-  // Resolve the layout before opening a project so a late settings response never opens it twice.
-  if (enabled === undefined) return <BootSplash />;
-  return <Projects tabbed={enabled} />;
-}
-
 /** The rail follows the route. The monitors live outside it so switching the rail keeps their streams and clocks. */
-function Projects({ tabbed }: { tabbed: boolean }) {
+export function ProjectDesk() {
+  const tabbed = useUiStore(s => s.showProjectTabs);
   const covered = useContext(PageCovered);
   const { id = "" } = useParams();
   const navigate = useNavigate();
@@ -207,7 +183,7 @@ function Projects({ tabbed }: { tabbed: boolean }) {
       cache.retain([]);
       setSaved(undefined);
       // The Grid on screen goes with the tabs: the project now opens in its full editor, and is there when they come back.
-      // One saved from the last session stays, since a choice that couldn't be read yet looks the same as off.
+      // Leave the saved tabs and their positions intact while the editor uses one project at a time.
       const left = latest.current;
       if (left.grid || left.fromGrid) {
         latest.current = { ...left, grid: false, fromGrid: false };
