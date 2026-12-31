@@ -209,39 +209,54 @@ export async function resumeExports() {
     void run(projectId, { name: destination.name, format: "mp4", video, onHost: destination.onHost },
       context, version, undefined, undefined, saved);
   }
-  // A restart can reopen the library instead of the computer that received the export.
-  for (const saved of pending) {
-    if (saved.mode === "cancelled" && saved.device !== activeDevice) void releaseCancelled(saved);
-  }
   const sourceDevice = activeDevice;
   // The window can come to another computer's project, or to Projects, with nothing but what is saved. An export under
   // way on this computer, or on one that accepted it, is still finished from there.
-  const others = new Set(["", ...pending.filter(p => p.mode === "accepted").map(p => p.device)]);
-  for (const device of others) if (device !== sourceDevice) void resumeElsewhere(device);
-  const { renders } = await api.exports();
+  const owed = pending.filter(p => p.mode === "accepted" || p.mode === "cancelled");
+  const others = new Set(["", ...owed.map(p => p.device)]);
+  for (const device of others) if (device !== sourceDevice) void resumeInBackground(device);
+  let renders: Render[];
+  try {
+    ({ renders } = await api.exports());
+  } catch (error) {
+    if (!sourceDevice || !connectionLost(error, sourceDevice)) throw error;
+    // A linked project's first read can beat the reconnect. Do not strand an accepted
+    // export or submit a new render. An unconfirmed request still waits for approval.
+    if (owed.some(p => p.device === sourceDevice)) {
+      void resumeInBackground(sourceDevice, true);
+    }
+    return;
+  }
   for (const saved of pending) {
     if (saved.mode === "cancelled" && saved.device === sourceDevice) await releaseCancelled(saved, renders);
   }
   pickUp(renders, sourceDevice, pending);
 }
 
-/** Computers being asked, from another one's page or Projects, for the exports they owe. */
+/** Keep only one background retry per computer, including when its own project is offline. */
 const asking = new Set<string>();
 
-async function resumeElsewhere(device: string) {
+async function resumeInBackground(device: string, retry = false) {
   if (asking.has(device)) return;
   asking.add(device);
   try {
     for (let delay = 1500; ; delay = Math.min(delay * 2, 60_000)) {
+      if (retry) {
+        // A project hears its own socket reopen. Projects hears a change in the list of computers.
+        await waitForReconnect(new AbortController().signal, delay,
+          device === activeDevice ? "scarlet:reconnected" : "scarlet:device-change");
+      }
       const pending = pendingExports();
       let renders: Render[];
       try {
         ({ renders } = await clientForDevice(device).exports());
       } catch (error) {
         if (!connectionLost(error, device)) return;
-        // Projects hears that a linked computer is back as a change of computers.
-        await waitForReconnect(new AbortController().signal, delay, "scarlet:device-change");
+        retry = true;
         continue;
+      }
+      for (const saved of pending) {
+        if (saved.mode === "cancelled" && saved.device === device) await releaseCancelled(saved, renders);
       }
       pickUp(renders, device, pending);
       return;
