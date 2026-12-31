@@ -1830,6 +1830,38 @@ async function pressReviewBar(clientX: number, clientY = 15) {
   });
 }
 
+it.each(["moved", "empty", "failed"])("keeps the last red marks together until the new positions arrive (%s)", async result => {
+  enableReviewBar();
+  const reader = withCut();
+  const answer = reader.getMockImplementation()!;
+  await show();
+  const reds = () => [...container.querySelectorAll<HTMLElement>(".review-bar-dot")].map(e => e.style.left);
+  expect(reds()).toEqual(["200px", "1150px"]);
+
+  let finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  reader.mockImplementation(async (...args) => {
+    const reply = await answer(...args);
+    if (args[1] !== threadWith("chg_approved_2").id) return reply;
+    await pending;
+    if (result === "failed") throw new Error("Unavailable");
+    return { ...reply, edits: result === "empty" ? [] : reply.edits.map(edit =>
+      edit.at === 2 ? { ...edit, at: 4 } : edit) };
+  });
+  const head = "next";
+  await act(async () => {
+    data = { ...data, project: { ...data.project, head }, timeline: { ...data.timeline!, version: head } };
+    useProjectStore.setState({ current: data });
+  });
+  const during = reds();
+  // The old position is paint only. It cannot reopen an edit on the previous timeline.
+  await pressReviewBar(200);
+  expect(editPanel()).toBeNull();
+  await act(async () => { finish(); });
+  expect(during).toEqual(["200px", "1150px"]);
+  expect(reds()).toEqual(result === "moved" ? ["400px", "1150px"] : []);
+});
+
 it("clears only played sections after a successful message without keeping the edits", async () => {
   enableReviewBar();
   vi.spyOn(api, "threadEdits").mockImplementation(async (_project, threadId) => ({ version: data.project.head!,

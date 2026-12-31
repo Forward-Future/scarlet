@@ -15,6 +15,7 @@ export interface ReviewBarProps {
   duration: number;
   /** Omit for a plain scrubber. An empty list still shows the review controls. */
   marks?: readonly ReviewBarMark[];
+  locating?: boolean;
   /** While a cut is open the player may include removed footage. The overview always uses the working edit. */
   timeAt?(playerTime: number): number;
   onSeek(time: number): void;
@@ -54,10 +55,13 @@ function release(gesture: Gesture) {
 }
 
 /** A full-length overview, independent of the zoom and expanded cut bands in the detailed timeline. */
-export function ReviewBar({ version, duration, marks: reviewMarks, timeAt, onSeek, onSelectTime, onScrubStart,
+export function ReviewBar({ version, duration, marks: reviewMarks, locating, timeAt, onSeek, onSelectTime, onScrubStart,
   frameAt, hoverVideo, assetColor, fps = 30 }: ReviewBarProps) {
   const basic = reviewMarks === undefined;
-  const marks = reviewMarks ?? NO_MARKS;
+  // While positions arrive, retain only the last drawing. Neither old edits nor
+  // a partial new set can become click, hover or keyboard targets.
+  const marks = useMemo(() => (locating ? reviewMarks?.filter(m => m.kind === "asset") : reviewMarks) ?? NO_MARKS,
+    [locating, reviewMarks]);
   const slider = useRef<HTMLDivElement>(null);
   const head = useRef<HTMLSpanElement>(null);
   const progress = useRef<HTMLSpanElement>(null);
@@ -112,12 +116,17 @@ export function ReviewBar({ version, duration, marks: reviewMarks, timeAt, onSee
     current.current = null;
   }, []);
 
+  const lastPaint = useRef(layout.painted);
+  useLayoutEffect(() => {
+    if (basic || !locating) lastPaint.current = layout.painted;
+  }, [basic, locating, layout]);
+  const painted = locating ? lastPaint.current : layout.painted;
   const bars = useMemo(() => <>
-    {layout.painted.map(({ kind, x, width, count, hideStart, hideEnd }, index) => <i key={index} className="review-bar-dot" data-kind={kind}
+    {painted.map(({ kind, x, width, count, hideStart, hideEnd }, index) => <i key={index} className="review-bar-dot" data-kind={kind}
       data-grouped={kind === "cut" && count > 1 || undefined} data-hide-start={hideStart || undefined}
       data-hide-end={hideEnd || undefined} style={{ left: x, width }} />)}
     {layout.blocks.map(({ x, width }) => <i key={x} className="review-bar-asset" style={{ left: x, width }} />)}
-  </>, [layout]);
+  </>, [painted, layout]);
 
   // A new cut can put different footage under a stationary pointer. Drop the old
   // preview until the pointer moves, without taking focus or a drag off the bar.

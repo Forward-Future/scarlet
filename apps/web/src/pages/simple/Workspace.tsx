@@ -2375,6 +2375,10 @@ export function Workspace() {
       setBarTarget({ threadId: thread.id, edit, part });
     } });
   }, [showReviewBar, timeline, head, media, ordered, backgroundReview]);
+  // On the first render of a save the reports still belong to the previous cut.
+  // Then each request reports its own progress, including empty and failed reads.
+  const locatingReviewMarks = !!reviewMarks && (timeline?.version !== head ||
+    [...backgroundReview.values()].some(review => review.head !== head || review.locating));
   /** Keep: a combined row of the column keeps every edit under it. */
   function keepShown() {
     if (!reviewingEdit || !focusThread) return;
@@ -4554,7 +4558,7 @@ export function Workspace() {
           {/* An applied cut plays on the version before it, where the working cut's times don't hold, and a suggestion's
               dots are all its own: neither has dots beside its band. */}
           <CutPreview simple={{ markReview, seekFromMessage, seekFromTranscript, typedTimes, displayClock, expandedCut, hasTopHeader: notesMode,
-            reviewHistory,
+            reviewHistory, locatingReviewMarks,
             reviewMarks: onWorkingClock || displayClock || expandedCut || previewVersion === head ? reviewMarks : undefined,
             notice: notesMode ? <NoteSavedNotice saved={noteSaved} boxBusy={written || speaking || !!rewordingItem} onEditInstead={saved => void editInsteadOfNote(saved)} onBackToEdit={backToVideo} onDone={() => setNoteSaved(undefined)} />
               : afterFallback && !source ? <div className="cut-fallback-notice" role="status">
