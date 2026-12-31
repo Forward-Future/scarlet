@@ -420,6 +420,7 @@ it("opens the sample project from signing in, and offers to look around until FF
   useUiStore.setState({ signInLater: false });
   // FFmpeg plays the sample. Until it is installed, signing in offers to look around instead.
   vi.spyOn(desktop, "ffmpegStatus").mockResolvedValue({ installed: false, canInstall: true });
+  vi.spyOn(desktop, "ffmpegInstall").mockRejectedValue(new Error("Offline"));
   await show();
   await vi.waitFor(() => expect(button("Look around first")).toBeTruthy());
   expect(button("Try a sample project")).toBeUndefined();

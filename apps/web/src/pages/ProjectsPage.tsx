@@ -1,5 +1,5 @@
 import { useOpenBackup } from "./projects/ProjectBackup";
-import { requireVideoTools } from "../lib/videoTools";
+import { requireVideoTools, useVideoTools } from "../lib/videoTools";
 import { useDeviceList, useFileSends, useProjectMoves } from "../lib/linkedDevices";
 import { peerStatus } from "../lib/deviceScope";
 import { libraryKey, projectComputers, trashLibraryProjects, type LibraryProject } from "./projects/deviceProjects";
@@ -28,7 +28,7 @@ import { useImportTranscription } from "../components/media/TranscriptionAction"
 import { WindowActions } from "../components/shell/WorkspaceNavigation";
 import { TrashView, trashChanged, useTrash } from "../components/shell/TrashView";
 import { announceTrashed, TrashUndoNote } from "../components/shell/TrashUndo";
-import { FfmpegSetupBanner, useFfmpegIssue } from "../components/shell/FfmpegSetup";
+import { FfmpegSetupBanner } from "../components/shell/FfmpegSetup";
 import { EmptyState, ErrorState, Icon, InlineError, Loading, Spinner } from "../components/ui/primitives";
 import { ProjectCard } from "./projects/ProjectCard";
 import { NewProjectModal } from "./projects/NewProjectModal";
@@ -349,7 +349,7 @@ export function ProjectsPage() {
   const [creatingSample, setCreatingSample] = useState(false);
   const [sampleError, setSampleError] = useState("");
   // The sample clip is made with FFmpeg: until it is installed, the banner above asks for it and the button waits.
-  const ffmpegMissing = !!useFfmpegIssue();
+  const ffmpegMissing = useVideoTools(s => s.status?.installed === false);
   const openSampleProject = async (fromSignIn = false) => {
     if (creatingSample) return;
     setCreatingSample(true);
