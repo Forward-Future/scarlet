@@ -78,6 +78,20 @@ function parseIdentity(reply: HelperReply | undefined): { dev: bigint; ino: bigi
   }
 }
 
+/** Windows PowerShell can fail on deep paths. Accept only a complete, read-only check by the
+ * packaged helper, which walks by handles without following junctions or changing permissions. */
+export function verifyPrivateLibrary(root: string): boolean {
+  try {
+    const { program, prefix } = requireHelper();
+    const stdout = execFileSync(program, [...prefix, "headless", "verify-library", root], {
+      ...helperProcessOptions(), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+    });
+    return parseReply(stdout)?.ok === true;
+  } catch {
+    return false;
+  }
+}
+
 export function inspectWindowsHeadlessDir(root: string, writable: boolean): { dev: bigint; ino: bigint } {
   const { program, prefix } = requireHelper();
   const args = [...prefix, "headless", "inspect-dir", root, ...(writable ? ["writable"] : [])];

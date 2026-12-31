@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { lstatSync, realpathSync } from "node:fs";
 import { isAbsolute, relative, sep } from "node:path";
 import { windowsAclShell } from "@scarlet/agent/dist/private-files.js";
+import { verifyPrivateLibrary } from "./services/headlessWindows.js";
 
 // The desktop reads these startup exit codes even when stderr is still in the pipe.
 // Use only the branch PowerShell actually took. Its raw exception echoes the entire
@@ -42,6 +43,8 @@ function Check-Children([bool]$beforeTightening) {
   $builtinSids=@('S-1-5-18','S-1-5-32-544')
   while ($pending.Count) {
     foreach ($entry in $pending.Pop().EnumerateFileSystemInfos()) {
+      # .NET returns minus one for a vanished file. All bits set is not evidence of a link.
+      if ([int]$entry.Attributes -eq -1) { if ($same) { exit 88 }; exit 79 }
       if ($entry.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { exit 81 }
       $security=$entry.GetAccessControl([System.Security.AccessControl.AccessControlSections]'Access,Owner')
       $owner=$security.GetOwner([System.Security.Principal.SecurityIdentifier])
@@ -86,8 +89,10 @@ function Check-Children([bool]$beforeTightening) {
     foreach ($entry in $aclRepairs) {
       if ([Console]::ReadLine() -cne [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($entry.FullName))) { exit 83 }
     }
+    if ($null -ne [Console]::ReadLine()) { exit 83 }
     foreach ($entry in $aclRepairs) {
       $entry.Refresh()
+      if ([int]$entry.Attributes -eq -1) { exit 79 }
       if ($entry.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { exit 81 }
       $security=$entry.GetAccessControl([System.Security.AccessControl.AccessControlSections]'Access,Owner')
       if ($security.GetOwner([System.Security.Principal.SecurityIdentifier]) -ne $id) { exit 83 }
@@ -116,9 +121,21 @@ function Check-Children([bool]$beforeTightening) {
   foreach ($entry in $repairs) {
     if ([Console]::ReadLine() -cne [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($entry.FullName))) { exit 82 }
   }
+  if ($null -ne [Console]::ReadLine()) { exit 82 }
   foreach ($entry in $repairs) {
+    $entry.Refresh()
+    if ([int]$entry.Attributes -eq -1) { exit 79 }
+    if ($entry.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { exit 81 }
     $security=$entry.GetAccessControl([System.Security.AccessControl.AccessControlSections]::Owner)
-    if ($security.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne 'S-1-5-32-544') { exit 82 }
+    $owner=$security.GetOwner([System.Security.Principal.SecurityIdentifier])
+    # A preview and its cached copy can be names of the same file. The first name already fixed both.
+    if ($owner -eq $id) {
+      $rules=$entry.GetAccessControl().GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])
+      if ($rules.Count -ne 1 -or !$rules[0].IsInherited -or $rules[0].AccessControlType -ne 'Allow' -or
+          $rules[0].IdentityReference -ne $id -or $rules[0].FileSystemRights -ne [System.Security.AccessControl.FileSystemRights]::FullControl) { exit 82 }
+      continue
+    }
+    if ($owner.Value -ne 'S-1-5-32-544') { exit 82 }
     $security.SetOwner($id)
     $entry.SetAccessControl($security)
     if ($entry.GetAccessControl().GetOwner([System.Security.Principal.SecurityIdentifier]) -ne $id) { exit 82 }
@@ -133,13 +150,30 @@ function checkedRepairs(root: string, output: Buffer, outsideCode: 82 | 83 = 82)
   // PowerShell can expand a short Windows profile name. Compare the real locations,
   // then check the original directory entry itself for links before sending it back.
   const library = realpathSync.native(root);
+  // A cached playback section can have several names in the same project's renders. Its owner and
+  // grants are shared by all of them. Every single name must be present in this same repair pass.
+  const previews = new Map<string, { count: bigint; paths: Set<string>; project: string }>();
   for (const name of names) {
     const file = Buffer.from(name, "base64").toString("utf16le");
     if (!isAbsolute(file)) throw new WindowsPrivacyError(outsideCode);
     const child = relative(library, realpathSync.native(file));
     if (!child || isAbsolute(child) || child.split(sep)[0] === "..") throw new WindowsPrivacyError(outsideCode);
-    const info = lstatSync(file);
-    if (!info.isDirectory() && (!info.isFile() || info.nlink !== 1)) throw new WindowsPrivacyError(81);
+    const info = lstatSync(file, { bigint: true });
+    if (info.isDirectory() || (info.isFile() && info.nlink === 1n)) continue;
+    const parts = child.split(sep);
+    const project = parts[1];
+    const preview = parts[2] === "renders" && /^rnd_[a-zA-Z0-9_-]+\.mp4$/.test(parts[3] ?? "");
+    const cached = parts[2] === "segments" && /^[a-f0-9]{64}\.mp4\.flac-\d+(?:-\d+)?\.section-[a-f0-9]{64}\.mp4$/.test(parts[3] ?? "");
+    if (!info.isFile() || info.ino === 0n || parts.length !== 4 || parts[0] !== "projects" || !project ||
+        !/^prj_[a-zA-Z0-9_-]+$/.test(project) || (!preview && !cached)) throw new WindowsPrivacyError(81);
+    const key = `${info.dev}:${info.ino}`;
+    const group = previews.get(key) ?? { count: info.nlink, paths: new Set<string>(), project };
+    if (group.count !== info.nlink || group.project !== project) throw new WindowsPrivacyError(81);
+    group.paths.add(child.toLowerCase());
+    previews.set(key, group);
+  }
+  for (const { count, paths } of previews.values()) {
+    if (BigInt(paths.size) !== count) throw new WindowsPrivacyError(81);
   }
   return names.join("\n") + "\n";
 }
@@ -162,7 +196,9 @@ export function restrictWindowsAccess(path: string, kind: "File" | "Directory", 
     "$same=$current.AreAccessRulesProtected -and $actual.Owner -eq $id -and $null -ne $actual.DiscretionaryAcl -and $actual.DiscretionaryAcl.Count -eq 1 -and $actual.DiscretionaryAcl[0].Equals($desired.DiscretionaryAcl[0])",
     kind === "Directory" ? checkWindowsChildren : "",
     `if (!$same) { if ($env:SCARLET_REFUSE_DACL_CHANGE) { exit 84 }; ${kind === "Directory" ? "Check-Children $true;" : ""} [System.IO.${kind}]::SetAccessControl($env:SCARLET_PRIVATE_PATH,$acl) }`,
-    kind === "Directory" ? "Check-Children $false" : "",
+    // Only an already-private root can use the read-only native scan after a .NET file error
+    // (including Windows PowerShell's MAX_PATH limit). Explicit refusals exit directly.
+    kind === "Directory" ? "try { Check-Children $false } catch { if ($same -and $_.Exception.GetBaseException() -is [System.IO.IOException]) { exit 88 }; throw }" : "",
   ].join(";");
   const shell = windowsAclShell();
   let repairMode: "owners" | "acls" | undefined;
@@ -187,6 +223,7 @@ export function restrictWindowsAccess(path: string, kind: "File" | "Directory", 
     } catch (error) {
       const { status, stdout } = error as { status?: number; stdout?: Buffer };
       if (kind === "File") throw new WindowsPrivacyError(80);
+      if (status === 88 && !repairMode && verifyPrivateLibrary(path)) return;
       if (status === 86 && !refuseChange && !repairedOwners && stdout?.length) {
         try { input = checkedRepairs(path, stdout, 82); }
         catch (problem) { throw problem instanceof WindowsPrivacyError ? problem : new WindowsPrivacyError(79); }

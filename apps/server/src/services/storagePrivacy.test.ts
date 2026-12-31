@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,6 +7,7 @@ import type { Ctx } from "../context.js";
 import { openDb } from "../db.js";
 import { Paths, startupFileAccess } from "../paths.js";
 import { createApp } from "../app.js";
+import { verifyPrivateLibrary } from "./headlessWindows.js";
 import { sweepLeftovers } from "./leftovers.js";
 import { seedSkills } from "./skills.js";
 
@@ -65,6 +66,18 @@ function windowsFixture(path: string, command: string) {
     ["-NoProfile", "-NonInteractive", "-Command", command], { encoding: "utf8", windowsHide: true, env: { ...process.env, SCARLET_TEST_LIBRARY: path } }).trim();
 }
 
+function windowsEditorOwner(paths: Paths) {
+  windowsFixture(paths.root, [
+    "$ErrorActionPreference='Stop'",
+    "$user=[System.Security.Principal.WindowsIdentity]::GetCurrent().User",
+    "foreach ($entry in (Get-ChildItem -LiteralPath $env:SCARLET_TEST_LIBRARY -Force -Recurse)) {",
+    "  $acl=$entry.GetAccessControl([System.Security.AccessControl.AccessControlSections]::Owner)",
+    "  $acl.SetOwner($user)",
+    "  $entry.SetAccessControl($acl)",
+    "}",
+  ].join("\n"));
+}
+
 function windowsAccessFailure(paths: Paths) {
   try { paths.ensureRoot(); } catch (error) {
     return (error as Error).message;
@@ -101,15 +114,7 @@ it.runIf(process.platform === "win32")("applies owner-only library access to exi
   writeFileSync(join(paths.root, "existing.txt"), "fixture");
   // Elevated Windows runners can give files to Administrators by default. Model an editor-owned library with
   // the original inherited grants intact, so ensureRoot still has to secure existing files and future children.
-  windowsFixture(paths.root, [
-    "$ErrorActionPreference='Stop'",
-    "$user=[System.Security.Principal.WindowsIdentity]::GetCurrent().User",
-    "foreach ($entry in (Get-ChildItem -LiteralPath $env:SCARLET_TEST_LIBRARY -Force -Recurse)) {",
-    "  $acl=$entry.GetAccessControl([System.Security.AccessControl.AccessControlSections]::Owner)",
-    "  $acl.SetOwner($user)",
-    "  $entry.SetAccessControl($acl)",
-    "}",
-  ].join("\n"));
+  windowsEditorOwner(paths);
   paths.ensureRoot();
   writeFileSync(join(paths.tmp, "new.txt"), "fixture");
   const check = [
@@ -159,6 +164,26 @@ it.runIf(process.platform === "win32")("applies owner-only library access to exi
   expect(windowsAccessFailure(paths)).toMatch(/^The Scarlet library still grants access to another account/);
 });
 
+it.runIf(process.platform === "win32")("checks a private library past MAX_PATH and still refuses a junction", () => {
+  const paths = new Paths(join(sandbox, "library"));
+  paths.ensureRoot();
+  openDb(paths.db).close();
+  const short = join(paths.tmp, "preview.mp4");
+  writeFileSync(short, "fixture");
+  // Set the ordinary editor owner before lengthening the path, even on an elevated runner.
+  windowsEditorOwner(paths);
+  const long = join(paths.tmp, "a".repeat(218) + ".mp4");
+  renameSync(short, long);
+  expect(long.length).toBeGreaterThan(260);
+  expect(verifyPrivateLibrary(paths.root)).toBe(true);
+  paths.ensureRoot();
+  const outside = join(sandbox, "outside");
+  mkdirSync(outside);
+  symlinkSync(outside, join(paths.tmp, "junction"), "junction");
+  expect(verifyPrivateLibrary(paths.root)).toBe(false);
+  expect(() => paths.ensureRoot()).toThrow();
+});
+
 function elevatedWindowsRunner(path: string) {
   // An ordinary user cannot assign an arbitrary owner. Windows CI runs elevated.
   return windowsFixture(path, [
@@ -173,6 +198,11 @@ it.runIf(process.platform === "win32")("reopens a private library created by an 
   paths.ensureRoot();
   openDb(paths.db).close();
   writeFileSync(join(paths.tmp, "sample.txt"), "fixture");
+  // Two timeline positions reuse one playback preview, even after clearing the cached section.
+  paths.ensureProject("prj_sample");
+  const preview = join(paths.renders("prj_sample"), "rnd_one.mp4");
+  writeFileSync(preview, "preview");
+  linkSync(preview, join(paths.renders("prj_sample"), "rnd_two.mp4"));
   // Reproduce the Windows default-owner policy deterministically, independent of the runner's defaults.
   windowsFixture(paths.root, [
     "$ErrorActionPreference='Stop'",
@@ -197,6 +227,19 @@ it.runIf(process.platform === "win32")("reopens a private library created by an 
   paths.ensureRoot();
   expect(statSync(paths.db, { bigint: true }).ctimeNs).toBe(stamp);
   openDb(paths.db).close();
+
+  // One more name outside the library disqualifies that same preview from repair.
+  linkSync(preview, join(sandbox, "outside.mp4"));
+  windowsFixture(preview, [
+    "$ErrorActionPreference='Stop'",
+    "$file=$env:SCARLET_TEST_LIBRARY",
+    "$acl=[System.IO.File]::GetAccessControl($file,[System.Security.AccessControl.AccessControlSections]::Owner)",
+    "$acl.SetOwner([System.Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))",
+    "[System.IO.File]::SetAccessControl($file,$acl)",
+  ].join("\n"));
+  expect(windowsAccessFailure(paths)).toMatch(/linked item/);
+  rmSync(join(sandbox, "outside.mp4"));
+  paths.ensureRoot();
 
   // Even an otherwise identical grant must not be adopted when it was set explicitly.
   windowsFixture(paths.root, [

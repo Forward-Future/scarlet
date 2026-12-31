@@ -154,3 +154,57 @@ it("repairs the owners in a library of thousands of files", async () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it.each([86, 87])("repairs only fully accounted-for playback links in one private project (exit %s)", status => {
+  const dir = mkdtempSync(join(tmpdir(), "scarlet-preview-"));
+  const library = join(dir, "library");
+  const project = join(library, "projects", "prj_sample");
+  const cache = join(project, "segments", `${"a".repeat(64)}.mp4.flac-192000.section-${"b".repeat(64)}.mp4`);
+  const preview = join(project, "renders", "rnd_sample.mp4");
+  const run = vi.mocked(execFileSync);
+  function repair(...files: string[]) {
+    run.mockClear();
+    const output = files.map(file => Buffer.from(file, "utf16le").toString("base64")).join("\r\n");
+    run.mockImplementationOnce(() => { throw Object.assign(new Error("private"), { status, stdout: Buffer.from(output) }); });
+    return () => restrictWindowsAccess(library, "Directory");
+  }
+  try {
+    mkdirSync(join(project, "segments"), { recursive: true });
+    mkdirSync(join(project, "renders"));
+    writeFileSync(cache, "preview");
+    linkSync(cache, preview);
+    expect(repair(cache, preview)).not.toThrow();
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(repair(cache, cache)).toThrow(/linked item/);
+    expect(repair(cache)).toThrow(/linked item/);
+    const other = join(library, "projects", "prj_other", "renders");
+    mkdirSync(other, { recursive: true });
+    const copy = join(other, "rnd_other.mp4");
+    linkSync(cache, copy);
+    expect(repair(cache, preview, copy)).toThrow(/linked item/);
+    linkSync(cache, join(dir, "outside.mp4"));
+    expect(repair(cache, preview)).toThrow(/linked item/);
+    expect(run).toHaveBeenCalledTimes(1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("accepts long paths only after a complete independent privacy check, never on a policy denial", async () => {
+  const helper = await import("./services/headlessWindows.js");
+  const verify = vi.spyOn(helper, "verifyPrivateLibrary").mockReturnValue(true);
+  const check = (status: number) => {
+    vi.mocked(execFileSync).mockImplementationOnce(() => { throw Object.assign(new Error("private path"), { status }); });
+    return () => restrictWindowsAccess("library", "Directory");
+  };
+  try {
+    expect(check(88)).not.toThrow();
+    expect(verify).toHaveBeenCalledWith("library");
+    for (const status of [1, 81, 82, 83, 84]) expect(check(status)).toThrow();
+    expect(verify).toHaveBeenCalledTimes(1);
+    verify.mockReturnValue(false);
+    expect(check(88)).toThrow(/could not verify/);
+  } finally {
+    verify.mockRestore();
+  }
+});

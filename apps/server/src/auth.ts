@@ -61,7 +61,7 @@ export function accessToken(ctx: Ctx): string {
   if (!existsSync(file)) {
     // Publish a fully written file even if two engines open this workspace together.
     const tmp = file + "." + randomUUID();
-    const fd = openSync(tmp, "wx", 0o600);
+    const fd = startupFileAccess("token", () => openSync(tmp, "wx", 0o600), ctx.log);
     let published: string | undefined;
     try {
       protectToken(tmp, fd);
@@ -115,7 +115,7 @@ export function publishDesktopSession(ctx: Ctx, port: number) {
   const token = "sct_" + randomBytes(32).toString("hex");
   const file = join(ctx.paths.root, "desktop-session.json");
   const tmp = file + "." + randomUUID();
-  const fd = openSync(tmp, "wx", 0o600);
+  const fd = startupFileAccess("session", () => openSync(tmp, "wx", 0o600), ctx.log);
   try {
     try {
       protectToken(tmp, fd);
@@ -124,7 +124,7 @@ export function publishDesktopSession(ctx: Ctx, port: number) {
     startupFileAccess("session", () => renameSync(tmp, file), ctx.log);
     desktopSessions.set(ctx, token);
   } finally {
-    if (existsSync(tmp)) unlinkSync(tmp);
+    if (existsSync(tmp)) startupFileAccess("session", () => unlinkSync(tmp), ctx.log);
   }
 }
 
