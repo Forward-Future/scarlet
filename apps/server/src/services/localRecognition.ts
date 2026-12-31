@@ -1,5 +1,5 @@
 import type { AudioLane, AudioWork } from "./audioWork.js";
-import { localWorkerCrash } from "../transcribe/workerFailure.js";
+import { localWorkerFailure } from "../transcribe/workerFailure.js";
 
 type Reading = {
   lane: AudioLane; work: AudioWork; signal: AbortSignal; more: boolean;
@@ -50,7 +50,7 @@ export async function runLocalRecognition<T>(reading: Reading, read: () => Promi
           recent.delete(key);
           return result;
         } catch (error) {
-          if (!signal.aborted && localWorkerCrash(error)) {
+          if (!signal.aborted && localWorkerFailure(error) === "crashed") {
             const now = Date.now();
             const streak: Failures = previous && now - previous.last < 600_000 ? previous : { recordings: new Set<string>(), last: now, step: 0 };
             streak.last = now;
