@@ -67,10 +67,13 @@ fn refuses_a_missing_package_program_and_targets_the_working_copy_directly() {
     let spec = || command::npm_spec(&shim, "claude", &args, &env);
     assert!(spec().unwrap_err().to_string().contains("missing npm CLI entry point"));
     std::fs::write(&program, "").unwrap();
-    let expected = SpawnSpec { file: program.to_string_lossy().into_owned(), args: args.to_vec(), verbatim: false };
-    assert_eq!(spec().unwrap(), expected);
+    let direct = spec().unwrap();
+    // Windows accepts either path separator, including a mix from scoped package names.
+    assert_eq!(Path::new(&direct.file), program.as_path());
+    assert_eq!(direct.args, args);
+    assert!(!direct.verbatim);
     #[cfg(windows)]
-    assert_eq!(runner_spec(shim.to_str().unwrap(), &args, &env).unwrap(), expected);
+    assert_eq!(runner_spec(shim.to_str().unwrap(), &args, &env).unwrap(), direct);
 }
 
 #[cfg(windows)]

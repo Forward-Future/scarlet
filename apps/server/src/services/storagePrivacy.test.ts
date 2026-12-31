@@ -172,6 +172,7 @@ it.runIf(process.platform === "win32")("checks a private library past MAX_PATH a
   writeFileSync(short, "fixture");
   // Set the ordinary editor owner before lengthening the path, even on an elevated runner.
   windowsEditorOwner(paths);
+  expect(verifyPrivateLibrary(paths.root), "private library before renaming the preview").toBe(true);
   const long = join(paths.tmp, "a".repeat(218) + ".mp4");
   renameSync(short, long);
   expect(long.length).toBeGreaterThan(260);

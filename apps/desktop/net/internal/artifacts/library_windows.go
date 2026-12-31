@@ -19,7 +19,21 @@ func verifyLibrary(root string) error {
 	if err != nil {
 		return err
 	}
-	h, _, err := openRootDirWithAccess(root, windows.READ_CONTROL, false)
+	// A profile or TEMP path may use an 8.3 alias. Expand only the spelling,
+	// without resolving junctions. The opened handle must still match this path.
+	if !filepath.IsAbs(root) {
+		return &headlessErr{code: "invalid"}
+	}
+	path, err := windows.UTF16PtrFromString(toExtendedPath(root))
+	if err != nil {
+		return err
+	}
+	long := make([]uint16, 32768)
+	n, err := windows.GetLongPathName(path, &long[0], uint32(len(long)))
+	if err != nil || n == 0 || n >= uint32(len(long)) {
+		return &headlessErr{code: "invalid"}
+	}
+	h, _, err := openRootDirWithAccess(windows.UTF16ToString(long[:n]), windows.READ_CONTROL, false)
 	if err != nil {
 		return err
 	}

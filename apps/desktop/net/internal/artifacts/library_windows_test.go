@@ -13,7 +13,7 @@ import (
 
 func TestVerifyPrivateLibrary(t *testing.T) {
 	base := realTempDir(t)
-	root := filepath.Join(base, "library")
+	root := filepath.Join(base, "private test library")
 	must(t, os.Mkdir(root, 0700))
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	must(t, err)
@@ -40,6 +40,14 @@ func TestVerifyPrivateLibrary(t *testing.T) {
 	check(false)
 	set(root, dirRule)
 	check(true)
+	// A volume with short names disabled returns the original spelling.
+	full, err := windows.UTF16PtrFromString(root)
+	must(t, err)
+	short := make([]uint16, 32768)
+	n, err := windows.GetShortPathName(full, &short[0], uint32(len(short)))
+	must(t, err)
+	alias := windows.UTF16ToString(short[:n])
+	must(t, verifyLibrary(alias))
 	long := filepath.Join(root, strings.Repeat("a", 130))
 	must(t, os.Mkdir(long, 0700))
 	set(long, dirRule)
@@ -56,6 +64,9 @@ func TestVerifyPrivateLibrary(t *testing.T) {
 	outside := filepath.Join(base, "outside.mp4")
 	must(t, os.Link(clip, outside))
 	check(false)
+	if verifyLibrary(alias) == nil {
+		t.Fatal("short path accepted an outside link")
+	}
 	must(t, os.Remove(outside))
 	if err := os.Symlink(base, filepath.Join(root, "junction")); err == nil {
 		check(false)
