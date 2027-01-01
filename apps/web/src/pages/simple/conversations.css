@@ -275,9 +275,10 @@
 [data-workspace] .original-request[aria-expanded="true"] svg { transform: rotate(90deg); }
 [data-workspace] #conversation-panel .composer-dock { margin: 0; padding: 12px; }
 [data-workspace] .conversation-pending {
-  flex: none; align-self: flex-start; margin: 6px 18px; color: var(--color-warn);
+  display: block; text-align: left; flex: none; align-self: flex-start; margin: 6px 18px; color: var(--color-warn);
   max-width: calc(100% - 36px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+[data-workspace] .simple-thread > .simple-error { flex: none; padding: 10px 20px; overflow-wrap: anywhere; }
 [data-workspace] #conversation-panel .simple-chat::before { content: none; }
 @media (max-width: 767px) {
   [data-workspace] .simple-workspace > .simple-rail { width: 100% !important; flex: 1; min-height: 0; }

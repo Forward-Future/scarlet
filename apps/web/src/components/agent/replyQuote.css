@@ -15,5 +15,5 @@
 .reply-quote > div { flex: 1; min-width: 0; }
 .reply-quote span { display: block; color: #c3aff0; font-size: 12px; font-weight: 550; margin-bottom: 2px; }
 .reply-quote p { color: #c8c8cb; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
-.reply-quote button { flex: none; color: #aaa; display: grid; place-items: center; width: 23px; height: 23px; border-radius: 5px; cursor: pointer; }
-.reply-quote button:hover { background: #373739; color: #eee; }
+.reply-quote > button { flex: none; color: #aaa; display: grid; place-items: center; width: 23px; height: 23px; border-radius: 5px; cursor: pointer; }
+.reply-quote > button:hover { background: #373739; color: #eee; }

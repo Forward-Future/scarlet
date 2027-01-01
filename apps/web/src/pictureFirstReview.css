@@ -117,7 +117,7 @@
   justify-content: flex-end;
   gap: 5px 12px;
 }
-[data-workspace] .edit-card .edit-card-controls :is(.review-actions > button, .edit-card-reject) {
+[data-workspace] .edit-card .edit-card-controls :is(.review-actions > button, .edit-card-reject, .edit-card-close) {
   margin: 0;
   min-height: 34px;
   padding: 0 12px;
@@ -130,7 +130,7 @@
   font-weight: 500;
   gap: 11px;
 }
-[data-workspace] .edit-card .edit-card-controls :is(.review-actions > button, .edit-card-reject):enabled:hover {
+[data-workspace] .edit-card .edit-card-controls :is(.review-actions > button, .edit-card-reject, .edit-card-close):enabled:hover {
   color: var(--color-fg);
   background: var(--color-raised);
 }
@@ -182,7 +182,7 @@
   [data-workspace] .edit-card-heading .edit-card-what { font-size: 15px; }
   [data-workspace] .edit-card-heading + div .edit-card-title { font-size: 14px; line-height: 19px; }
   [data-workspace] .edit-card-controls :is(.review-actions, .edit-card-acts) { gap: 4px; }
-  [data-workspace] .edit-card .edit-card-controls :is(.review-actions > button, .edit-card-reject) {
+  [data-workspace] .edit-card .edit-card-controls :is(.review-actions > button, .edit-card-reject, .edit-card-close) {
     padding-inline: 8px;
     min-height: 30px;
     gap: 6px;

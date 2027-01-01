@@ -400,7 +400,7 @@ export function AppliedEditCard({ projectId, focusThread, reviewingEdit, editDid
           approveLabel={shownMarker ? "Done" : "Keep"} approveKey={shownMarker ? "D" : "K"}
           reject={appliedTarget && rejectTarget && <RejectEdit key={`reject ${openEditKey}`} projectId={projectId} thread={focusThread}
             target={rejectTarget} edits={rejectedEdits} editsOn={appliedTarget.version} editsFrom={rejectedFrom} onEngine={onEngineReject} onSent={onSentReject} />} />
-        {!shownMarker && <button type="button" className="btn btn-ghost" title="Close without changing the edit (Esc)" onClick={onClose}>Close</button>}
+        {!shownMarker && <button type="button" className="btn btn-ghost edit-card-close" title="Close without changing the edit (Esc)" onClick={onClose}>Close</button>}
       </span>}
     </div>
   </section>;

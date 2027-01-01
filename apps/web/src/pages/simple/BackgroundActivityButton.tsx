@@ -114,7 +114,7 @@ export function BackgroundActivityButton({ importing, onOpenMedia, onOpenExport 
   const showFooter = processing.available || hasMedia || hasExport;
   const triggerClass = `activity-trigger${pill.tone === "muted" ? " is-muted" : ""}`;
 
-  return <Dropdown floating align="left" width={240} label="Background activity"
+  return <Dropdown floating align="left" width={280} label="Background activity"
     description={description} previewOnHover triggerClass={triggerClass}
     button={<>
       <ActivityRing mode={pill.ring} progress={pill.progress} />
