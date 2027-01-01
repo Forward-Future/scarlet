@@ -4,7 +4,7 @@
  * request and outside the project's queue, whose edits join the request. The request waits for it and hears back what
  * it saved and said.
  */
-import { AgentId, type RunChoice, skillCommands, skillLeadTasks, inspectSelectedModels, isAgentConfiguredOnHost, isProjectEditTask, REVIEW_TASK_ID, supportedOptions, taskModelChoice, type HandOffModel, type HandOffResult, type Task, type TaskModelType } from "@scarlet/shared";
+import { AgentId, type AgentHost, type RunChoice, skillCommands, skillLeadTasks, inspectSelectedModels, isAgentConfiguredOnHost, isProjectEditTask, REVIEW_TASK_ID, supportedOptions, taskModelChoice, type HandOffModel, type HandOffResult, type Task, type TaskModelType } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { badRequest } from "../errors.js";
 import { waitFor } from "../events.js";
@@ -12,33 +12,35 @@ import { taskFailureReason } from "../telemetry/failureReason.js";
 import { threadOf } from "./changes/common.js";
 import { handedOffBy } from "./handOffScope.js";
 import { computerNameForModelStatus, hostsWithOnline, recordHelperUnavailable } from "./modelValidation.js";
-import { runAttemptIds, runRoot } from "./runAttempts.js";
+import { latestAnswerId, runAttemptIds, runRoot } from "./runAttempts.js";
 import { ASSISTANT_UNAVAILABLE_REASONS, FINISHED_TASK, cancelTask, createTask, handOffHeard, requestedDialogue, saveTask } from "./tasks.js";
 
 type By = HandOffModel;
+type HostLookup = () => readonly AgentHost[];
 
-const onlineHosts = (ctx: Ctx) => hostsWithOnline(ctx).filter(h => h.online);
+const onlineHosts = (ctx: Ctx, getHosts?: HostLookup) => (getHosts ? getHosts() : hostsWithOnline(ctx)).filter(h => h.online);
+const readOnlineHosts = (ctx: Ctx, online?: readonly AgentHost[]) => online ?? onlineHosts(ctx);
 
-function matchingAgents(ctx: Ctx, by: Pick<By, "agent" | "model">) {
-  return onlineHosts(ctx).flatMap(h => h.agents.filter(a => a.id === by.agent && a.installed && a.loggedIn !== false
+function matchingAgents(ctx: Ctx, by: Pick<By, "agent" | "model">, online?: readonly AgentHost[]) {
+  return readOnlineHosts(ctx, online).flatMap(h => h.agents.filter(a => a.id === by.agent && a.installed && a.loggedIn !== false
     // When its list of models couldn't be read, any model may be there. The queue and unavailableHandOffTypes take it so too.
     && (!by.model || a.model === by.model || (a.models ? a.models.includes(by.model) : isAgentConfiguredOnHost(a)))));
 }
 
-function modelProfiles(ctx: Ctx, by: Pick<By, "agent" | "model">) {
-  return matchingAgents(ctx, by)
+function modelProfiles(ctx: Ctx, by: Pick<By, "agent" | "model">, online?: readonly AgentHost[]) {
+  return matchingAgents(ctx, by, online)
     .map(a => a.modelOptions?.[by.model ?? a.model ?? ""])
     .filter((p): p is NonNullable<typeof p> => !!p);
 }
 
 /** Whether a host the editor has online has this model signed in. */
-function signedIn(ctx: Ctx, by: Pick<By, "agent" | "model">): boolean {
-  return matchingAgents(ctx, by).length > 0;
+function signedIn(ctx: Ctx, by: Pick<By, "agent" | "model">, online?: readonly AgentHost[]): boolean {
+  return matchingAgents(ctx, by, online).length > 0;
 }
 
-function resolvedTuning(ctx: Ctx, by: By): Pick<By, "effort" | "serviceTier"> {
+function resolvedTuning(ctx: Ctx, by: By, online?: readonly AgentHost[]): Pick<By, "effort" | "serviceTier"> {
   if (!by.effort && !by.serviceTier) return {};
-  return supportedOptions(modelProfiles(ctx, by), by.effort, by.serviceTier);
+  return supportedOptions(modelProfiles(ctx, by, online), by.effort, by.serviceTier);
 }
 
 /** Only skills explicitly selected for the current request can assign the entire edit.
@@ -75,15 +77,15 @@ function handOffModels(ctx: Ctx) {
 }
 
 /** The model with the name its host gives it ("Gemini 3 Pro"), so the chat and the model running a request say it as the editor reads it. */
-function named(ctx: Ctx, by: By): By {
-  const label = onlineHosts(ctx).flatMap(h => h.agents).find(a => a.id === by.agent && a.modelLabels?.[by.model ?? ""])?.modelLabels?.[by.model ?? ""];
+function named(ctx: Ctx, by: By, online?: readonly AgentHost[]): By {
+  const label = readOnlineHosts(ctx, online).flatMap(h => h.agents).find(a => a.id === by.agent && a.modelLabels?.[by.model ?? ""])?.modelLabels?.[by.model ?? ""];
   return label ? { ...by, label } : by;
 }
 
-function sameModel(ctx: Ctx, task: Pick<Task, "agent" | "model" | "effort" | "fast" | "serviceTier">, by: By): boolean {
+function sameModel(ctx: Ctx, task: Pick<Task, "agent" | "model" | "effort" | "fast" | "serviceTier">, by: By, online?: readonly AgentHost[]): boolean {
   if (task.agent !== by.agent || (task.model ?? "") !== (by.model ?? "")) return false;
-  const tuning = resolvedTuning(ctx, by);
-  const profiles = modelProfiles(ctx, by);
+  const tuning = resolvedTuning(ctx, by, online);
+  const profiles = modelProfiles(ctx, by, online);
   const defaultEffort = profiles.length > 0 && profiles.every(p => p.defaultEffort === profiles[0]?.defaultEffort) ? profiles[0]?.defaultEffort : undefined;
   const defaultSpeed = profiles.length > 0 && profiles.every(p => p.defaultSpeed === profiles[0]?.defaultSpeed) ? profiles[0]?.defaultSpeed : undefined;
   const taskTier = task.serviceTier ?? (task.fast ? "fast" : undefined);
@@ -100,13 +102,17 @@ function sameModel(ctx: Ctx, task: Pick<Task, "agent" | "model" | "effort" | "fa
  * The kinds of work this request hands off: those the editor gave a model (or thinking effort / speed) other than the
  * request's own, signed in on a host that is online. A request of any other kind, and a hand-off itself, hands off nothing.
  */
-export function handOffTypes(ctx: Ctx, task: Task): Array<TaskModelType & { by: By }> {
+export function handOffTypes(ctx: Ctx, task: Task, getHosts?: HostLookup): Array<TaskModelType & { by: By }> {
   if (!isProjectEditTask(task)) return [];
+  let online: readonly AgentHost[] | undefined;
+  const readOnline = () => (online ??= onlineHosts(ctx, getHosts));
   return handOffModels(ctx).flatMap(type => {
     const by = taskModelChoice(type);
-    if (!by || !signedIn(ctx, by) || sameModel(ctx, task, by)) return [];
-    const tuning = resolvedTuning(ctx, by);
-    return [{ ...type, by: named(ctx, { agent: by.agent, ...(by.model && { model: by.model }), ...tuning }) }];
+    if (!by) return [];
+    const current = readOnline();
+    if (!signedIn(ctx, by, current) || sameModel(ctx, task, by, current)) return [];
+    const tuning = resolvedTuning(ctx, by, current);
+    return [{ ...type, by: named(ctx, { agent: by.agent, ...(by.model && { model: by.model }), ...tuning }, current) }];
   });
 }
 
@@ -191,16 +197,14 @@ export async function handOff(ctx: Ctx, askerId: string, ask: HandOffAsk, waitMs
     }
     const brief = ask.brief?.trim();
     if (!brief) throw badRequest("bad_request", "Say what the model should do in `brief`.");
-    const answer = ctx.db.prepare(`SELECT id FROM task_events INDEXED BY task_events_kind
-      WHERE task_id IN (${attempts.sql}) AND event_kind = 'answer' ORDER BY rowid DESC LIMIT 1`)
-      .get(...attempts.params) as { id: string } | undefined;
+    const answerId = latestAnswerId(ctx, asker);
     const context = { ...sharedContext(asker), threadId: threadOf(asker), checksTaskId: asker.id,
-      handOff: { typeId: type.id, name: type.name, ...(type.description && { description: type.description }), brief, ...(answer && { answerId: answer.id }) } };
+      handOff: { typeId: type.id, name: type.name, ...(type.description && { description: type.description }), brief, ...(answerId && { answerId }) } };
     // Never start a second writer beside an active one. Only a completed result for the current answer is reusable.
     run = mine().find(t => t.context.handOff?.typeId === type.id && t.context.handOff.brief === brief &&
-      (!FINISHED_TASK.has(t.state) || (t.state === "done" && t.context.handOff.answerId === answer?.id)));
+      (!FINISHED_TASK.has(t.state) || (t.state === "done" && t.context.handOff.answerId === answerId)));
     // An unclaimed job has nothing to restart. A reconnect, by contrast, can already have saved work and a session.
-    if (run?.state === "queued" && !run.startedAt && !run.resumeRootId && run.context.handOff?.answerId !== answer?.id) {
+    if (run?.state === "queued" && !run.startedAt && !run.resumeRootId && run.context.handOff?.answerId !== answerId) {
       run = saveTask(ctx, { ...run, context: { ...run.context, ...context } });
     }
     if (!run) {
@@ -236,6 +240,8 @@ export async function handOff(ctx: Ctx, askerId: string, ask: HandOffAsk, waitMs
       current = next;
     }
     if (current && FINISHED_TASK.has(current.state)) handOffHeard(ctx, current);
+    // One that ended because its model signed out keeps why (`endUnavailableHandOff`).
+    if (current?.state === "cancelled" && current.error) return { state: "unavailable", reason: current.error };
     if (!current || current.state === "cancelled") return { state: "failed", handoffId: run.id, error: "The hand-off was stopped.", by };
     if (current.state === "failed") {
       if (ASSISTANT_UNAVAILABLE_REASONS.has(taskFailureReason(current))) {
@@ -255,18 +261,26 @@ export async function handOff(ctx: Ctx, askerId: string, ask: HandOffAsk, waitMs
       return { state: "done", handoffId: run.id, summary: current.summary?.trim() || "It finished without saying what it did.", changeIds, by };
     }
     if (current.state === "queued" && !signedIn(ctx, { agent: current.agent, ...(current.model && { model: current.model }) })) {
-      cancelTask(ctx, current);
-      const computerName = computerNameForModelStatus(ctx, asker.context.fromLinkedComputer);
-      const where = computerName ? ` on ${computerName}` : " on this computer";
-      const name = current.context.handOff?.name || "this task";
-      const label = by.label ?? by.model ?? by.agent;
-      const reason = `${label}, the model the editor chose for ${name}, isn't signed in${where}. Tell the editor it isn't available instead of silently doing ${name} yourself.`;
-      recordHelperUnavailable(ctx, asker, "task", `${label} (${name}) isn’t signed in${where}.`);
+      const { ended, reason } = endUnavailableHandOff(ctx, asker, current);
+      handOffHeard(ctx, ended);
       return { state: "unavailable", reason };
     }
     if (FINISHED_TASK.has(current.state) || signal?.aborted || Date.now() >= deadline) return { state: "working", handoffId: run.id, by };
     await waitFor(ctx.bus, "ws", Math.min(500, deadline - Date.now()), e => (e.type === "task.updated" && e.task.id === run!.id) || e.type === "host.updated", signal);
   }
+}
+
+/** End a hand-off still waiting for a model no computer has signed in now: the editor is told, and it keeps the reason for its request's model. */
+export function endUnavailableHandOff(ctx: Ctx, asker: Task, run: Task): { ended: Task; reason: string } {
+  const computerName = computerNameForModelStatus(ctx, asker.context.fromLinkedComputer);
+  const where = computerName ? ` on ${computerName}` : " on this computer";
+  const name = run.context.handOff?.name || "this task";
+  const by = named(ctx, { agent: run.agent, ...(run.model && { model: run.model }) });
+  const label = by.label ?? by.model ?? by.agent;
+  const reason = `${label}, the model the editor chose for ${name}, isn't signed in${where}. Tell the editor it isn't available instead of silently doing ${name} yourself.`;
+  // Said first: a request that only waited for this can end with it.
+  recordHelperUnavailable(ctx, asker, "task", `${label} (${name}) isn’t signed in${where}.`);
+  return { ended: cancelTask(ctx, { ...run, error: reason }), reason };
 }
 
 /** The request a hand-off works for, whose edits its saves are. Any other task is its own request. */

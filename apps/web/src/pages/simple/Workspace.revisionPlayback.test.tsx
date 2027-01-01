@@ -13,6 +13,7 @@ import { useProjectStore, type ProjectData } from "../../stores/project";
 import { useHostsStore } from "../../stores/hosts";
 import { useUiStore } from "../../stores/ui";
 import { SimpleWorkspace } from "../SimpleWorkspace";
+import { readyProjectState, stubMatchMedia, stubWorkspaceApi } from "./simpleWorkspace.testkit";
 
 /** Tracks HTMLMediaElement play/pause state accurately in happy-dom without network playback. */
 function stubMediaWithState() {
@@ -60,10 +61,7 @@ describe("sending a revision while paused does not auto-play the video", () => {
     localStorage.clear();
     useUiStore.setState(oldUi, true);
     usePlayerStore.setState({ ...oldPlayer, time: 0, duration: 0, playing: false, rate: 1, shuttleRate: 0 }, true);
-    vi.spyOn(window, "matchMedia").mockImplementation(query => ({
-      matches: false, media: query, onchange: null,
-      addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn(),
-    } as unknown as MediaQueryList));
+    stubMatchMedia();
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
@@ -109,17 +107,8 @@ describe("sending a revision while paused does not auto-play the video", () => {
       fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
     };
     useHostsStore.setState({ hosts: db.hosts });
-    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
-    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
-    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
-    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
-    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
-    vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
-    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
-    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
-    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
-    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
-    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
+    useProjectStore.setState(readyProjectState(data));
+    stubWorkspaceApi(db);
     vi.spyOn(api, "timeline").mockImplementation(async (_, version = "head") => ({
       timeline: { ...structuredClone(baseTimeline), version },
     }));

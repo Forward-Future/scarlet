@@ -183,7 +183,7 @@ describe("Log footage in the edit", () => {
     // Reproduce the decoded frame metadata of an ALEXA ProRes 4444 sample. A seek also exercises
     // FFmpeg's automatic conversion before the input trim, ahead of the requested LUT.
     await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x96:r=10:d=0.8",
-      "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuv444p10le", "-threads:v", "1",
+      "-c:v", "prores_ks", "-profile:v", "4444", "-q:v", "1", "-pix_fmt", "yuv444p10le", "-threads:v", "1",
       "-bsf:v", "prores_metadata=color_primaries=0:color_trc=0:colorspace=0", "-y", file]);
     const color = { log: "LogC", bitDepth: 12 };
     const log = logConversionOf(color);
@@ -215,7 +215,7 @@ describe("Log footage in the edit", () => {
   it("keeps a valid ProRes transport matrix even when the clip requests a LogC3 conversion", async () => {
     const file = join(dir, "valid-matrix.mov");
     await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x96:r=10:d=0.8",
-      "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuv444p10le", "-threads:v", "1",
+      "-c:v", "prores_ks", "-profile:v", "4444", "-q:v", "1", "-pix_fmt", "yuv444p10le", "-threads:v", "1",
       "-bsf:v", "prores_metadata=color_primaries=9:color_trc=14:colorspace=9", "-y", file]);
     const source = await probeMedia(file);
     expect(source.pixFmt).toBe("yuv444p12le");

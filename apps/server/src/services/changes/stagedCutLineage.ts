@@ -26,6 +26,11 @@ export function dialogueParts(projectId: string, rootId: string) {
   return { ids, args: [projectId, projectId, ...attempts.params, projectId, projectId, REVISED] };
 }
 
+const byCreatedAt = (a: Change, b: Change) => {
+  const left = a.createdAt ?? "", right = b.createdAt ?? "";
+  return left < right ? -1 : left > right ? 1 : 0;
+};
+
 /**
  * The pass that holds a named pass's staged cuts now that revisions have replaced the named one. A request about one
  * cut names the pass as it stood when the editor sent it, and each revision ahead of it in the queue makes a new pass.
@@ -38,11 +43,17 @@ export function revisedPass(ctx: Ctx, named: Change, stopAt?: string): Change | 
   let carried: Change | undefined;
   for (const from = [named]; from.length;) {
     const at = from.pop()!;
-    // What replaced it: the pass a revision put in its place, and what a revision started from its card made of it.
-    const made = ctx.repos.changes.select(`project_id = ? AND json_extract(json, '$.intent') = 'suggestion' AND json_extract(json, '$.fromVersion') = ?
-      AND (id = ? OR json_extract(json, '$.taskId') IN (SELECT id FROM tasks WHERE project_id = ? AND kind IN ('edit','revise','note')
-        AND json_extract(json, '$.context.changeId') = ? AND json_extract(json, '$.context.cutIndex') IS NOT NULL))`,
-      [named.projectId, named.fromVersion, at.rejectReason === REVISED || at.state === "revising" ? at.replacedBy ?? "" : "", named.projectId, at.id]);
+    // What replaced it: what a revision started from its card made of it (unary `+` strips `tasks.id` TEXT affinity so
+    // `json_extract` stays indexed on `changes_by_task`), and the pass a revision put in its place via primary key.
+    const byTask = ctx.repos.changes.select(`project_id = ? AND json_extract(json, '$.intent') = 'suggestion' AND json_extract(json, '$.fromVersion') = ?
+      AND json_extract(json, '$.taskId') IN (SELECT +id FROM tasks WHERE project_id = ? AND kind IN ('edit','revise','note')
+        AND json_extract(json, '$.context.changeId') = ? AND json_extract(json, '$.context.cutIndex') IS NOT NULL)`,
+      [named.projectId, named.fromVersion, named.projectId, at.id]);
+    const direct = (at.rejectReason === REVISED || at.state === "revising") && at.replacedBy && !seen.has(at.replacedBy)
+      && !byTask.some(c => c.id === at.replacedBy) ? ctx.repos.changes.get(at.replacedBy) : null;
+    const replaced = direct && direct.projectId === named.projectId && direct.intent === "suggestion"
+      && direct.fromVersion === named.fromVersion ? direct : null;
+    const made = replaced ? [...byTask, replaced].sort(byCreatedAt) : byTask;
     for (const next of made) {
       if (seen.has(next.id)) continue;
       seen.add(next.id);

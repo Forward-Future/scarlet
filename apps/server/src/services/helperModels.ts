@@ -1,12 +1,13 @@
 import {
   chooseImageGenerator, chooseListener, chooseWatcher, imageGeneratorForAgent, mediaModelProfiles, supportedOptions,
-  type AgentAvailability, type Listener, type Task,
+  type AgentAvailability, type AgentHost, type Listener, type Task,
 } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { hostsWithOnline } from "./modelValidation.js";
 
 const selectors = { listening: chooseListener, watching: chooseWatcher, imageGeneration: chooseImageGenerator };
-const onlineAgents = (ctx: Ctx) => hostsWithOnline(ctx).filter(h => h.online).flatMap(h => h.agents);
+const onlineAgents = (ctx: Ctx, getHosts?: () => readonly AgentHost[]) =>
+  (getHosts ? getHosts() : hostsWithOnline(ctx)).filter(h => h.online).flatMap(h => h.agents);
 
 function named(agents: AgentAvailability[], by: Listener): Listener {
   if (by.label) return by;
@@ -14,8 +15,8 @@ function named(agents: AgentAvailability[], by: Listener): Listener {
   return label ? { ...by, label } : by;
 }
 
-export function mediaHelperFor(ctx: Ctx, role: keyof typeof selectors): Listener | undefined {
-  const agents = onlineAgents(ctx);
+export function mediaHelperFor(ctx: Ctx, role: keyof typeof selectors, getHosts?: () => readonly AgentHost[]): Listener | undefined {
+  const agents = onlineAgents(ctx, getHosts);
   const select = selectors[role];
   const chosen = select(agents, ctx.settings()[role]);
   if (!chosen) return undefined;

@@ -27,14 +27,10 @@ describe("work that outlasts its call", () => {
     expect(ends).toHaveLength(3);
   });
 
-  it("is handed to nobody once what it reads has changed, and can be waited for", async () => {
+  it("is handed to nobody once what it reads has changed", async () => {
     const work = new CarriedWork<string>(), { ends, run } = slow();
     expect(await work.collect("v7", run, 0)).toBeUndefined();
-    const ended = vi.fn(), waiting = work.ended("v7").then(ended);
-    await work.ended("another");
-    expect(ended).not.toHaveBeenCalled();
     ends[0]!("read");
-    await waiting;
     work.forget();
     expect(await work.collect("v7", run, 0)).toBeUndefined();
     expect(ends).toHaveLength(2);
@@ -79,14 +75,16 @@ describe("work that outlasts its call", () => {
     expect(audits).toHaveLength(1);
   });
 
-  it("goes on from the check a save left running, not beside it", async () => {
+  it("reuses a requested check that is still running", async () => {
     const { checks, audits } = closingCheck();
-    expect(await checks.recheckRepeats("v7")).toMatchObject({ status: "reading", next: expect.stringContaining("dialogue_check_repeats") });
+    expect(await checks.askRepeats("v7")).toMatchObject({ status: "reading", next: expect.stringContaining("Call again") });
     await vi.waitFor(() => expect(audits).toHaveLength(1));
     expect(await checks.askRepeats("v7")).toMatchObject({ status: "reading" });
     await settle();
     expect(audits).toHaveLength(1);
     audits[0]!();
-    await vi.waitFor(() => expect(audits).toHaveLength(2));
+    await settle();
+    expect(await checks.askRepeats("v7")).toMatchObject({ version: "v7", repeats: [] });
+    expect(audits).toHaveLength(1);
   });
 });

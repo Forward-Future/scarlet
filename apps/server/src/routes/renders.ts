@@ -1,11 +1,11 @@
 import { resolve } from "node:path";
 import { stat } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
-import { TRANSITION_RENDER_REVISION, effectKind, extractFrame, extractFilmstrip, fileInDirectory, fileInDirectoryAsync, graphicFileStamp, isStillAsset, lutFileStamps, mediaFilePath, nativePictureKey, packFiles, parseRate, probeMedia, renderTimelineFrame, timelinePreviewDecoder, transitionPackStamps, webmAlpha, webmAlphaPacks, type CaptionFonts } from "@scarlet/render";
+import { TRANSITION_RENDER_REVISION, effectKind, extractFrame, extractFilmstrip, fileInDirectory, fileInDirectoryAsync, graphicFileStamp, isStillAsset, lutFileStamps, mediaFilePath, nativePictureKey, packFiles, parseRate, probeMedia, readsRangeInRgb, renderTimelineFrame, timelinePreviewDecoder, transitionPackStamps, webmAlpha, webmAlphaPacks, type CaptionFonts } from "@scarlet/render";
 import { clipEnd, intervalCandidates, isPlaybackWindow, previewPixelHeight, FILMSTRIP_SEEK_BATCH, MAX_CUT_PLAYBACK_SECONDS, planTransitions, snapToFrame, timelineDuration, type MediaAsset, type Project, type Timeline, type TimeRange, type TransitionMotion } from "@scarlet/timeline";
 import { Hono } from "hono";
 import { z } from "zod/v3";
-import { fullRenderContext, RenderKind, RenderRequest, type Render } from "@scarlet/shared";
+import { fullRenderContext, RenderKind, RenderRequest, type Render, type WsEvent } from "@scarlet/shared";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { requestAttempt, requireProjectEditAttempt } from "../services/taskAttempt.js";
@@ -43,7 +43,7 @@ function plainSourceFrame(visible: Timeline["tracks"], range: TimeRange, project
   const track = visible[0], clip = track?.clips[0];
   if (visible.length !== 1 || track?.kind !== "video" || track.effects?.length || track.clips.length !== 1 ||
       clip?.kind !== "media" || clip.speed !== 1 || clip.reverse || clip.freezeFrame ||
-      clip.speedKeyframes?.length || clip.keyframes?.length || clip.effects.length || clip.transform || clip.mask ||
+      clip.speedKeyframes?.length || clip.keyframes?.length || clip.sphericalCamera || clip.effects.length || clip.transform || clip.mask ||
       clip.opacity !== 1 || (clip.blendMode && clip.blendMode !== "normal") || clip.videoFadeIn || clip.videoFadeOut ||
       clip.timelineIn > range.start || clipEnd(clip) < range.end) return;
   const source = aligned.get(clip.mediaId);
@@ -65,6 +65,9 @@ function frameSources(ctx: Ctx, project: Project, timeline: Timeline, paths: Map
   const graphics = new Map(project.media.filter(asset => asset.kind === "graphic").map(asset => [paths.get(asset.id)!, asset]));
   // The window can still hold a still with one of these drawn solid. An import can call one a video.
   const seeThrough = new Set(project.media.filter(asset => webmAlpha(asset)).map(asset => paths.get(asset.id)!));
+  const assets = new Map(project.media.map(asset => [asset.id, asset]));
+  const rangeInRgb = (visible: Timeline["tracks"]) => visible.some(track => track.kind === "video" && track.clips.some(clip =>
+    clip.kind === "media" && readsRangeInRgb([...clip.effects, ...track.effects ?? []], assets.get(clip.mediaId))));
   const stills = new Set(project.media.filter(asset => isStillAsset(asset)).map(asset => asset.id));
   const iphoneHdr = new Set(project.media.filter(asset => asset.color?.hdr === "hlg" && asset.color?.sdrLook === "iphone").map(asset => asset.id));
   const aligned = new Map<string, AlignedSource>(project.media.filter(asset => asset.kind === "video" && asset.hasAlpha === false && asset.fps === fps &&
@@ -78,16 +81,25 @@ function frameSources(ctx: Ctx, project: Project, timeline: Timeline, paths: Map
     if (!fonts || at - fonts.at > FRAME_FONT_RECHECK_MS) fonts = { at, lookup: projectCaptionFonts(ctx, project) };
     return fonts.lookup;
   };
-  return async (range: TimeRange) => {
+  const visibleIn = (range: TimeRange) => tracks.flatMap(({ track, clipsIn }) => {
+    const clips = clipsIn(range.start, range.end).filter(clip => clip.timelineIn < range.end && clipEnd(clip) > range.start);
+    return clips.length ? [{ ...track, clips }] : [];
+  });
+  /**
+   * Whether the picture is iPhone HDR footage and nothing else, so a small one taken from the finished video can be
+   * converted whole, as a still converts the footage alone. Captions, and black around it, come out the same.
+   */
+  const iphoneOnly = (range: TimeRange) => {
+    const clips = iphoneHdr.size ? visibleIn(range).flatMap(track => track.kind === "video" ? track.clips : []) : [];
+    return clips.length > 0 && clips.every(clip => clip.kind === "media" && iphoneHdr.has(clip.mediaId));
+  };
+  const read = async (range: TimeRange) => {
     const files = new Set<string>();
-    const visible = tracks.flatMap(({ track, clipsIn }) => {
-      const clips = clipsIn(range.start, range.end).filter(clip => clip.timelineIn < range.end && clipEnd(clip) > range.start);
-      for (const clip of clips) {
-        const file = clip.kind === "media" && paths.get(clip.mediaId);
-        if (file) files.add(file);
-      }
-      return clips.length ? [{ ...track, clips }] : [];
-    });
+    const visible = visibleIn(range);
+    for (const { clips } of visible) for (const clip of clips) {
+      const file = clip.kind === "media" && paths.get(clip.mediaId);
+      if (file) files.add(file);
+    }
     const frame = { ...timeline, tracks: visible };
     const luts = lutFileStamps(frame, ctx.paths.media(project.id), ctx.paths.lutRoots);
     const captions = captionInputs(ctx, project, frame, range, fontsNow());
@@ -123,11 +135,14 @@ function frameSources(ctx: Ctx, project: Project, timeline: Timeline, paths: Map
     return {
       layers,
       source: plainSourceFrame(visible, range, project, aligned),
-      dependencies: [...stamps, ...luts, ...(captions ? [captions] : []), ...(hasIphone ? ["iphone-srgb"] : [])],
+      dependencies: [...stamps, ...luts, ...(captions ? [captions] : []), ...(hasIphone ? ["iphone-srgb"] : []),
+        // The window can still hold a still with thin lines in it.
+        ...(rangeInRgb(visible) ? ["range-rows"] : [])],
       hasIphone,
       onlyIphone,
     };
   };
+  return { read, iphoneOnly };
 }
 
 /** Raised when every still comes out different, so the window asks again for the ones it holds. 2: in the colours a JPEG is read in. */
@@ -165,7 +180,7 @@ export function renderRoutes(ctx: Ctx) {
   }
   // The strip requests several samples from the same immutable cut. Parse it once.
   let sampledTimeline: Timeline | undefined;
-  let sourcesAt: { projectInputs: string; read: ReturnType<typeof frameSources>; transitionsAt: (start: number, end: number) => TransitionMotion[] } | undefined;
+  let sourcesAt: ReturnType<typeof frameSources> & { projectInputs: string; transitionsAt: (start: number, end: number) => TransitionMotion[] } | undefined;
   let sampledDuration = 0;
   let sampledProject: { revision: string; project: Project; inputs: string; paths: Map<string, string> } | undefined;
   function frameProject(id: string) {
@@ -177,22 +192,28 @@ export function renderRoutes(ctx: Ctx) {
     const paths = new Map(project.media.map(asset => [asset.id, resolve(mediaFilePath(ctx.paths.media(id), asset))]));
     return sampledProject = { revision, project, inputs, paths };
   }
-  r.get("/projects/:id/versions/:version/frame", async c => {
-    const { project, inputs, paths } = frameProject(c.req.param("id"));
-    const version = c.req.param("version");
+  function sampleVersion({ project, inputs, paths }: ReturnType<typeof frameProject>, version: string) {
     if (sampledTimeline?.projectId !== project.id || sampledTimeline.version !== version) {
       sampledTimeline = ctx.repos.versions.get(project.id, version)?.timeline;
       sampledDuration = sampledTimeline ? timelineDuration(sampledTimeline) : 0;
       sourcesAt = undefined;
     }
     const timeline = sampledTimeline;
-    if (!timeline) throw notFound("timeline version");
+    if (!timeline) return;
     if (sourcesAt?.projectInputs !== inputs) {
       const { timeline: picture, motions } = planTransitions(timeline, new Map(project.media.map(asset => [asset.id, asset])), project.settings.fps);
       // Join overlays can be active even when their owning clip hasn't started yet.
       const transitionsAt = intervalCandidates([...motions.values()].flat(), m => m.start, m => m.end);
-      sourcesAt = { projectInputs: inputs, read: frameSources(ctx, project, picture, paths), transitionsAt };
+      sourcesAt = { projectInputs: inputs, ...frameSources(ctx, project, picture, paths), transitionsAt };
     }
+    return { timeline, ...sourcesAt };
+  }
+  r.get("/projects/:id/versions/:version/frame", async c => {
+    const sampled = frameProject(c.req.param("id")), { project, inputs } = sampled;
+    const version = c.req.param("version");
+    const cut = sampleVersion(sampled, version);
+    if (!cut) throw notFound("timeline version");
+    const { timeline, read, transitionsAt } = cut;
     const frame = numberParam(c.req.query("frame"), "frame");
     const { fps, width, height } = project.settings;
     if (!Number.isSafeInteger(frame) || frame < 0 || frame >= Math.ceil(sampledDuration * fps - 1e-6))
@@ -200,7 +221,6 @@ export function renderRoutes(ctx: Ctx) {
     const range = { start: frame / fps, end: (frame + 1) / fps };
     const monitor = c.req.query("view") === "monitor";
     const size = monitor ? 960 : c.req.query("w") === "640" ? 640 : 160;
-    const { read, transitionsAt } = sourcesAt;
     const moves = transitionsAt(range.start, range.end).filter(m => m.start < range.end && m.end > range.start);
     const transitions = moves.length > 0;
     const { layers, dependencies, source, hasIphone, onlyIphone } = await read(range);
@@ -282,15 +302,29 @@ export function renderRoutes(ctx: Ctx) {
     });
   }
 
-  // A linked drive can still be answering a file lookup when preparation stops. Free the
-  // connection immediately. The tracked work checks the same signal before claiming a render.
-  async function prepareWhileNeeded<T>(projectId: string, signal: AbortSignal, work: () => Promise<T>) {
-    if (signal.aborted) return;
+  // The window only has a few connections. Once a new working cut is saved, let its timeline through
+  // even while a guess on the previous cut is looking up a linked file or waiting for an encoder.
+  // Open cards, the player and explicitly requested older versions keep their own tickets.
+  const superseded = Symbol("working cut changed");
+  async function prepareWhileNeeded<T>(projectId: string, current: string | undefined, lifetime: AbortSignal,
+    work: (signal: AbortSignal) => Promise<T>): Promise<T | typeof superseded | undefined> {
+    if (lifetime.aborted) return;
+    const moved = new AbortController();
+    const changed = (event: WsEvent) => {
+      if (event.type === "project.updated" && event.projectId === projectId && event.project.head !== current) moved.abort();
+    };
+    if (current) ctx.bus.on("ws", changed);
+    const signal = AbortSignal.any([lifetime, moved.signal]);
     let stop!: () => void;
     const stopped = new Promise<undefined>(resolve => { stop = () => resolve(undefined); });
     signal.addEventListener("abort", stop, { once: true });
-    try { return await Promise.race([ctx.track(work(), projectId), stopped]); }
-    finally { signal.removeEventListener("abort", stop); }
+    try {
+      const result = await Promise.race([ctx.track(work(signal), projectId), stopped]);
+      return moved.signal.aborted ? superseded : result;
+    } finally {
+      signal.removeEventListener("abort", stop);
+      if (current) ctx.bus.off("ws", changed);
+    }
   }
 
   r.post("/projects/:id/versions/:version/prepare-playback", async c => {
@@ -307,9 +341,9 @@ export function renderRoutes(ctx: Ctx) {
     // Warming is optional. A resource stop releases this request and its tickets
     // without cancelling another reader already playing the same section.
     const pressure = urgent ? ctx.renders.pressureSignal : ctx.renders.preparationSignal;
-    const signal = AbortSignal.any([c.req.raw.signal, ctx.mediaSignal(project.id), pressure]);
+    const lifetime = AbortSignal.any([c.req.raw.signal, ctx.mediaSignal(project.id), pressure]);
     const owner = randomUUID();
-    await prepareWhileNeeded(project.id, signal, async () => {
+    const result = await prepareWhileNeeded(project.id, !urgent && project.head === version ? version : undefined, lifetime, async signal => {
       const temporaryLevels = await ctx.renders.playbackLevels(project, version);
       if (signal.aborted) return;
       const renders = await ctx.renders.withSources(project.id, version, () => {
@@ -325,7 +359,7 @@ export function renderRoutes(ctx: Ctx) {
       finally { for (const render of renders) ctx.renders.release(render.id, owner); }
     });
     if (ctx.shutdown.aborted || c.req.raw.signal.aborted) return new Response(null, { status: ctx.shutdown.aborted ? 503 : 499 });
-    if (pressure.aborted) c.header("X-Scarlet-Playback-Deferred", "1");
+    if (pressure.aborted || result === superseded) c.header("X-Scarlet-Playback-Deferred", "1");
     return c.body(null, 204);
   });
 
@@ -346,8 +380,8 @@ export function renderRoutes(ctx: Ctx) {
       end: Math.min(duration, Math.ceil(desired.end * fps - 1e-6) / fps) };
     // An open card needs its movie. A guess can relinquish its own ticket even when both share an encoder.
     const pressure = desired.urgent ? undefined : ctx.renders.preparationSignal;
-    const signal = AbortSignal.any([c.req.raw.signal, ctx.mediaSignal(project.id), ...(pressure ? [pressure] : [])]);
-    const render = await prepareWhileNeeded(project.id, signal, async () => {
+    const lifetime = AbortSignal.any([c.req.raw.signal, ctx.mediaSignal(project.id), ...(pressure ? [pressure] : [])]);
+    const render = await prepareWhileNeeded(project.id, !desired.urgent && project.head === version ? version : undefined, lifetime, async signal => {
       const owner = randomUUID();
       const temporaryLevels = await ctx.renders.playbackLevels(project, version);
       if (signal.aborted) return;
@@ -358,6 +392,10 @@ export function renderRoutes(ctx: Ctx) {
       try { if (await waitForPlayback(ctx, movie, signal)) return movie; }
       finally { ctx.renders.release(movie.id, owner); }
     });
+    if (render === superseded) {
+      c.header("X-Scarlet-Playback-Deferred", "1");
+      throw conflict("playback_unavailable", "The video changed during preparation.");
+    }
     if (!render) {
       if (pressure?.aborted && !ctx.shutdown.aborted && !c.req.raw.signal.aborted) {
         c.header("X-Scarlet-Playback-Deferred", "1");
@@ -583,9 +621,12 @@ export function renderRoutes(ctx: Ctx) {
     const layout = c.req.query("layout") === "source-aspect" ? "source-aspect" : "16:9";
     const file = await fileInDirectoryAsync(ctx.paths.renders(render.projectId), render.path);
     if (!file) throw notFound("version preview");
-    const key = JSON.stringify(["filmstrip", render.projectId, render.version, render.id, samples, layout]);
+    // The strip takes the place of single stills, so iPhone HDR footage has to be as bright on both.
+    const cut = render.hdrPreview ? undefined : sampleVersion(frameProject(render.projectId), render.version);
+    const iphone = new Set(samples.filter(frame => cut?.iphoneOnly({ start: frame / fps, end: (frame + 1) / fps })));
+    const key = JSON.stringify(["filmstrip", render.projectId, render.version, render.id, samples, layout, ...(iphone.size ? ["iphone-srgb", [...iphone]] : [])]);
     return requestFrame(c.req.raw, render.projectId, key, "timeline", "private, max-age=31536000, immutable",
-      signal => extractFilmstrip(file, samples, fps, signal, layout));
+      signal => extractFilmstrip(file, samples, fps, signal, layout, iphone));
   });
 
   r.get("/renders/:renderId/file", async (c) => {

@@ -403,7 +403,7 @@ export function windowRenderVersion(entry: RenderVersion, range: TimeRange, sett
 export type SourceStats = ReadonlyMap<string, Stats | undefined>;
 
 /** Undefined: missing or unreadable. */
-function statNow(file: string): Stats | undefined {
+export function statNow(file: string): Stats | undefined {
   try { return statSync(file, { throwIfNoEntry: false }); } catch { return undefined; }
 }
 
@@ -467,7 +467,7 @@ export type PreviousRenderRevision = PreviousMix | "before-frame-placement" | "b
   | "before-graphic-hold" | "before-graphic-hold-other-renderer"
   | "before-video-colors" | "before-video-colors-other-renderer"
   | "before-clip-sound" | "before-clip-sound-other-renderer"
-  | "before-held-end" | "before-held-end-other-renderer"
+  | "before-held-end" | "before-held-end-other-renderer" | "before-range-rows" | "before-range-rows-other-renderer"
   | "before-section-color" | "before-section-color-other-renderer" | "before-on-screen" | "before-on-screen-other-renderer"
   | "before-edge-room" | "before-edge-room-other-renderer";
 
@@ -481,10 +481,11 @@ export function computeRenderContentKey(
   legacyTransitions = false,
   sources?: SourceStats,
   previousRevision?: PreviousRenderRevision,
+  fonts?: CaptionFonts,
 ): string | undefined {
   if (input.kind === "export") {
     const source = computeRenderContentKey(ctx, versions, project, { ...input, kind: "full", range: null },
-      output, "export", legacyTransitions, sources, previousRevision);
+      output, "export", legacyTransitions, sources, previousRevision, fonts);
     return source && "export-v1-" + sha256(stableStringify([source, input.version, input.range, input.exportOptions])) + ASSEMBLY_REVISION;
   }
   const full = input.kind === "full" && input.range === null;
@@ -502,11 +503,12 @@ export function computeRenderContentKey(
   // Either picture renderer may have been available when a job was queued.
   const otherRenderer = previousRevision === "other-renderer" || previousRevision === "before-ramp-audio-other-renderer" ||
     previousRevision === "before-trim-tail-other-renderer" || previousRevision === "before-graphic-hold-other-renderer" ||
-    previousRevision === "before-video-colors-other-renderer" ||
+    previousRevision === "before-video-colors-other-renderer" || previousRevision === "before-range-rows-other-renderer" ||
     previousRevision === "before-clip-sound-other-renderer" || previousRevision === "before-held-end-other-renderer" ||
     previousRevision === "before-section-color-other-renderer" || previousRevision === "before-on-screen-other-renderer" ||
     previousRevision === "before-edge-room-other-renderer";
-  const beforeEdgeRoom = (previousRevision !== undefined && previousRevision !== "other-renderer") || legacyTransitions;
+  const beforeRangeRows = (previousRevision !== undefined && previousRevision !== "other-renderer") || legacyTransitions;
+  const beforeEdgeRoom = beforeRangeRows && previousRevision !== "before-range-rows" && previousRevision !== "before-range-rows-other-renderer";
   const beforeOnScreen = beforeEdgeRoom && previousRevision !== "before-edge-room" && previousRevision !== "before-edge-room-other-renderer";
   const beforeSectionColor = beforeOnScreen && previousRevision !== "before-on-screen" && previousRevision !== "before-on-screen-other-renderer";
   const beforeHeldEnd = beforeSectionColor && previousRevision !== "before-section-color" && previousRevision !== "before-section-color-other-renderer";
@@ -525,7 +527,7 @@ export function computeRenderContentKey(
   // Only during recovery, verify the original, wider set of stamps before upgrading the queued job.
   const scope = previousMix === 4 && (masterSoundEffects(entry.timeline).length || hasScopedLoudness(entry.timeline)) ? entry : window;
   const { timeline, sourceIds } = scope;
-  const captions = captionInputs(ctx, project, window.timeline, range, undefined, beforeSectionColor || input.audioOnly || input.exportOptions?.omitCaptions);
+  const captions = captionInputs(ctx, project, window.timeline, range, fonts, beforeSectionColor || input.audioOnly || input.exportOptions?.omitCaptions);
   const root = ctx.paths.media(project.id);
   const moves = entry.hasTransitions
     ? window.timeline.tracks.flatMap(track => track.clips.flatMap(clip => clip.kind === "media" && clip.transitionIn || [])) : [];
@@ -543,6 +545,7 @@ export function computeRenderContentKey(
     previousGraphicHold: beforeGraphicHold || input.audioOnly,
     previousHeldEnd: beforeHeldEnd || input.audioOnly,
     previousSectionColor: beforeSectionColor || input.audioOnly,
+    previousRangeRows: beforeRangeRows || input.audioOnly,
     previousOnScreen: beforeOnScreen || input.audioOnly,
     previousEdgeRoom: beforeEdgeRoom || input.audioOnly,
     webmPacks,

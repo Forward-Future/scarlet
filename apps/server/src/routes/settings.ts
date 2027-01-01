@@ -22,7 +22,7 @@ function settingsWithoutPaths(settings: ServerSettings): ServerSettings {
   const { whisperCppPath, whisperModelPath, ...transcription } = settings.transcription;
   if (whisperCppPath || whisperModelPath) transcription.localModel = selectedLocalModel(settings.transcription);
   // Saved task descriptions are for the local editor and the same-account sync channel only.
-  return { ...settings, transcription, remoteVideoFolders: [], taskModelConfigurations: undefined };
+  return { ...settings, transcription, remoteVideoFolders: [], defaultProjectModel: undefined, taskModelConfigurations: undefined };
 }
 
 /** Count real human editing requests across the library (capped at 3), ignoring the pre-seeded sample task. */
@@ -127,7 +127,8 @@ export function settingsRoutes(ctx: Ctx) {
       }
     }
     const previous = ctx.settings().render;
-    const before = settingsLine(ctx.settings());
+    const beforeSettings = ctx.settings();
+    const before = settingsLine(beforeSettings, resolveLocalRuntime(ctx, beforeSettings.transcription).selected);
     // A custom transcription adapter is a program the engine runs, and its model a file it opens: the operator's to set.
     // What would be saved is compared, not the patch, so no spelling of the patch gets past.
     const settings = ctx.repos.settings.update(patch, (next, previous) => {
@@ -139,7 +140,7 @@ export function settingsRoutes(ctx: Ctx) {
       }
     });
     ctx.telemetry.refreshPreference();
-    const after = settingsLine(settings);
+    const after = settingsLine(settings, resolveLocalRuntime(ctx, settings.transcription).selected);
     if (after !== before) ctx.log(`[lifecycle] settings_changed ${after}`);
     if (previous.engine !== settings.render.engine || previous.hwaccel !== settings.render.hwaccel || previous.previewHeight !== settings.render.previewHeight) {
       ctx.bus.publish({ type: "render.settings.updated" });

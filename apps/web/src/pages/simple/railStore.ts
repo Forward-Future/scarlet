@@ -1,9 +1,10 @@
 import { BROLL_CONTIGUOUS_GAP, matchesEdit, REVISED_CHECK, stretchesContiguous, type EditKind, type EditRef, type ThreadEdit } from "@scarlet/shared";
 import { intervalCandidates, type TimeRange } from "@scarlet/timeline";
-import { createContext, useContext } from "react";
+import { createContext, useCallback, useContext, useSyncExternalStore } from "react";
 import type { LoadedList } from "../../components/review/threadEditState";
 import { editRowTitle } from "../../lib/editKind";
 import { editKey } from "../../lib/editMoments";
+import type { RowTooltipInfo } from "../../lib/editRowTooltip";
 import { lengthLabel } from "../../lib/format";
 import { ReviewLinger, type RowPlace } from "../../lib/reviewTabs";
 import type { HoveredReviewRow, Nest } from "./types";
@@ -94,6 +95,8 @@ export interface RailRow {
   sendingRevision?: boolean;
   /** True when the row's pending work came from a card button (Add / Reject) rather than a typed chat message. */
   isCardAction?: boolean;
+  /** True for an optional second-opinion or final check row in Working, which shows its own label and Skip action. */
+  optionalCheck?: boolean;
   /** Decision label shown in Done ("Kept", "Done", "Rejected"). */
   decision?: string;
   needs: boolean;
@@ -115,8 +118,11 @@ export interface RailRow {
   version: number;
   fresh?: boolean;
   spent?: string;
-  tipMeta?: string;
-  tipDetail?: string;
+  /**
+   * What the row's open conversation says about it. Reading it goes over the timeline, and only that one line does
+   * (`useRowWords`), so it is worked out when asked and never for the whole column.
+   */
+  tip?: () => RowTooltipInfo;
   ariaLabel?: string;
   logControl: "open-pass-item" | "open-edit";
   logLabel: string;
@@ -391,6 +397,7 @@ function synthesizeRow(group: readonly (RailRow & { sourceOrder: number })[]): U
   const workingTaskIds = [...new Set(group.flatMap(r => r.workingTaskIds ?? []))];
   const workingRunId = busyRow?.workingRunId ?? pendingRow?.workingRunId ?? lead.workingRunId;
   const isCardAction = group.some(r => r.pending && !!r.isCardAction);
+  const optionalCheck = group.some(r => r.pending && !!r.optionalCheck);
   const isSpecificValue = (v?: string) => !!v && !isDecisionWord(v) && v !== "Edit";
   const isSpecificKind = (k?: EditKind) => !!k && k !== "other";
   const editKind = continuousBroll
@@ -422,14 +429,20 @@ function synthesizeRow(group: readonly (RailRow & { sourceOrder: number })[]): U
   const mergedClipIds = [...new Set(group.flatMap(r => r.clipIds ?? []))];
   const mergedOverlayIds = [...new Set(group.flatMap(r => r.overlayClipIds ?? []))];
   const sectionStart = continuousBroll ? (unionStretch?.start ?? Math.min(...group.map(r => r.at))) : undefined;
-  const brollTipMeta = continuousBroll
-    ? [
-      "B-roll",
-      unionStretch && unionStretch.end > unionStretch.start ? lengthLabel(unionStretch.end - unionStretch.start) : undefined,
-      decided ? (decision ?? "Kept") : undefined,
-    ].filter(Boolean).join(" · ")
-    : undefined;
-  const brollTipDetail = continuousBroll ? brollSectionTipDetail(group) : undefined;
+  const tip = (): RowTooltipInfo => {
+    const own = lead.tip?.();
+    // The lead's own words, or else the newest row's that has any.
+    const said = (part: keyof RowTooltipInfo) => own?.[part] ?? [...group].reverse().map(r => r.tip?.()[part]).find(Boolean);
+    if (!continuousBroll) return { meta: said("meta"), detail: said("detail") };
+    return {
+      meta: [
+        "B-roll",
+        unionStretch && unionStretch.end > unionStretch.start ? lengthLabel(unionStretch.end - unionStretch.start) : undefined,
+        decided ? (decision ?? "Kept") : undefined,
+      ].filter(Boolean).join(" · "),
+      detail: brollSectionTipDetail(group) ?? said("detail"),
+    };
+  };
   return {
     ...lead,
     key,
@@ -451,6 +464,7 @@ function synthesizeRow(group: readonly (RailRow & { sourceOrder: number })[]): U
     ...(workingTaskIds.length > 0 && { workingTaskIds }),
     ...(workingRunId && { workingRunId }),
     ...(isCardAction && { isCardAction: true }),
+    ...(optionalCheck && { optionalCheck: true }),
     decision,
     needs: group.some(effectiveNeeds),
     asks: group.some(r => r.asks),
@@ -467,8 +481,7 @@ function synthesizeRow(group: readonly (RailRow & { sourceOrder: number })[]): U
     version: Math.max(...group.map(r => r.version)),
     fresh: group.some(r => r.fresh),
     spent: lead.spent ?? [...group].reverse().find(r => r.spent)?.spent,
-    tipMeta: brollTipMeta ?? lead.tipMeta ?? [...group].reverse().find(r => r.tipMeta)?.tipMeta,
-    tipDetail: brollTipDetail ?? lead.tipDetail ?? [...group].reverse().find(r => r.tipDetail)?.tipDetail,
+    tip,
     safeEdit: group.every(r => !!r.safeEdit),
     members,
     nests: group.flatMap(r => r.nests),
@@ -743,11 +756,11 @@ function rowSignature(row: RailRow): string {
     row.clipIds ?? null, row.overlayClipIds ?? null, row.brollSectionId ?? null,
     row.brollSectionRange ? [row.brollSectionRange.start, row.brollSectionRange.end] : null,
     !!row.continuousBroll, !!row.combinable,
-    row.value ?? null, row.word ?? null, row.workingStatus ?? null, row.workingTaskIds ?? null, row.workingRunId ?? null, !!row.isCardAction, row.decision ?? null,
+    row.value ?? null, row.word ?? null, row.workingStatus ?? null, row.workingTaskIds ?? null, row.workingRunId ?? null, !!row.isCardAction, !!row.optionalCheck, row.decision ?? null,
     row.needs, row.asks, row.isAskingCurrent, row.pending, row.busy, row.revised,
     row.decided, row.rejected, row.skipped, row.countsAsNeed, row.hasNeedNest,
     !!row.isCall, !!row.isMarker, row.on, row.version, !!row.fresh,
-    row.spent ?? null, row.tipMeta ?? null, row.tipDetail ?? null, row.ariaLabel ?? null,
+    row.spent ?? null, row.ariaLabel ?? null,
     row.logControl, row.logLabel, !!row.open, !!row.showInChat, !!row.safeEdit,
     row.callIndex ?? null, row.conversationCut ?? null,
     row.members.map(m => [m.threadId, editKey(m.edit), !!m.busy, m.edit.check ?? null, m.edit.checks?.length ?? 0]),
@@ -816,8 +829,12 @@ export class RailStore {
   /** The combined rows of `infos`, before lingering: shared by `syncLinger` and `view` until `infos` changes. */
   private cachedUnified?: UnifiedRailRow[];
   private listeners = new Set<() => void>();
+  /** Whoever shows a row's own words, each with the requests the row is from. */
+  private readers = new Set<{ threadIds: readonly string[]; listener: () => void }>();
   private version = 0;
   private openingLists = 0;
+  /** The requests that reported since the brief holds in Needs review were last brought up to date. */
+  private unsettled = new Set<string>();
 
   get opening() { return this.openingLists > 0; }
 
@@ -861,7 +878,13 @@ export class RailStore {
     for (const key of keys) this.arrived.set(key, together);
   }
 
+  /**
+   * One draw can bring a report from every request. The holds follow once, when the column is next read or a request
+   * reports again, so the column isn't combined anew for each of them.
+   */
   private syncLinger() {
+    if (!this.unsettled.size) return;
+    this.unsettled.clear();
     if (!this.infos.size) return;
     const unifiedRows = this.unifiedRows();
     const callKeys = new Set(unifiedRows.filter(u => u.isCall).map(u => u.key));
@@ -885,6 +908,7 @@ export class RailStore {
   }
 
   private onLingerChange() {
+    this.syncLinger();
     const nextHeld = new Set<string>();
     const left: string[] = [];
     for (const key of this.prevHeldKeys) {
@@ -897,6 +921,7 @@ export class RailStore {
   }
 
   resetLinger() {
+    this.syncLinger();
     this.linger.dispose();
     for (const together of this.arrived.values()) clearTimeout(together.timer);
     this.arrived.clear();
@@ -905,6 +930,7 @@ export class RailStore {
   }
 
   dispose() {
+    this.unsettled.clear();
     this.linger.dispose();
     for (const together of this.arrived.values()) clearTimeout(together.timer);
     this.arrived.clear();
@@ -913,19 +939,22 @@ export class RailStore {
 
   /** A request reports its rows and edits. With nothing, it has left. */
   report(threadId: string, info?: RailInfo) {
+    // What this request's rows were a moment ago says whether one was just decided: settle that before replacing them.
+    if (this.unsettled.has(threadId)) this.syncLinger();
     if (!info) {
       this.latest.delete(threadId);
       this.signatures.delete(threadId);
       this.viewSignatures.delete(threadId);
       if (this.infos.delete(threadId)) {
         this.infosChanged();
-        this.syncLinger();
+        this.unsettled.add(threadId);
         this.changed();
       }
       return;
     }
     // Keep callbacks fresh even when the displayed data is unchanged.
     this.latest.set(threadId, info);
+    this.toldReaders(threadId);
     const nextSig = infoSignature(info);
     const nextViewSig = viewSignature(info);
     const dataChanged = this.signatures.get(threadId) !== nextSig;
@@ -937,9 +966,20 @@ export class RailStore {
     this.infosChanged();
     // Readers are told only when the data changed, as before.
     if (dataChanged) {
-      this.syncLinger();
+      this.unsettled.add(threadId);
       this.changed();
     }
+  }
+
+  /** Hears every report of these requests, also one that changes nothing the column shows. */
+  onReport(threadIds: readonly string[], listener: () => void) {
+    const reader = { threadIds, listener };
+    this.readers.add(reader);
+    return () => { this.readers.delete(reader); };
+  }
+
+  private toldReaders(threadId: string) {
+    for (const reader of this.readers) if (reader.threadIds.includes(threadId)) reader.listener();
   }
 
   info(threadId: string) { return this.latest.get(threadId); }
@@ -968,9 +1008,10 @@ export class RailStore {
   private reachingRow(threadId: string, row: RailRow): RailRow {
     const fresh = () => this.latestRow(threadId, row.key);
     const freshSub = (key: string) => fresh()?.moment?.subRows.find(s => s.key === key);
-    const { open, moment } = row;
+    const { open, moment, tip } = row;
     return {
       ...row,
+      ...(tip && { tip: () => (fresh()?.tip ?? tip)() }),
       ...(open && { open: () => (fresh()?.open ?? open)() }),
       ...(moment && {
         moment: {
@@ -989,6 +1030,7 @@ export class RailStore {
   }
 
   view(): RailView {
+    this.syncLinger();
     if (this.cachedView) return this.cachedView;
     const sending = this.sendingRevision;
     const rows = this.unifiedRows();
@@ -1014,4 +1056,18 @@ export const ReviewRailContext = createContext<RailStore | undefined>(undefined)
  */
 export function useReviewRailReporter() {
   return useContext(ReviewRailContext);
+}
+
+/**
+ * What an open conversation says about its row when the row has no note of its own. The column isn't told when only
+ * these words change, so the line follows its requests' reports itself. With no row, nothing is worked out.
+ */
+export function useRowWords(row: UnifiedRailRow | undefined): string | undefined {
+  const store = useContext(ReviewRailContext);
+  const subscribe = useCallback((listener: () => void) => row && store ? store.onReport(row.threadIds, listener) : () => {}, [store, row]);
+  return useSyncExternalStore(subscribe, () => {
+    if (!row) return undefined;
+    const tip = row.tip?.();
+    return tip?.detail || tip?.meta || row.label;
+  });
 }

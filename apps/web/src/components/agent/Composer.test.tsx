@@ -32,7 +32,7 @@ import { useStyleGuidesStore } from "../../stores/styleGuides";
 import { editTargetAt, insertInDraft, momentPicker, useUiStore, type AgentContext } from "../../stores/ui";
 import { currentRunChoice, NO_AGENT_REASON } from "./AgentChip";
 import * as mic from "./MicButton";
-import { Composer, NEW_EDIT_HINT } from "./Composer";
+import { Composer } from "./Composer";
 import { ProjectLayout } from "../shell/ProjectLayout";
 
 const stores = [useProjectStore.getState(), useUiStore.getState(), usePlayerStore.getState(), useHostsStore.getState(), useSkillsStore.getState(),
@@ -132,23 +132,6 @@ it.each(["typing", "voice"])("glows softly on a project with nothing asked yet, 
   expect(hint()).toBeNull();
   // Only the first project ever is remembered for good; this glow is for the project as it opens.
   expect(localStorage.getItem("scarlet.firstEditHint")).toBe("dismissed");
-});
-
-it("doesn't glow once something has been asked", async () => {
-  await show({ welcome: false });
-  expect(container.querySelector(".composer-box.first-edit-hint")).toBeNull();
-});
-
-// "There's no notice above the message box. The editor chose this design." (AGENTS.md)
-it("puts nothing above the message box on the first import, even with the dialogue pass ready", async () => {
-  const guide = dialogueGuide(db.skills)!;
-  useSkillsStore.setState({ status: "ready", skills: [guide] });
-  useUiStore.getState().offerFirstEditHint(PRJ);
-  await show();
-  expect(container.querySelector(".composer-box.first-edit-hint")).not.toBeNull();
-  expect(container.querySelector('button[aria-label="Make a first cut"]')).toBeNull();
-  expect(container.querySelector(".composer-first-cut")).toBeNull();
-  expect(container.querySelector("textarea")!.value).toBe("");
 });
 
 it("logs what each press of send did, never the words: sent, ignored and why, or failed", async () => {
@@ -286,7 +269,7 @@ it.each([
 it("names Scarlet, not a browser, where the window can’t record", async () => {
   // This test window has no recorder, as a webview without one.
   await show();
-  const micButton = container.querySelector<HTMLButtonElement>('button[aria-label="Talk to Scarlet"]')!;
+  const micButton = container.querySelector<HTMLButtonElement>('button[aria-label="Dictate"]')!;
   expect([micButton.disabled, micButton.title]).toEqual([true, "Scarlet can’t record audio on this computer"]);
 });
 
@@ -996,18 +979,18 @@ it.each(["sent", "failed"])("waits for the send before quitting, keeping only th
 });
 
 it("tells the page once a message has gone out, and not when sending fails", async () => {
-  const onSent = vi.fn();
-  await show({ onSent });
+  const onSent = vi.fn(), confirm = vi.fn(), onPromptStart = vi.fn(() => confirm);
+  await show({ onSent, onPromptStart });
   await type("Tighten the opening");
   await submit();
   expect(onSent).toHaveBeenCalledTimes(1);
   // A revision of the proposal that's waiting, then an answer to Scarlet's question.
   const threads = buildThreads(current);
-  await show({ thread: threads.find(t => t.needs === "decision")!, onSent });
+  await show({ thread: threads.find(t => t.needs === "decision")!, onSent, onPromptStart });
   await type("Keep the pause");
   await submit();
   expect(onSent).toHaveBeenCalledTimes(2);
-  await show({ thread: threads.find(t => t.question)!, onSent });
+  await show({ thread: threads.find(t => t.question)!, onSent, onPromptStart });
   await type("Yes, keep it");
   await submit();
   expect(onSent).toHaveBeenCalledTimes(3);
@@ -1018,6 +1001,8 @@ it("tells the page once a message has gone out, and not when sending fails", asy
   expect(onSent).toHaveBeenCalledTimes(3);
   expect(container.querySelector<HTMLTextAreaElement>(".composer-input textarea")!.value).toBe("Still there?");
   expect(container.textContent).toContain("Engine unreachable");
+  expect(onPromptStart).toHaveBeenCalledTimes(4);
+  expect(confirm).toHaveBeenCalledTimes(3);
 });
 
 it("finishes dictation into the same unsent draft without taking focus from Settings", async () => {
@@ -2194,12 +2179,6 @@ it("says what went wrong with the microphone on the line over the box, until the
   expect(line()).toBe(denied);
 });
 
-it("asks for a new edit, with the skills it takes, in an empty box", async () => {
-  await show();
-  expect(container.querySelector("textarea")!.placeholder).toBe("Describe an edit, / skills");
-  expect(NEW_EDIT_HINT).toBe("Describe an edit, / skills");
-});
-
 it("opens no list for $: the words are sent as written", async () => {
   await show();
   const field = container.querySelector("textarea")!;
@@ -2800,31 +2779,6 @@ it("lets an enclosing chat rail own file drops when dropTarget is false, and tag
   expect(rows[1]!.querySelector(".composer-file-icon svg")).not.toBeNull();
 });
 
-it("aligns the skills and style guides menu to the full width of the input box", async () => {
-  const style = document.createElement("style");
-  style.textContent = (await import("../../workspace.css?inline")).default;
-  document.head.append(style);
-  try {
-    useSkillsStore.setState({ status: "ready", skills: [db.skills[0]!] });
-    await show();
-    const field = container.querySelector<HTMLTextAreaElement>(".composer-input textarea")!;
-    await act(() => field.focus());
-    await type("/");
-    const input = container.querySelector<HTMLElement>(".composer-input")!;
-    const box = container.querySelector<HTMLElement>(".composer-box")!;
-    const row = container.querySelector<HTMLElement>(".composer-row")!;
-    const menu = container.querySelector<HTMLElement>(".composer-skills")!;
-    expect(menu).not.toBeNull();
-    expect(getComputedStyle(input).position).toBe("relative");
-    expect(getComputedStyle(box).position || "static").toBe("static");
-    expect(getComputedStyle(row).position || "static").toBe("static");
-    expect(getComputedStyle(menu).position).toBe("absolute");
-    expect(getComputedStyle(menu).inset).toBe("auto 0 calc(100% + 6px)");
-  } finally {
-    style.remove();
-  }
-});
-
 it("saves a note on the raw file in Notes mode, at the moment picked or on screen, and sends it to no model", async () => {
   const source = project.media.find(m => m.kind === "video")!;
   const onSaved = vi.fn(), onEditInstead = vi.fn();
@@ -3422,4 +3376,134 @@ it("clears a late model refusal after the project switches without hiding a diff
   await submit();
   await choose("opus");
   expect(container.querySelector('[role="alert"]')?.textContent).toContain("Connection lost.");
+});
+
+it("offers an optional Double-check switch for whole-video, timestamped, and revision edits, keeping it while aiming and hiding it for notes, questions, and rewording", async () => {
+  const create = vi.mocked(useProjectStore.getState().createTask);
+  const createNote = vi.mocked(useProjectStore.getState().createNote);
+  const revise = vi.mocked(useProjectStore.getState().revise);
+  create.mockClear();
+  createNote.mockClear();
+  revise.mockClear();
+  await show({ modelPicker: false });
+  const toggle = () => container.querySelector<HTMLButtonElement>('button[data-log-control="toggle-double-check"]');
+  const sep = () => container.querySelector(".composer-double-check-sep");
+  const note = () => container.querySelector(".composer-double-check-note");
+  expect(toggle()).not.toBeNull();
+  expect(sep()).not.toBeNull();
+  expect(toggle()!.getAttribute("aria-checked")).toBe("false");
+  expect(toggle()!.title).toContain("Double-check the video when done");
+  expect(toggle()!.title).toContain("takes more time and tokens");
+  expect(note()).toBeNull();
+
+  await act(async () => toggle()!.click());
+  expect(toggle()!.getAttribute("aria-checked")).toBe("true");
+  expect(toggle()!.classList.contains("is-on")).toBe(true);
+  expect(note()).toBeNull();
+
+  await type("Tighten the whole video");
+  await submit();
+  expect(create).toHaveBeenCalledTimes(1);
+  expect(create.mock.calls[0]![1].context?.doubleCheck).toBe(true);
+  expect(toggle()!.getAttribute("aria-checked")).toBe("false");
+  expect(note()).toBeNull();
+
+  // Turning it on then aiming at a timestamp keeps it visible and enabled, and sends doubleCheck via createNote.
+  await act(async () => toggle()!.click());
+  await act(async () => useUiStore.getState().setAgentContext({ time: 4, clipIds: [], version: project.head! }));
+  expect(toggle()).not.toBeNull();
+  expect(toggle()!.getAttribute("aria-checked")).toBe("true");
+  expect(toggle()!.title).toContain("Double-check this edit when done");
+  await type("Zoom in here");
+  await submit();
+  expect(createNote).toHaveBeenCalledWith(PRJ, expect.objectContaining({ time: 4, text: "Zoom in here", doubleCheck: true }));
+  expect(toggle()!.getAttribute("aria-checked")).toBe("false");
+
+  // Revising a staged change shows Double-check without a leading separator and sends doubleCheck via revise.
+  const threads = buildThreads(current);
+  const ready = threads.find(t => t.needs === "decision")!;
+  await show({ modelPicker: false, thread: ready });
+  expect(toggle()).not.toBeNull();
+  expect(sep()).toBeNull();
+  await act(async () => toggle()!.click());
+  await type("Keep the pause");
+  await submit();
+  expect(revise).toHaveBeenCalledWith(ready.latest!.id, expect.objectContaining({ text: "Keep the pause", doubleCheck: true }));
+  expect(toggle()!.getAttribute("aria-checked")).toBe("false");
+
+  // Revising an applied edit sends doubleCheck via createTask with the edit target, and resets when switching to another edit.
+  const approvedThread = threads.find(t => t.changes.some(c => c.state === "approved"))!;
+  const approvedChange = approvedThread.changes.find(c => c.state === "approved")!;
+  await show({ modelPicker: false, thread: approvedThread, selectedEdit: { changeId: approvedChange.id, editIndex: 0, time: 2, clipIds: [], version: approvedChange.toVersion } });
+  await act(async () => toggle()!.click());
+  await show({ modelPicker: false, thread: approvedThread, selectedEdit: { changeId: approvedChange.id, editIndex: 1, time: 8, clipIds: [], version: approvedChange.toVersion } });
+  expect(toggle()!.getAttribute("aria-checked")).toBe("false");
+  await act(async () => toggle()!.click());
+  create.mockClear();
+  await type("Make this subtler");
+  await submit();
+  expect(create).toHaveBeenCalledWith(PRJ, expect.objectContaining({
+    context: expect.objectContaining({ changeId: approvedChange.id, editIndex: 1, doubleCheck: true }),
+  }));
+
+  // Hidden when saving a raw-file note, answering Scarlet's question, or rewording a queued request.
+  await show({ modelPicker: false, notes: { mediaId: project.media[0]!.id, name: project.media[0]!.name, onEditInstead: vi.fn() } });
+  expect(toggle()).toBeNull();
+  const asking = threads.find(t => t.question)!;
+  await show({ modelPicker: false, thread: asking });
+  expect(toggle()).toBeNull();
+  await show({ modelPicker: false, rewording: { id: "tsk_q", text: "Old words", onChange: vi.fn(), onSave: vi.fn(), onCancel: vi.fn() } });
+  expect(toggle()).toBeNull();
+});
+
+it.each(["recording", "transcribing", "cancel", "failure", "changed draft", "settings"])("only sends the final dictation once on explicit Send — %s", async when => {
+  let micProps!: ComponentProps<typeof mic.MicButton>;
+  vi.spyOn(mic, "MicButton").mockImplementation(props => { micProps = props; return <></>; });
+  let resolve!: (value: { text: string }) => void;
+  let reject!: (error: Error) => void;
+  vi.spyOn(api, "speechToText").mockImplementationOnce(() => new Promise((yes, no) => { resolve = yes; reject = no; }))
+    .mockResolvedValue({ text: "Retried" });
+  const props = { thread: buildThreads(current).find(t => t.needs === "decision")! };
+  const render = (covered: boolean) => act(async () => root.render(
+    <MemoryRouter><PageCovered.Provider value={covered}><Composer {...props} /></PageCovered.Provider></MemoryRouter>));
+  await render(false);
+  await type("Keep the intro.");
+  await act(async () => { micProps.onStart?.(); micProps.onRecording?.(true); });
+  if (when === "recording") await act(async () => micProps.onSend!());
+  await act(async () => {
+    micProps.onRecording?.(false);
+    micProps.onResult({ blob: new Blob(["fixture"]), seconds: 2, mimeType: "audio/wav" });
+  });
+  if (when !== "recording") await act(async () => micProps.onSend!());
+  expect(micProps.sending).toBe(true);
+  const revise = useProjectStore.getState().revise;
+  expect(revise).not.toHaveBeenCalled();
+  if (when === "cancel") await act(async () => micProps.onCancelTranscribe!());
+  if (when === "settings") await render(true);
+  if (when === "changed draft") await type("Changed");
+  await act(async () => when === "failure" ? reject(new Error("Interrupted")) : resolve({ text: "Cut the pause." }));
+  if (when === "failure") await act(async () => container.querySelector<HTMLButtonElement>(".composer-retry")!.click());
+  if (when === "settings") await render(false);
+  expect(micProps.sending).toBe(false);
+  if (when === "recording" || when === "transcribing") {
+    expect(revise).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(vi.mocked(revise).mock.calls)).toContain("Keep the intro. Cut the pause.");
+  } else {
+    expect(revise).not.toHaveBeenCalled();
+    expect(useUiStore.getState().agentDraft).toContain(when === "failure" ? "Retried" : when === "cancel" ? "Keep the intro." : "Cut the pause.");
+  }
+});
+
+it("uses a spoken time when sending straight from the microphone", async () => {
+  let micProps!: ComponentProps<typeof mic.MicButton>;
+  vi.spyOn(mic, "MicButton").mockImplementation(props => { micProps = props; return <></>; });
+  vi.spyOn(api, "speechToText").mockResolvedValue({ text: "At 2:10, cut the cough." });
+  await show({ messageClock: { duration: 600, version: project.head ?? undefined, seek: vi.fn() } });
+  await act(async () => { micProps.onStart?.(); micProps.onRecording?.(true); });
+  await act(async () => micProps.onSend!());
+  await act(async () => {
+    micProps.onRecording?.(false);
+    micProps.onResult({ blob: new Blob(["fixture"]), seconds: 2, mimeType: "audio/wav" });
+  });
+  expect(useProjectStore.getState().createNote).toHaveBeenCalledExactlyOnceWith(PRJ, expect.objectContaining({ time: 130 }));
 });

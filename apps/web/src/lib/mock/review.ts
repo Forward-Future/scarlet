@@ -45,7 +45,7 @@ export function reviseChange(store: MockStore, changeId: string, body: ReviseReq
     : { agent: change.author.type === "agent" ? change.author.id : "claude", model: change.author.model };
   const note: Note = { id: newId("note"), projectId: change.projectId, version: body.position?.version ?? change.toVersion, time: body.position?.time ?? change.ranges[0]?.start ?? 0, end: body.position ? body.position.end : change.ranges[0]?.end, clipIds: body.position?.clipIds ?? [], text: body.text, voiceTranscript: body.voiceTranscript, author: store.human(), assignedTo: body.assignTo ?? agent, changeId, state: "in_progress", createdAt: now(), updatedAt: now() };
   store.db.notes.unshift(note);
-  const task = store.makeTask(change.projectId, { kind: "revise", agent: agent as AgentId, model, effort: body.effort, serviceTier: body.serviceTier, instruction: body.text, context: { branch: branch.name, branchId: branch.branchId, skillIds: body.skillIds, version: change.fromVersion, ...body.position, changeId, noteIds: [note.id], threadId: change.threadId ?? change.id, message: body.text } });
+  const task = store.makeTask(change.projectId, { kind: "revise", agent: agent as AgentId, model, effort: body.effort, serviceTier: body.serviceTier, instruction: body.text, context: { branch: branch.name, branchId: branch.branchId, skillIds: body.skillIds, version: change.fromVersion, ...body.position, changeId, noteIds: [note.id], threadId: change.threadId ?? change.id, message: body.text, ...(body.doubleCheck && { doubleCheck: true }) } });
   Object.assign(change, beginRevision(change, task), { noteIds: [...change.noteIds, note.id], updatedAt: now() });
   void runTask(store, task, { fromVersion: change.fromVersion, description: `Revised: ${body.text}`, noteIds: [note.id], supersedes: change });
   store.refreshCounts(change.projectId);
@@ -61,7 +61,7 @@ export function createNote(store: MockStore, projectId: string, body: CreateNote
   let task: Task | undefined;
   if (body.assignTo) {
     const { agent, model } = splitAgentTarget(body.assignTo);
-    task = store.makeTask(projectId, { kind: "note", agent: agent as AgentId, model, effort: body.effort, serviceTier: body.serviceTier, instruction: body.text, context: { branch: branch.name, branchId: branch.branchId, skillIds: body.skillIds, version: note.version, noteIds: [note.id], time: body.time, end: body.end, clipIds: body.clipIds } });
+    task = store.makeTask(projectId, { kind: "note", agent: agent as AgentId, model, effort: body.effort, serviceTier: body.serviceTier, instruction: body.text, context: { branch: branch.name, branchId: branch.branchId, skillIds: body.skillIds, version: note.version, noteIds: [note.id], time: body.time, end: body.end, clipIds: body.clipIds, ...(body.doubleCheck && { doubleCheck: true }) } });
     void runTask(store, task, { fromVersion: branch.head ?? "", description: body.text, noteIds: [note.id] });
   }
   store.refreshCounts(projectId);

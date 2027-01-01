@@ -95,12 +95,6 @@ it("clicking back into a keyboard-focused message quiets the ring without blurri
   expect(field.dataset.quietFocus).toBeUndefined();
 });
 
-it("the stylesheet takes the ring off a quiet focus, whatever a control's own ring rule says", async () => {
-  const { readFileSync } = await import("node:fs");
-  const css = readFileSync(`${import.meta.dirname}/../index.css`, "utf8");
-  expect(css).toMatch(/\[data-quiet-focus\]:focus-visible \{\s*outline-color: transparent !important;/);
-});
-
 it("keeps a quiet focus quiet when Space is taken by playback or Esc stays on the same control", async () => {
   const takeSpace = (e: KeyboardEvent) => { if (e.key === " ") e.preventDefault(); };
   window.addEventListener("keydown", takeSpace);

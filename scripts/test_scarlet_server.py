@@ -192,3 +192,120 @@ class ServerTest(unittest.TestCase):
         with self.programs() as root:
             self.assertEqual(self.serve(root, *["1.0.2"] * 3), "waiting")
             self.assertEqual(self.serve(root, *["1.0.2"] * 5, actions=[(3, "manual")]), "ready")
+
+    def test_codex_installer_sha256_matches_checked_in_script(self):
+        import hashlib
+        script = Path(__file__).resolve().parent.parent / server.CODEX_INSTALLER_REL
+        self.assertEqual(hashlib.sha256(script.read_bytes()).hexdigest(), server.CODEX_INSTALLER_SHA256)
+
+    def test_detect_provider_updater(self):
+        self.assertEqual(server.detect_provider_updater("claude", "/nowhere/claude"), ("self", {}))
+        self.assertEqual(server.detect_provider_updater("gemini", "/nowhere/agy"), ("self", {}))
+        self.assertIsNone(server.detect_provider_updater("other", "/nowhere/other"))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            # npm prefix layout
+            pkg = root / "npm/lib/node_modules/@openai/codex/bin"
+            pkg.mkdir(parents=True)
+            (pkg / "codex.js").write_text("")
+            (root / "npm/bin").mkdir(parents=True)
+            (root / "npm/bin/codex").symlink_to(pkg / "codex.js")
+            self.assertEqual(server.detect_provider_updater("codex", root / "npm/bin/codex"), ("npm", {"prefix": str(root / "npm")}))
+            # Homebrew cask vs version-manager shim
+            cask = root / "Caskroom/codex/0.177.4"
+            cask.mkdir(parents=True)
+            (cask / "codex-aarch64-apple-darwin").write_text("")
+            (root / "hb/bin").mkdir(parents=True)
+            (root / "hb/bin/codex").symlink_to(cask / "codex-aarch64-apple-darwin")
+            self.assertEqual(server.detect_provider_updater("codex", root / "hb/bin/codex"), ("homebrew", {}))
+            mise = root / "Cellar/mise/1.0/bin/mise"
+            mise.parent.mkdir(parents=True)
+            mise.write_text("")
+            (root / "shims").mkdir()
+            (root / "shims/codex").symlink_to(mise)
+            self.assertIsNone(server.detect_provider_updater("codex", root / "shims/codex"))
+            # Standalone installer via symlink vs pinned directly inside releases/
+            rel = root / ".codex/packages/standalone/releases/0.177.4-aarch64-unknown-linux-musl/bin"
+            rel.mkdir(parents=True)
+            (rel / "codex").write_text("")
+            (root / ".codex/packages/standalone/current").symlink_to(rel.parent)
+            (root / ".local/bin").mkdir(parents=True)
+            (root / ".local/bin/codex").symlink_to(root / ".codex/packages/standalone/current/bin/codex")
+            self.assertEqual(
+                server.detect_provider_updater("codex", root / ".local/bin/codex"),
+                ("standalone", {"codex_home": str(root / ".codex"), "install_dir": str(root / ".local/bin")}),
+            )
+            self.assertIsNone(server.detect_provider_updater("codex", rel / "codex"))
+            # Unknown layout (e.g. inside an app bundle)
+            app = root / "App/codex"
+            app.parent.mkdir()
+            app.write_text("")
+            self.assertIsNone(server.detect_provider_updater("codex", app))
+
+    def test_provider_updater_reports_and_runs_update(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            version = ["2.1.352"]
+            calls = []
+            hosts = lambda: {"hosts": [{"id": "host_1", "agents": [
+                {"id": "claude", "installed": True, "version": version[0]},
+                {"id": "codex", "installed": False},
+                {"id": "gemini", "installed": False},
+            ]}]}
+
+            def call_api(path, body=None, method=None):
+                calls.append((method or "GET", path, body))
+                if path == "hosts":
+                    return hosts()
+                return {"ok": True}
+
+            def fake_run(args, **kwargs):
+                if "--version" in args:
+                    return server.sp.CompletedProcess(args, 0, f"{version[0]} (Claude Code)\n", "")
+                if "update" in args:
+                    version[0] = "2.1.358"
+                    return server.sp.CompletedProcess(args, 0, "ok\n", "")
+                raise AssertionError(args)
+
+            with patch.object(server.shutil, "which", side_effect=lambda name: "/usr/local/bin/claude" if name == "claude" else None), \
+                    patch.object(server.sp, "run", side_effect=fake_run), \
+                    patch.object(server, "_local_busy_providers", return_value=set()):
+                updater = server.ProviderUpdater(root, call_api, fetch_latest=lambda p: "2.1.358" if p == "claude" else None)
+                # Wait briefly for initial background version lookup.
+                for _ in range(50):
+                    rep = updater.build_report()
+                    if rep and rep["claude"].get("latestVersion") == "2.1.358":
+                        break
+                    time.sleep(0.02)
+                self.assertEqual(rep["claude"], {"installed": True, "updatable": True, "version": "2.1.352", "latestVersion": "2.1.358"})
+                self.assertEqual(rep["codex"], {"installed": False, "updatable": False})
+
+                req_id = "11111111-1111-4111-8111-111111111111"
+                updater.handle_reply({"providerUpdates": [{"id": req_id, "provider": "claude", "targetVersion": "2.1.358"}]})
+                for _ in range(100):
+                    rep = updater.build_report()
+                    if rep["claude"].get("outcome") == "updated":
+                        break
+                    time.sleep(0.02)
+                self.assertEqual(rep["claude"], {
+                    "installed": True, "updatable": True, "version": "2.1.358",
+                    "requestId": req_id, "outcome": "updated",
+                })
+                self.assertIn(("POST", "hosts/refresh", {"local": True, "peers": False}), calls)
+
+    def test_provider_updater_refuses_when_busy_and_verifies_codex_sha(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            installer = root / server.CODEX_INSTALLER_REL
+            installer.parent.mkdir(parents=True)
+            installer.write_text("#!/bin/sh\necho tampered\n")
+            with patch.object(server.shutil, "which", return_value="/usr/local/bin/claude"), \
+                    patch.object(server, "_read_cli_version", return_value="2.1.352"), \
+                    patch.object(server, "_local_busy_providers", return_value={"claude"}):
+                updater = server.ProviderUpdater(root, lambda *_: {}, fetch_latest=lambda _: "2.1.358")
+                updater._run_update("claude", "req-busy", "2.1.358")
+                self.assertEqual(updater._finished["claude"]["outcome"], "failed")
+                self.assertIn("editing with it right now", updater._finished["claude"]["error"])
+            res = updater._execute_updater("codex", "/usr/local/bin/codex", "standalone", {"codex_home": str(root / ".codex"), "install_dir": None})
+            self.assertIsInstance(res, tuple)
+            self.assertIn("safety check", res[1])

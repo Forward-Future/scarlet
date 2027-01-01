@@ -41,4 +41,4 @@ it.each([["camera.ts", 0, 0.2], ["camera.mts", 0.1, 0], ["camera.mpg", 0, 0.2], 
     if (!(Math.abs(heard - from - 0.5) < 0.03)) off.push(`sound from ${from} s: ${(heard - from - 0.5).toFixed(2)} s off`);
   }
   expect(off).toEqual([]);
-}, 60_000);
+});

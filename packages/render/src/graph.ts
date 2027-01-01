@@ -97,6 +97,7 @@ import {
 import { CUDA_FRAMES_INPUT, KEPT_GRAPH_INPUT, knownSize, PRORES_INPUT, takesAnySize, TILES_INPUT, VIDEOTOOLBOX_INPUT, webmAlphaInput } from "./mediaInput.js";
 import { isPlatformDecoder, platformDecodeArgs, type PlatformDecoder } from "./platformDecode.js";
 import { cudaDecodes, hasIndexedAvc, hasIndexedClock, hasPalette, isQuickTimeAvc, isStillAsset, parseRate, photoTiles, probeMedia, sampleAspectRatio, storedAsShown, unnamedMatrix, verifiedQuickTimeIndex, type ProbeResult } from "./probe.js";
+import { sphericalLayerFilters } from "./spherical.js";
 import { applyJoinOverlays, applyLayerMotions, motionOffsets, motionsIn, planTransitions, type TransitionMotion } from "./transitions.js";
 
 /**
@@ -648,7 +649,62 @@ async function writeFilterGraph(
     // both round down, so supply one extra tick and let the overlay window own the cut.
     // Explicit freezes and stills keep their normal duration unless they would stop short.
     const loopTrim = heldStatic || short ? `trim=end_frame=${Math.ceil(p.vis * fps) + 1}` : `trim=duration=${fnum(p.vis)}`;
-    if (smooth && (still || freeze)) {
+    if (clip.sphericalCamera) {
+      // Reproject one picture per canvas tick, even when the same source
+      // frame spans several ticks. Compute its camera time from the original
+      // clip placement, so the first tick of a cached section has its pose.
+      const firstFrame = Math.max(0, Math.ceil((p.pos - FRAME_SLACK) * fps));
+      const endFrame = Math.ceil((p.pos + p.vis - FRAME_SLACK) * fps);
+      if (opts.singleFrame && !clock) {
+        chain.push("trim=end_frame=1", "settb=AVTB", "setpts=PTS-STARTPTS");
+      } else if (freeze) {
+        chain.push("trim=end_frame=1", "loop=loop=-1:size=1:start=0", "settb=AVTB",
+          `setpts=round((N/${fnum(fps)}+${fnum(p.pos)})/TB)`);
+      } else if (clock) {
+        chain.push(`settb=1/${fnum(clock.rate, 12)}`, `setpts=PTS+${clock.start}`);
+        // Two independent microsecond roundings can put an exact half-tick
+        // on different sides in different sections. Break that tie forward.
+        if ("origin" in clock) {
+          chain.push(`trim=start_pts=${clock.origin}:end_pts=${clock.end}`, "settb=AVTB",
+            `setpts=PTS+round((${fnum(p.pos - p.local0, 12)}-${clock.origin}/${fnum(clock.rate, 12)})/TB)+2`);
+        } else {
+          const trimStart = "minStart" in clock ? `start_pts=${clock.minStart}:` : "";
+          const clockOffset = (clock.clipOffset ?? clock.offset ?? clock.graphicOffset ?? 0) + (clock.segmentShift ?? 0);
+          chain.push(`trim=${trimStart}end_pts=${clock.end}`, "tpad=stop_mode=clone:stop=1", "settb=AVTB",
+            `setpts=round(PTS${div}+${fnum(clockOffset, 12)}/TB)+2`);
+        }
+      } else {
+        chain.push(trimByEnd ? `trim=end=${fnum(srcDur)}` : `trim=duration=${fnum(srcDur)}`, "setpts=PTS-STARTPTS");
+        if (reversed) chain.push("reverse", "setpts=PTS-STARTPTS");
+        chain.push("settb=AVTB");
+        if (ramped && rampSlices) chain.push(`setpts='round((${speedRampPtsExpr(rampSlices)}+${fnum(p.pos)})/TB)'`);
+        else chain.push(`setpts=round(PTS${div}+${fnum(p.pos)}/TB)`);
+      }
+      if (!opts.singleFrame || clock) {
+        chain.push(`${onFrames}:start_time=${fnum(firstFrame / fps, 12)}`, `trim=end_pts=${endFrame}`);
+      }
+      chain.push(...colors);
+      const name = `camera${labelN++}`;
+      chain.push(...await sphericalLayerFilters(clip.sphericalCamera, W, H, name, path.join(tmp, `${name}.txt`),
+        fps, opts.singleFrame ? 0 : firstFrame, opts.singleFrame ? 0 : endFrame,
+        opts.singleFrame ? p.local0 : p.local0 - p.pos, opts.ffmpegPath));
+
+      // Put ordinary picture effects and transforms back on their clip-local clock.
+      chain.push("settb=AVTB");
+      if (opts.singleFrame) chain.push(`setpts=round(${fnum(localStart)}/TB)`);
+      else if (shift) chain.push(`setpts=PTS-round(${fnum(shift)}/TB)`);
+      chain.push(...toneMap, ...pictureFilters, ...stillLook);
+      if (smooth) {
+        const stages = smoothTransformStages(tf, W, H, {
+          tenBit, fps, startTime: opts.singleFrame ? localStart : firstFrame / fps - shift,
+          source: { width: W, height: H, hasAlpha: source?.hasAlpha, sar: 1 }, frameAspect,
+          constantAlpha: opaque, singleFrame: opts.singleFrame, nextName: () => `tf${labelN++}`,
+        });
+        chain.push(...stages.prepare, ...stages.animate);
+      } else {
+        chain.push(...transformChain(tf, W, H, { tenBit, opaque, singleFrame: opts.singleFrame, name: () => `round${labelN++}` }, frameAspect));
+      }
+    } else if (smooth && (still || freeze)) {
       // Static image or freeze frame: prepare frame 0 once (toneMap, effects, crop, pre-scale, pad).
       // When neither transform nor mask animates, finish the static transform and mask on frame 0
       // before looping so perspective and mask run once instead of on every output frame.
@@ -798,11 +854,17 @@ async function writeFilterGraph(
     // Overlay shows a layer's last picture for one project frame, however long its source showed it, and of two
     // pictures that land on one frame it shows the first. Filled, the layer has one picture on every frame: each
     // held until the next, and the last to the end of its stream.
-    const onCanvasFrames = (filled || Boolean(clock)) && !smooth && !(ramped && !opts.singleFrame);
+    const onCanvasFrames = !clip.sphericalCamera && (filled || Boolean(clock)) && !smooth && !(ramped && !opts.singleFrame);
     // Convert the unshifted timestamps first so real gaps are preserved. The overlay
     // still owns the exact cut. When rounding down, it can need one last picture.
     const frameShift = onCanvasFrames && !clock ? wholeFrameShift(clip, counts.get(clip.mediaId), p, fps) : undefined;
-    if (frameShift !== undefined) {
+    if (clip.sphericalCamera) {
+      if (opts.singleFrame) chain.push(`setpts=round(${fnum(p.pos)}/TB)`);
+      else {
+        if (shift) chain.push(`setpts=PTS+round(${fnum(shift)}/TB)`);
+        chain.push(`settb=1/${fnum(fps, 12)}`);
+      }
+    } else if (frameShift !== undefined) {
       chain.push(onFrames, `setpts=PTS+${frameShift}`);
       if (frameShift < (p.pos - FRAME_SLACK) * fps) chain.push("tpad=stop_mode=clone:stop=1");
     } else {
@@ -810,7 +872,7 @@ async function writeFilterGraph(
       else if (!clock && shift !== 0) chain.push(`setpts=PTS${offset(shift)}`);
       if (onCanvasFrames) chain.push(onFrames);
     }
-    if (clock) {
+    if (clock && !clip.sphericalCamera) {
       if ("shift" in clock && clock.shift !== undefined) chain.push(`setpts=PTS${signed(clock.shift)}`);
       chain.push("trim=start_pts=0");
     }
@@ -920,6 +982,25 @@ async function writeFilterGraph(
     overlay(lbl, canvasAligned ? { x: "0", y: "0" } : overlayPosition(tf, "t"), moves, p, clip.blendMode);
   };
 
+  /** Slices of a ramp that share one part of the recording. */
+  const SPLIT = 16;
+
+  /**
+   * Join stretched sounds of `samples` each, which overlap the next by `extra` more. Neighbours are joined first, then
+   * those pairs, and so on: every join copies all that it is given, and in one long chain the first of a ramp's hundreds
+   * of slices went through all of them. The samples are the same either way, since no sample is in two overlaps.
+   */
+  const joinStretches = (parts: { sound: string; samples: number; extra: number }[]): string => {
+    if (parts.length < 2) return parts[0]?.sound ?? "";
+    const half = parts.length >> 1, before = parts.slice(0, half), on = label("aro"), pair = label("arc");
+    const left = joinStretches(before), right = joinStretches(parts.slice(half));
+    const length = parts.reduce((sum, part) => sum + part.samples, parts.at(-1)!.extra);
+    // FFmpeg 6.1 and 7.0 end a crossfade once its second input has, however much of the first is still to come, and the
+    // last part of a ramp was silent. So the second goes on in silence, and the join is cut to length.
+    lines.push(`${right}apad${on}`, `${left}${on}acrossfade=ns=${before.at(-1)!.extra},atrim=end_sample=${length}${pair}`);
+    return pair;
+  };
+
   const stretchSlices = (prep: string[], srcDur: number, tailSamples: number, rampSlices: SpeedRampSlice[]) => {
     // atempo needs more than a short ramp slice to find matching waveforms. Let it see the following
     // sound from this clip, then keep exactly the output samples between successive timeline boundaries.
@@ -936,32 +1017,34 @@ async function writeFilterGraph(
     const slices = rampSlices.map(s => ({
       ...s, samples: Math.round(s.outEnd * SR) - Math.round(s.outStart * SR),
     })).filter(s => s.samples > 0);
-    const inputs = slices.map(() => label("ars"));
-    lines.push(`${ordered}asplit=${inputs.length}${inputs.join("")}`);
-    let joined = "", overlap = 0, length = 0;
-    for (const [i, s] of slices.entries()) {
+    const stretches = slices.map((s, i) => {
       const next = slices[i + 1];
       const extra = next ? Math.min(crossfade, s.samples, next.samples) : tailSamples;
       const samples = s.samples + extra;
       const offset = Math.round(s.srcStart * SR);
       const read = Math.ceil(samples * s.speed + lookahead * Math.max(1, s.speed));
+      return { ...s, samples, extra, offset, read, input: label("ars") };
+    });
+    // Every branch is handed all of what is split, so a long ramp is first cut into stretches of a few slices.
+    const groups = Array.from({ length: Math.ceil(stretches.length / SPLIT) }, (_, i) => stretches.slice(i * SPLIT, (i + 1) * SPLIT));
+    const split = (from: string, to: string[]) => { lines.push(`${from}asplit=${to.length}${to.join("")}`); };
+    if (groups.length > 1) {
+      const parts = groups.map(() => label("arg"));
+      split(ordered, parts);
+      for (const [i, group] of groups.entries()) {
+        const from = Math.min(...group.map(s => s.offset)), to = Math.max(...group.map(s => s.offset + s.read));
+        for (const s of group) s.offset -= from;
+        split(`${parts[i]}atrim=start_sample=${from}:end_sample=${to},`, group.map(s => s.input));
+      }
+    } else split(ordered, stretches.map(s => s.input));
+    return joinStretches(stretches.map(({ samples, extra, offset, read, speed, input }) => {
       const out = label("art");
       const chain = [`atrim=start_sample=${offset}:end_sample=${offset + read}`, "asetpts=PTS-STARTPTS",
-        `apad=whole_len=${read}`, ...atempoFactors(s.speed).map(f => `atempo=${fnum(f)}`),
+        `apad=whole_len=${read}`, ...atempoFactors(speed).map(f => `atempo=${fnum(f)}`),
         `apad=whole_len=${samples}`, `atrim=end_sample=${samples}`, "asetpts=N/SR/TB"];
-      // FFmpeg 6.1 and 7.0 end a crossfade once its second input has, however much of the first is still to come, and the
-      // last part of a ramp was silent. So every slice after the first goes on in silence, and the join is cut to length.
-      if (joined) chain.push("apad");
-      lines.push(`${inputs[i]}${chain.join(",")}${out}`);
-      length += samples - overlap;
-      if (joined) {
-        const pair = label("arc");
-        lines.push(`${joined}${out}acrossfade=ns=${overlap},atrim=end_sample=${length}${pair}`);
-        joined = pair;
-      } else joined = out;
-      overlap = extra;
-    }
-    return joined;
+      lines.push(`${input}${chain.join(",")}${out}`);
+      return { sound: out, samples: samples - extra, extra };
+    }));
   };
 
   /** One read of a clip's sound: its input, what to drop before it, the filters for its clock, and its length. */
@@ -1031,19 +1114,11 @@ async function writeFilterGraph(
     const lbl = label("a");
 
     if (stretched) {
-      let joined = "", overlap = 0, length = 0;
-      for (const [i, { duration, tail, slices }] of stretched.reads.entries()) {
-        const block = stretchSlices([...sources[i]!, clip.speedKeyframes?.length ? `aresample=${SR}` : `aformat=sample_rates=${SR}`, ...backwards],
-          duration, tail, slices);
-        length += Math.round(slices.at(-1)!.outEnd * SR) - Math.round(slices[0]!.outStart * SR) + tail - overlap;
-        if (joined) {
-          // In silence after its end, and cut to length, as the slices are.
-          const on = label("aro"), pair = label("arc");
-          lines.push(`${block}apad${on}`, `${joined}${on}acrossfade=ns=${overlap},atrim=end_sample=${length}${pair}`);
-          joined = pair;
-        } else joined = block;
-        overlap = tail;
-      }
+      const joined = joinStretches(stretched.reads.map(({ duration, tail, slices }, i) => ({
+        sound: stretchSlices([...sources[i]!, clip.speedKeyframes?.length ? `aresample=${SR}` : `aformat=sample_rates=${SR}`, ...backwards],
+          duration, tail, slices),
+        samples: Math.round(slices.at(-1)!.outEnd * SR) - Math.round(slices[0]!.outStart * SR), extra: tail,
+      })));
       postChain.unshift(`atrim=start_sample=${stretched.skip}:end_sample=${stretched.skip + stretched.samples}`, "asetpts=N/SR/TB");
       lines.push(`${joined}${postChain.join(",")}${lbl}`);
     } else if (rampSlices?.length && usesRampAudio(clip)) {
@@ -1150,6 +1225,9 @@ async function writeFilterGraph(
       const clipEffects = playedEffects(track.effects?.length ? [...clip.effects, ...track.effects] : clip.effects, effectCtx);
       const atCut = (still || freeze) && endsAtCut(clip, timeline.tracks, fps);
       const wantVideo = showVideo && asset.kind !== "audio" && holdsFrame(p, fps, (still || freeze) && !atCut);
+      if (wantVideo && clip.sphericalCamera && asset.projection !== "equirectangular") {
+        throw new Error("A 360° camera needs equirectangular footage.");
+      }
       const speed = clip.speed ?? 1;
       const win = mediaSourceWindow(clip, p.local0, p.vis);
       const audioWindow = heard && heard !== p ? mediaSourceWindow(clip, heard.local0, heard.vis) : win;
@@ -1160,7 +1238,10 @@ async function writeFilterGraph(
       const srcStart = freeze ? clip.sourceIn : win.start;
       const moving = wantVideo && asset.kind === "video" && !still, steady = hasSteadyRate(asset);
       const unsteady = moving && !steady ? await verifiedProbe(asset) : undefined;
-      const { asset: timed, own: fileRate, end: lastTurn = Infinity } = await counted(asset, unsteady, fps, opts), rate = timed.fps || fps;
+      // Older imports may lack the clock. A 360° view needs the same source frame in a pause as in the whole pan.
+      const cameraSource = clip.sphericalCamera && !asset.previewClock && unsteady?.previewClock
+        ? { ...asset, previewClock: unsteady.previewClock } : asset;
+      const { asset: timed, own: fileRate, end: lastTurn = Infinity } = await counted(cameraSource, unsteady, fps, opts), rate = timed.fps || fps;
       counts.set(asset.id, timed);
       const firstPicture = still || asset.kind === "audio" ? 0 :
         timed.previewClock?.videoStart ?? (await verifiedProbe(asset))?.videoStart ?? 0;
@@ -1226,7 +1307,7 @@ async function writeFilterGraph(
           })
           : undefined;
         const heldStatic = Boolean(graphicHold);
-        let clock = opts.singleFrame || heldStatic || shared || loose ? undefined : sectionPictureClock(clip, timed, visible, fps, track.effects);
+        let clock = (opts.singleFrame && !clip.sphericalCamera) || heldStatic || shared || loose ? undefined : sectionPictureClock(clip, timed, visible, fps, track.effects);
         // A steady take whose picture ends a moment before its sound keeps its last one. None after it can be read.
         const end = moving && !loose && nearsEnd(asset, visWin) ? earlyEnd(asset, await verifiedProbe(asset)) : undefined;
         const last = end !== undefined && visWin.end > end ? Math.round((end - firstPicture) * rate) - 1 : undefined;
@@ -1251,7 +1332,7 @@ async function writeFilterGraph(
           pictureDuration = next - first;
         }
         let proxy: { file: string; start: number } | undefined;
-        if (!hdrOutput && opts.pictureSource && !still && !(freeze && opts.singleFrame) && !reversed && !ramped) {
+        if (!clip.sphericalCamera && !hdrOutput && opts.pictureSource && !still && !(freeze && opts.singleFrame) && !reversed && !ramped) {
           const needed = proxyHeightForClip(clip, asset, W, H, track.effects);
           // A moving preview may stretch a copy a little; a still is read at the size it's shown.
           if (needed !== undefined) proxy = selected.has(clip) ? selected.get(clip)
@@ -1290,7 +1371,7 @@ async function writeFilterGraph(
         // The last test reads the file: these frames stay on the GPU, where a clip stored sideways is not turned.
         const cudaScale = !!accelerate && opts.decoder === "cuda" && !frameAspect && asset.hasAlpha === false &&
           !!asset.width && !!asset.height && asset.height > H && asset.width * H === asset.height * W &&
-          !clip.transform && !clip.mask && !clip.keyframes?.length && !clipEffects.length && !freeze && !heldStatic && !reversed && !ramped &&
+          !clip.sphericalCamera && !clip.transform && !clip.mask && !clip.keyframes?.length && !clipEffects.length && !freeze && !heldStatic && !reversed && !ramped &&
           (!clip.blendMode || clip.blendMode === "normal") && !hdr && !logConversion && await assetOnCuda(asset);
         const rowThreads = !proxy && !!opts.rowThreads && !still && codec === "hvc1" && (await verifiedProbe(asset))?.rowParallel === true;
         if (indexedPicture && !proxy && isQuickTimeAvc(asset)) {
@@ -1383,7 +1464,7 @@ async function writeFilterGraph(
         // What is read says how its pictures are stored: a preview copy isn't always in its recording's colours. One of an HDR
         // recording is in the video's. A Log picture gets there with its curve, and needs only the name of its matrix.
         // A preview copy is small already, and so is what `cudaScale` leaves. A palette has to be read before anything else is done.
-        const shrinks = asset.kind === "video" && !still && !freeze && !heldStatic && !proxy && !cudaScale && read?.pixFmt !== "pal8" && onlyColors(pictureEffects)
+        const shrinks = !clip.sphericalCamera && asset.kind === "video" && !still && !freeze && !heldStatic && !proxy && !cudaScale && read?.pixFmt !== "pal8" && onlyColors(pictureEffects)
           ? shrinksPicture(tf, W, H, asset, smooth, frameAspect) : undefined;
         const colors = hdr ? [] : [
           // FFmpeg 8 takes a palette to BT.601 whatever it is asked for. From RGB it does as it is asked.

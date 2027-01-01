@@ -11,7 +11,7 @@ export default defineConfig({
     include: ["src/**/*.test.ts"],
     // These long files would each hold a full run on one worker. A full run spreads them over their part files
     // instead; named on the command line, each runs whole on its own.
-    exclude: [...configDefaults.exclude, ...["workspace", "devices/linkedDevices"].map(file =>
+    exclude: [...configDefaults.exclude, ...["workspace", "devices/linkedDevices", "services/renderQueue", "services/taskLifecycle", "services/youtubePublish"].map(file =>
       process.argv.some(arg => arg.includes(`${file.split("/").pop()}.test`)) ? `src/${file}.part*.test.ts` : `src/${file}.test.ts`)],
     testTimeout: 90_000,
     hookTimeout: 60_000,

@@ -5,6 +5,7 @@
  * A graphic's page and every file it links to are kept in one folder of the project (`graphics/<id>/index.html`), so
  * any later request, by any model, can read and revise it.
  */
+import { EventEmitter, once } from "node:events";
 import { statfsSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { cp, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -15,8 +16,10 @@ import {
   fileInDirectoryAsync,
   findChrome,
   graphicCoverage,
+  graphicFileStamp,
   graphicSampleFrames,
   graphicOver,
+  hashFile,
   isUnreadableTiff,
   readCaptureMeta,
   readMediaMeta,
@@ -535,6 +538,20 @@ function graphicLane(ctx: Ctx): GraphicLane {
   return lane;
 }
 
+// The drawing lane can admit two jobs. If both ask for the same output, check the library again
+// after the first finishes. Each caller keeps its own cancellation, permissions and placement checks.
+const drawingNow = new Map<string, EventEmitter>();
+async function claimDrawing(key: string, signal: AbortSignal) {
+  while (drawingNow.has(key)) await once(drawingNow.get(key)!, "done", { signal });
+  signal.throwIfAborted();
+  const drawing = new EventEmitter();
+  drawingNow.set(key, drawing);
+  return () => {
+    drawingNow.delete(key);
+    drawing.emit("done");
+  };
+}
+
 /** Resolve a saved library style guide and one of its HTML graphics by id or case-insensitive name. */
 function resolveStyleGuideHtmlGraphic(
   ctx: Ctx,
@@ -560,28 +577,31 @@ function resolveStyleGuideHtmlGraphic(
   return { guide, graphic };
 }
 
-/** Deterministic content hash of a graphic's resolved page, adopted/uploaded assets, dimensions, fps, and duration. */
-async function computeGraphicRenderHash(
-  folder: string,
-  html: string,
-  params: { width: number; height: number; scale: number; fps: number; duration: number; hold?: GraphicHold; outputScale: number; sourcePictures: string[]; shownAt?: number },
-): Promise<string> {
+/** Include the animation clock and display scale used for text warnings. Timeline checks run again on reuse. */
+async function computeGraphicRenderHash(folder: string, html: string, params: {
+  width: number; height: number; scale: number; fps: number; duration: number; outputScale: number; sourcePictures: string[];
+  design?: PreparedProjectGraphic["design"]; animationSeconds?: number; hold?: GraphicHold; shownAt?: number; name: string; canvas: number[];
+}, signal: AbortSignal) {
   const hash = createHash("sha256");
-  // Earlier renders can have lost brief moments of transparency between opacity samples, or the picture, lettering or
-  // clip of a later scene. They don't say which of their words are too small, cut short, sliced or missed by a
-  // highlight either: `shownAt` is in it for those notes.
-  hash.update("scarlet-graphic-v9\0");
+  hash.update("scarlet-graphic-v10");
   hash.update(JSON.stringify(params));
-  hash.update("\0");
-  hash.update(html);
+  hash.update(createHash("sha256").update(html).digest());
   const files = (await listFiles(folder)).filter(f => f !== "index.html").sort();
   for (const rel of files) {
-    hash.update("\0file:");
-    hash.update(rel);
-    hash.update("\0");
-    hash.update(await readFile(join(folder, rel)));
+    const file = await fileInDirectoryAsync(folder, rel);
+    if (!file) throw badRequest("bad_asset", `Cannot read ${quote(rel)} in the graphic's folder.`);
+    hash.update(JSON.stringify([rel, await hashFile(file, undefined, signal)]));
   }
   return hash.digest("hex");
+}
+
+/** Check the actual movie, including a packed one restored since import. Only rehash if the file changed. */
+async function matchesGraphic(file: string, media: MediaAsset, signal: AbortSignal) {
+  const info = graphicFileStamp(file, media, await stat(file));
+  if (!info?.isFile() || !info.size || !media.hash) return false;
+  const stamp = media.fingerprintStamp;
+  if (stamp && stamp.size === info.size && stamp.mtimeMs === info.mtimeMs && stamp.ctimeMs === info.ctimeMs) return true;
+  return await hashFile(file, undefined, signal) === media.hash;
 }
 
 const CAPTURE_SLOT_RE = /^(?:image|picture|screenshot|capture|photo|still)(\d*)$/i;
@@ -658,81 +678,66 @@ function picturePath(path: string): string {
     .map(part => { try { return decodeURIComponent(part); } catch { return part; } }).join("/").normalize("NFC");
 }
 
-interface SourcePictureCheck { mode: "paths" | "custom"; paths: string[]; pageWidth: number; pageHeight: number }
-
-/** Times its own size a picture is drawn before it looks soft beside the rest of the frame, and before it plainly looks blurred. */
-const SOFT = 1.1, BLURRED = 1.5;
-
-/**
- * Check each capture at its placed size: a crop supplies one pixel per pixel of a 1080p video (or of a smaller project),
- * however large the page is laid out or drawn. One that comes up short is drawn and reported with its sizes: how sharp a
- * picture has to be is the model's to weigh, against the footage and what else there is (`docs/AI-AGENTS.md` rule 5).
- * Until 2026-12-15 a single missing pixel refused it, 14 of 35 times by under 7%, and from half as large again until
- * 2026-12-20, when one edit had 20 refused.
- */
-function checkSourcePictures(check: SourcePictureCheck, outputScale: number, samples: GraphicImageSample[], report: (key: string, message: string) => void) {
-  const minimum = Math.min(1, outputScale, 1080 / Math.min(check.pageWidth, check.pageHeight));
-  const wanted = check.paths.map(picturePath);
-  const short = samples.map(s => ({ ...s, path: picturePath(s.path), enlarged: Math.max(s.width / s.sourceWidth, s.height / s.sourceHeight) * minimum })).filter(s => {
-    const matched = wanted.some(path => s.path.endsWith("/" + path));
-    if (check.mode === "paths") {
-      if (!matched) return false;
-    } else if (!matched) {
-      // On custom pages with no saved-design field metadata, skip tiny icons/badges and faint decorative overlays.
-      if ((s.opacity ?? 1) < 0.2) return false;
-      if (s.width < check.pageWidth * 0.1 && s.height < check.pageHeight * 0.1) return false;
-    }
-    return s.enlarged > SOFT;
-  });
-  const sizes = (list: typeof short) => list.slice(0, 6).map(s =>
-    `${basename(s.path)} has ${Math.round(s.sourceWidth)}×${Math.round(s.sourceHeight)} source pixels in view for ${Math.round(s.width * outputScale)}×${Math.round(s.height * outputScale)} video pixels`).join(". ");
-  const sharper = "The original image, a full-resolution frame (media_frame with path, or { mediaId, t, area }) or the page captured at high resolution with web_capture has more. Enlarging the file won't restore detail.";
-  for (const s of short) report(`soft-picture:${s.path}`, s.enlarged >= BLURRED
-    ? `${sizes([s])}, so it looks blurred there. ${sharper} A wider crop or a smaller place needs fewer.`
-    : `${sizes([s])}, so it looks a little soft there. ${sharper}`);
+/** Report the largest enlargement of each visible picture, once even for a long zoom. */
+function sourcePictureWarnings(paths: string[], custom: boolean, width: number, height: number, outputScale: number) {
+  // Judge softness at up to 1080p, but report the actual source and final video sizes.
+  const minimum = Math.min(1, outputScale, 1080 / Math.min(width, height));
+  const wanted = paths.map(picturePath);
+  const short = new Map<string, { sample: GraphicImageSample; enlargement: number }>();
+  return {
+    observe(samples: GraphicImageSample[]) {
+      for (const sample of samples) {
+        const path = picturePath(sample.path);
+        if (!wanted.some(p => path.endsWith("/" + p))) {
+          // The saved design identifies its picture slots. A custom page can also have icons and faint textures.
+          if (!custom || (sample.opacity ?? 1) < 0.2 || (sample.width < width * 0.1 && sample.height < height * 0.1)) continue;
+        }
+        const enlargement = minimum * Math.max(sample.width / sample.sourceWidth, sample.height / sample.sourceHeight);
+        if (enlargement > (short.get(path)?.enlargement ?? 1.1)) short.set(path, { sample, enlargement });
+      }
+    },
+    warnings() {
+      return [...short].sort((a, b) => b[1].enlargement - a[1].enlargement).slice(0, 6).map(([path, { sample: s, enlargement }]) => {
+        const effect = enlargement >= 1.5 ? "blurred" : "a little soft";
+        return `${basename(path)} has ${Math.round(s.sourceWidth)}×${Math.round(s.sourceHeight)} source pixels in view for ${Math.round(s.width * outputScale)}×${Math.round(s.height * outputScale)} video pixels, so it looks ${effect} there. A larger original, a native frame from media_frame or a higher-resolution web_capture can supply more detail.`;
+      });
+    },
+  };
 }
 
-/**
- * What a drawn page shows over the footage. A highlight nobody can see is refused: no editor chooses it. How a graphic
- * sits on the footage (text with nothing behind it, a thin strip of a page, a box of words, a dark card with no edge) is
- * taste, so each is reported for the model to weigh against the editor's skills and style (`docs/AI-AGENTS.md` rule 5;
- * these were refusals from 2026-12-05 to 12-06).
- */
+/** Report how the graphic sits on the footage, leaving the look to the model and editor. */
 export function checkGraphicLegibility(sample: GraphicLegibilitySample, opts: { isCustom: boolean; report: (key: string, message: string) => void }) {
   const { report } = opts;
-  if (sample.invisibleHighlights.length) {
-    const multiplyDark = sample.invisibleHighlights.some(h => h.reason === "multiply-on-dark");
-    throw badRequest("graphic_invisible_highlight", multiplyDark
-      ? `A highlight uses multiply/darken blending over a dark surface, which makes the highlight bar invisible. Use a dark-surface highlight mode (such as screen or normal blending, ink="dark" or "underline" in a saved design, or a light-mode capture) so the highlight shows.`
-      : "A highlight has too little contrast against its background to be seen. Use a brighter colour or a blend mode that shows on that surface.");
+  for (const { reason, surfaceLum, blendMode } of sample.invisibleHighlights) {
+    const what = reason === "multiply-on-dark" ? "A highlight darkens an already dark surface" : "A highlight has low contrast";
+    report(reason, `${what} (${blendMode} blend, background brightness ${surfaceLum}/255). It may be hard to see. A different blend mode or colour can increase contrast.`);
   }
-  const decide = "Whether that suits this video is the editor's skills' and style's call: render it again if they ask for otherwise.";
   if (sample.unbackedText.length) {
     const labels = sample.unbackedText.slice(0, 3).map(t => quote(t.text)).join(", ");
-    report("unbacked-text", `Text (${labels}) sits straight on the footage with nothing behind it. ${decide}`);
+    report("unbacked-text", `Text (${labels}) sits straight on the footage with nothing behind it.`);
   }
   if (sample.unbackedImageStrips.length) {
     const first = sample.unbackedImageStrips[0]!;
     const name = basename(picturePath(first.path)) || "the screenshot";
-    report("unbacked-crops", `${first.count} cropped strips of ${name} sit apart over the footage, with the footage showing between them. ${decide}`);
+    report("unbacked-crops", `${first.count} cropped strips of ${name} sit apart over the footage, with the footage showing between them.`);
   }
   if (sample.skinnyImageCrops?.length) {
     const first = sample.skinnyImageCrops[0]!;
     const name = basename(picturePath(first.path)) || "the screenshot";
-    report("skinny-crop", `${name} shows as a thin strip (${first.width}×${first.height} px, ${first.aspect}:1) of a much taller page. ${decide}`);
+    report("skinny-crop", `${name} shows as a thin strip (${first.width}×${first.height} px, ${first.aspect}:1) of a much taller page.`);
   }
   if (!opts.isCustom) return;
   const plain = sample.plainTextCards?.[0];
   const arrows = sample.bareArrowTextCards?.slice(0, 3).map(t => quote(t.text)).join(", ");
   if (arrows || plain?.reason === "arrow-box") {
-    report("plain-card", `${arrows || quote(plain!.text.slice(0, 80))} is text with arrow characters and no chart or picture. ${decide}`);
+    report("plain-card", `${arrows || quote(plain!.text.slice(0, 80))} is text with arrow characters and no chart or picture.`);
   } else if (plain) {
     const what = plain.reason === "quote-box" ? "typed-out quoted words in a box, not a picture of the post or page" : "a box of text with no picture or drawing in it";
-    report("plain-card", `${quote(plain.text.slice(0, 80))} is ${what}. ${decide}`);
+    report("plain-card", `${quote(plain.text.slice(0, 80))} is ${what}.`);
   }
   if (sample.flatDarkCards?.length) {
     const labels = sample.flatDarkCards.slice(0, 3).map(t => quote(t.text)).join(", ");
-    report("flat-dark-card", `The dark card (${labels}) has no edge, shadow, blur or fade setting it apart from the footage, so it can merge into dark footage. ${decide}`);
+    report("flat-dark-card", `The dark card (${labels}) has no edge, shadow, blur or fade setting it apart from the footage, so it can merge into dark footage.`);
   }
 }
 
@@ -1030,7 +1035,7 @@ function createScreenshotReadabilityTracker(
   };
 }
 
-const NO_MOTION = "Every rendered frame was identical. Check the saved design's entrance, timed highlights and image swaps if this should move.";
+const noMotion = (duration: number) => `Every rendered frame was identical over ${duration} s. If motion was intended, check the animation selectors and cue times.`;
 
 /**
  * Resolve the timeline used as background for graphic check pictures, applying any unsaved `checkOps`
@@ -1328,6 +1333,10 @@ async function prepareProjectGraphic(ctx: Ctx, project: Project, input: GraphicI
   if (input.html !== undefined) {
     resolvedHtml = input.html;
     captures = htmlCaptureSlots(resolvedHtml);
+  } else if (based && !o.fields && !o.replacements && (o.retime === "stretch" || (!o.name && o.duration === undefined))) {
+    // Keep the original clock and literal page content when only replaying or stretching it.
+    resolvedHtml = await readFile(based.page, "utf8").catch(() => { throw notFound("graphic page"); });
+    captures = htmlCaptureSlots(resolvedHtml);
   } else if (fromStyle || based) {
     // Asked for again with only a new length, size or name, it is the same page (five such calls refused, 2026-12-15).
     if (!fromStyle && !o.fields && !o.replacements && [o.duration, o.width, o.height].every(asked => asked === undefined)) {
@@ -1402,6 +1411,7 @@ function executePreparedGraphic(
     const folder = input.previewOnly ? join(work, "page") : join(ctx.paths.graphics(project.id), sourceId);
     await mkdir(work, { recursive: true, mode: 0o700 });
     let kept = false;
+    let releaseDrawing: (() => void) | undefined;
     try {
       await mkdir(folder, { recursive: true, mode: 0o700 });
       if (based) await copyFiles(dirname(based.page), folder);
@@ -1420,54 +1430,55 @@ function executePreparedGraphic(
         } catch { /* not a path inside the folder */ }
       }
       const sourcePictures = [...sources].sort();
-      const renderHash = fromStyle ? await computeGraphicRenderHash(folder, html, { width, height, scale, fps, duration, ...(hold && { hold }), outputScale, sourcePictures, ...(o.shownAt && { shownAt: Math.round(o.shownAt * 100) / 100 }) }) : undefined;
-
-      // Reuse an identical ready style graphic already rendered in this project without launching Chrome or ffmpeg again.
-      if (renderHash) {
-        const identical = ctx.repos.projects.listMedia(project.id).filter(
-          m => m.kind === "graphic" && m.status !== "ingesting" && m.status !== "failed" && m.graphic?.renderHash === renderHash,
-        );
-        for (const existing of identical) {
-          if (!existing.graphic?.source) continue;
-          // A stored copy that can't be read back counts as gone: the next one serves, or a new draw.
-          const existingArtifact = await resolveMediaFileAsync(ctx.paths.media(project.id), existing).catch((error: unknown) => {
-            signal.throwIfAborted();
-            if (isOutOfDiskError(error)) throw error;
-            ctx.log(`[graphics] graphic-unreadable project=${logId(project.id)} media=${logId(existing.id)}: ${clip(errorMessage(error))}`);
-            return undefined;
-          });
-          const existingPage = resolve(ctx.paths.project(project.id), existing.graphic.source);
-          const [artStat, pageStat] = await Promise.all([
-            existingArtifact && stat(existingArtifact).catch(() => null),
-            stat(existingPage).catch(() => null),
-          ]);
-          if (existingArtifact && artStat && artStat.isFile() && pageStat?.isFile()) {
-            const { checkAt, checkVersion, checks, timingNotices, text } = await collectGraphicChecks(ctx, project, existingArtifact, o, { fps, duration }, input.taskId, signal);
-            ctx.log(`[graphics] graphic-reused task=${input.taskId ? logId(input.taskId) : "none"} project=${logId(project.id)} media=${logId(existing.id)}${fromStyle ? ` style=${logId(fromStyle.guide.id)}/${logId(fromStyle.graphic.id)}` : ""}`);
-            return {
-              missingFonts: [],
-              problems: [
-                ...notices, ...timingNotices,
-                ...(existing.graphic.readabilityWarnings ?? []),
-                ...(existing.graphic.identicalFrames ? [NO_MOTION] : []),
-              ],
-              checks, ...(!text && { textUnread: ["height" as const] }), ...(existing.graphic.highlights && { highlights: existing.graphic.highlights }), ...(o.keepClear && { keepClear: o.keepClear }),
-              ...(checkAt !== undefined && { checkAt, checkVersion }),
-              width, height, fps, duration, ...(stillFitted && { stillFitted }),
-              renderMs: 0,
-              reused: true,
-              ...(input.previewOnly ? { previewOnly: true as const } : { media: existing, source: existingPage }),
-            };
-          }
+      const name = (o.name ?? fromStyle?.graphic.name ?? based?.media.name ?? "Graphic").replace(/\.(?:mov|mp4|png)$/i, "");
+      const params = { width, height, scale, fps, duration, outputScale, sourcePictures, design, name, hold,
+        ...(o.shownAt && { shownAt: Math.round(o.shownAt * 100) / 100 }),
+        animationSeconds: prepared.animationSeconds, canvas: [project.settings.width, project.settings.height] };
+      const renderHash = await computeGraphicRenderHash(folder, html, params, signal);
+      if (!input.previewOnly) {
+        releaseDrawing = await claimDrawing(join(ctx.paths.graphics(project.id), renderHash), signal);
+        checkAttempt();
+      }
+      // A revision needs its editable page and files as well as its finished picture. Damaged copies are cache misses.
+      for (const existing of ctx.repos.projects.listMedia(project.id)) {
+        if (existing.kind !== "graphic" || existing.storage === "linked" || existing.status === "ingesting" || existing.status === "failed" ||
+            !existing.graphic?.source || existing.graphic.renderHash !== renderHash) continue;
+        const existingPage = await fileInDirectoryAsync(ctx.paths.project(project.id), existing.graphic.source);
+        if (!existingPage) continue;
+        let artifact: string | undefined;
+        try {
+          if (await readFile(existingPage, "utf8") !== html ||
+              await computeGraphicRenderHash(dirname(existingPage), html, params, signal) !== renderHash) continue;
+          artifact = await resolveMediaFileAsync(ctx.paths.media(project.id), existing, signal);
+          if (!artifact || !await matchesGraphic(artifact, existing, signal)) continue;
+        } catch (error) {
+          signal.throwIfAborted();
+          if (isOutOfDiskError(error)) throw error;
+          ctx.log(`[graphics] graphic-unreadable project=${logId(project.id)} media=${logId(existing.id)}: ${clip(errorMessage(error))}`);
+          continue;
         }
+        const { checkAt, checkVersion, checks, timingNotices, text } = await collectGraphicChecks(ctx, project, artifact, o, { fps, duration }, input.taskId, signal);
+        ctx.log(`[graphics] graphic-reused task=${input.taskId ? logId(input.taskId) : "none"} project=${logId(project.id)} media=${logId(existing.id)}${fromStyle ? ` style=${logId(fromStyle.guide.id)}/${logId(fromStyle.graphic.id)}` : ""}`);
+        return {
+          missingFonts: [],
+          problems: [
+            ...notices, ...(existing.graphic.readabilityWarnings ?? []),
+            ...(existing.graphic.identicalFrames ? [noMotion(duration)] : []), ...timingNotices,
+          ],
+          checks, ...(!text && { textUnread: ["height" as const] }),
+          ...(existing.graphic.highlights && { highlights: existing.graphic.highlights }), ...(o.keepClear && { keepClear: o.keepClear }),
+          ...(checkAt !== undefined && { checkAt, checkVersion }),
+          width, height, fps, duration, ...(stillFitted && { stillFitted }),
+          renderMs: 0,
+          reused: true,
+          ...(input.previewOnly ? { previewOnly: true as const } : { media: existing, source: existingPage }),
+        };
       }
 
       const page = join(folder, "index.html");
       await writeFile(page, html);
 
-      const pictureCheck: SourcePictureCheck | undefined = design
-        ? (sourcePictures.length ? { mode: "paths", paths: sourcePictures, pageWidth: width, pageHeight: height } : undefined)
-        : { mode: "custom", paths: sourcePictures, pageWidth: width, pageHeight: height };
+      const pictureCheck = sourcePictureWarnings(sourcePictures, !design, width, height, outputScale);
       const assetMeta = await loadScreenshotAssetMeta(ctx, project, folder);
       const readability = createScreenshotReadabilityTracker(assetMeta, width, height);
       const parts = heldParts({ width, height }), marks = restingMarks();
@@ -1482,7 +1493,7 @@ function executePreparedGraphic(
       const drawn = await renderGraphic({
         htmlFile: page, width, height, scale, fps, duration, ...(hold && { hold }), ...(prepared.animationSeconds && { clockScale: prepared.animationSeconds / duration }), output: join(work, "graphic.mov"), autoFormat: true, chromePath: chrome(ctx), signal, room: () => graphicRoom(ctx),
         checkImages: (samples: GraphicImageSample[], at: number) => {
-          if (pictureCheck) checkSourcePictures(pictureCheck, outputScale, samples, notice);
+          pictureCheck.observe(samples);
           if (input.previewOnly) {
             for (const image of samples) {
               if (!largest || image.width * image.height > largest.width * largest.height) largest = image;
@@ -1508,23 +1519,19 @@ function executePreparedGraphic(
         samplePlan ??= planGraphicChecks(ctx, project, o, { fps, duration });
         return samplePlan.checkTimes;
       }, input.previewOnly ? "preview" : undefined);
-      if (!design && !drawn.missingFonts.length && drawn.hasAnimationHook && drawn.identicalFrames && drawn.frames > 2 && duration >= 0.5) {
-        throw badRequest(
-          "graphic_static_animation",
-          `This custom graphic defines animation (window.scarletSeek or CSS/Web Animations), but every frame across its ${duration.toFixed(1)} s duration rendered identically. Fix its selectors and cue timings so the graphic actually enters and animates within 0–${duration.toFixed(1)} s (avoid querying missing elements or scheduling cues past ${duration.toFixed(1)} s).`,
-        );
-      }
-      notices.push(...noticed.values());
       const fewFrames = input.previewOnly === true;
       const slicing: ReturnType<typeof slicedText> = drawn.missingFonts.length ? Promise.resolve({ notes: [] }) : slicedText(ctx, project, folder, parts.held(duration, fewFrames), marks, duration, fewFrames, signal);
-      const identicalFrames = Boolean(design && drawn.identicalFrames);
-      if (identicalFrames) notices.push(NO_MOTION);
+      const identicalFrames = Boolean(drawn.identicalFrames && (design || drawn.hasAnimationHook) && drawn.frames > 1);
       const format = drawn.format ?? "mov";
       const { checkTimes, coverage, checkAt, checkVersion, checks, timingNotices, text } =
         await collectGraphicChecks(ctx, project, drawn.output, o, { fps, duration }, input.taskId, signal, samplePlan);
       const sliced = await slicing;
-      const readabilityWarnings = drawn.missingFonts.length ? [] : [...(text ? smallTextNotes(text, own, project.settings, o.shownAt) : []), ...readability.warnings(), ...textIssues.values(), ...shortened.notes(fewFrames), ...sliced.notes];
+      const readabilityWarnings = drawn.missingFonts.length ? [] : [
+        ...pictureCheck.warnings(), ...noticed.values(), ...(text ? smallTextNotes(text, own, project.settings, o.shownAt) : []),
+        ...readability.warnings(), ...textIssues.values(), ...shortened.notes(fewFrames), ...sliced.notes,
+      ];
       notices.push(...readabilityWarnings);
+      if (identicalFrames) notices.push(fewFrames ? "The sampled frames were identical. Motion between checks is unverified." : noMotion(duration));
       const textUnread = drawn.missingFonts.length ? [] : [...(!text && (own.size > 0 || pictured) ? ["height" as const] : []), ...(sliced.unread ? ["pictures" as const] : [])];
       const base = { missingFonts: drawn.missingFonts, ...(drawn.installedFonts.length && { installedFonts: drawn.installedFonts }), problems: [...notices, ...timingNotices, ...drawn.problems], checks, ...(textUnread.length && { textUnread }), ...(sliced.highlights && { highlights: sliced.highlights }), ...(o.keepClear && { keepClear: o.keepClear }), ...(checkAt !== undefined && { checkAt, checkVersion }),
         width, height, fps, duration, ...(stillFitted && { stillFitted }), renderMs: drawn.elapsedMs };
@@ -1589,9 +1596,7 @@ function executePreparedGraphic(
       const box = fullFrame ? undefined : settledBox(sampled, drawn.holds);
       const opaqueShares = sampled.flatMap(c => c.opaqueShare === undefined ? [] : [c.opaqueShare]);
       const source = relative(ctx.paths.project(project.id), page).split(sep).join("/");
-      const name = o.name ?? fromStyle?.graphic.name ?? based?.media.name ?? "Graphic";
-      const ext = `.${format}`;
-      const mediaName = name.replace(/\.(?:mov|mp4|png)$/i, "") + ext;
+      const mediaName = `${name}.${format}`;
       const movie = format === "mov" ? await prepareGraphicMovie(artifact, work, signal) : undefined;
       const hash = movie?.hash ?? await ctx.render.hashFile(artifact, undefined, signal);
       const media = await ingestMedia(ctx, project, { type: "upload", path: movie?.path ?? artifact, hash }, {
@@ -1603,7 +1608,8 @@ function executePreparedGraphic(
       const graphic = {
         source,
         ...(prepared.animationSeconds && { animationSeconds: prepared.animationSeconds }),
-        ...(renderHash && { renderHash }),
+        // Page errors and failed resources can be transient. An incomplete drawing must never mask a retry.
+        ...(!drawn.problems.length && { renderHash }),
         ...design,
         ...(sourcePictures.length && { sourcePictures }),
         ...(identicalFrames && { identicalFrames: true }),
@@ -1618,11 +1624,12 @@ function executePreparedGraphic(
         ...(fadesIn && { fadesIn: true }),
         ...(fadesOut && { fadesOut: true }),
       };
+      const { size, mtimeMs, ctimeMs } = await stat(join(ctx.paths.media(project.id), media.path));
       const saved = ctx.db.transaction(() => {
         const current = ctx.repos.projects.getMedia(media.id);
         if (!current) throw conflict("graphic_removed", "The graphic was removed while it was being added.");
         const { projectId: _p, status, error, ...asset } = current;
-        const stored = ctx.repos.projects.putMedia(project.id, { ...asset, graphic }, status, error);
+        const stored = ctx.repos.projects.putMedia(project.id, { ...asset, fingerprintStamp: { size, mtimeMs, ctimeMs }, graphic }, status, error);
         ctx.bus.publish({ type: "media.updated", projectId: project.id, media: stored });
         return stored;
       }, "immediate")();
@@ -1633,6 +1640,7 @@ function executePreparedGraphic(
       if (isOutOfDiskError(error)) throw outOfDiskError("render this graphic");
       throw error;
     } finally {
+      releaseDrawing?.();
       if (!kept && !input.previewOnly) await removeTemporary(folder);
       await removeTemporary(work);
     }

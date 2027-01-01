@@ -7,7 +7,7 @@ import { buildCodexCommand, tomlString } from "./codex.js";
 import { newCodexState, parseCodexLine } from "./codexParse.js";
 import { acpMcpServer, buildGeminiCommand, geminiDir, isScarletMcpPermission, namesPath, newGeminiState, parseGeminiLine, permissionOutcome, workspacePermission } from "./geminiAcp.js";
 import { quoteForCmd, spawnLines, spawnSpec } from "./spawn.js";
-import { briefInput, isQuestionTool, prettyToolName, workspaceEnv, type RunnerEvent } from "./types.js";
+import { briefInput, isQuestionTool, prettyToolName, toolCallTarget, toolFailedText, workspaceEnv, type RunnerEvent } from "./types.js";
 import { holdQuestion, settleQuestion, type QuestionCallState } from "./questionCalls.js";
 import { EDITING_TOOL_GROUPS } from "@scarlet/shared";
 
@@ -1137,5 +1137,35 @@ describe("question calls", () => {
     expect(st.question).toBeUndefined();
     expect(st.questionCall).toBeUndefined();
     expect(st).toMatchObject({ questionPosted: false, shouldStop: false });
+  });
+});
+
+describe("toolCallTarget and toolFailedText", () => {
+  it("unwraps alias wrapper keys, JSON-stringified arguments, and flat arguments to match callAsMeant", () => {
+    expect(toolCallTarget("scarlet.tool_call", { name: "media_frame", args: { mediaId: "m1", t: 2 } }))
+      .toEqual({ name: "media_frame", input: { mediaId: "m1", t: 2 } });
+    expect(toolCallTarget("mcp__scarlet__tool_call", { ToolName: "timeline_frame", params: '{"times":[1,2]}' }))
+      .toEqual({ name: "timeline_frame", input: { times: [1, 2] } });
+    expect(toolCallTarget("scarlet.tool_call", { name: "timeline_propose", description: "Fix", ops: [], ServerName: "scarlet" }))
+      .toEqual({ name: "timeline_propose", input: { description: "Fix", ops: [] } });
+    expect(toolCallTarget("scarlet.tool_call", { name: "project_get" }))
+      .toEqual({ name: "project_get", input: {} });
+  });
+
+  it("omits the trailing colon when a failed tool reports no detail", () => {
+    expect(toolFailedText("read_file", undefined)).toBe("read_file failed");
+    expect(toolFailedText("read_file", {})).toBe("read_file failed");
+    expect(toolFailedText("read_file", "missing")).toBe("read_file failed: missing");
+    const gst = newGeminiState();
+    const gevs = feed([
+      JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "g1", update: { sessionUpdate: "tool_call", toolCallId: "c1", name: "read_file", rawInput: { path: "a" } } } }),
+      JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "g1", update: { sessionUpdate: "tool_call_update", toolCallId: "c1", status: "failed" } } }),
+    ], gst, parseGeminiLine);
+    expect(gevs.at(-1)).toMatchObject({ type: "error", text: "read_file failed" });
+    const cst = newCodexState();
+    const cevs = feed([
+      JSON.stringify({ type: "item.completed", item: { id: "i1", type: "mcp_tool_call", server: "scarlet", tool: "project_get", status: "failed" } }),
+    ], cst, parseCodexLine);
+    expect(cevs.at(-1)).toMatchObject({ type: "error", text: "scarlet.project_get failed" });
   });
 });

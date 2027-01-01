@@ -1,5 +1,6 @@
 import { createdMixOf, offersExport, ProgressStage, type Task, type TaskEvent } from "@scarlet/shared";
 import type { Change } from "@scarlet/timeline";
+import { parseIsoMs } from "./format";
 import { activityKey as keyOf, runNow, STARTING, waitingOnHandOff, workActivity, type CallTime } from "./runNow";
 import { readsPlain, toolName } from "./taskActivity";
 import { isWorkingTask } from "./taskRun";
@@ -64,12 +65,6 @@ function earlierActivities(activities: Map<string, ProgressMilestone>, liveEvent
   return [...activities.values()];
 }
 
-function eventTime(at?: string): number | undefined {
-  if (!at) return undefined;
-  const ms = Date.parse(at);
-  return Number.isFinite(ms) ? ms : undefined;
-}
-
 /**
  * Full concise progress timeline for an open conversation: named stages, chronological hand-offs,
  * and the actual activities behind both active and finished runs.
@@ -96,7 +91,7 @@ export function requestProgress({
 
   // Sort hand-offs chronologically and interleave them at their start times alongside parent events.
   const sortedHandOffs = [...handOffs].sort((a, b) =>
-    (eventTime(a.task.startedAt ?? a.task.createdAt) ?? Infinity) - (eventTime(b.task.startedAt ?? b.task.createdAt) ?? Infinity));
+    (parseIsoMs(a.task.startedAt ?? a.task.createdAt) ?? Infinity) - (parseIsoMs(b.task.startedAt ?? b.task.createdAt) ?? Infinity));
 
   const stages = new Map<string, InternalStage>();
   let currentKey: string | undefined;
@@ -128,9 +123,9 @@ export function requestProgress({
 
   let nextHandOff = 0;
   for (const event of allParentEvents) {
-    const at = eventTime(event.at);
+    const at = parseIsoMs(event.at);
     while (nextHandOff < sortedHandOffs.length && at !== undefined) {
-      const hoTime = eventTime(sortedHandOffs[nextHandOff]!.task.startedAt ?? sortedHandOffs[nextHandOff]!.task.createdAt);
+      const hoTime = parseIsoMs(sortedHandOffs[nextHandOff]!.task.startedAt ?? sortedHandOffs[nextHandOff]!.task.createdAt);
       if (hoTime !== undefined && hoTime <= at) {
         attachHandOff(sortedHandOffs[nextHandOff]!);
         nextHandOff++;

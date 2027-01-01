@@ -1,6 +1,7 @@
-import { learnNavigation } from "./settingsEditorNavigation";
+import { learnNavigation, useLatestEditorRecord } from "./settingsEditorNavigation";
+import { EditorLoadState, QuestionChoices } from "./SettingsEditorShell";
 import { clearSentDraft, moveMessageDraft, useMessageDraft } from "../lib/localChoice";
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, Navigate, useLocation, useNavigate, useParams } from "react-router-dom";
 import { create } from "zustand";
 import {
@@ -16,26 +17,27 @@ import {
   type UpdateLearnStyleDraftRequest,
 } from "@scarlet/shared";
 import { AgentChip, useAgentAvailability } from "../components/agent/AgentChip";
-import { SkillCommandInput } from "../components/agent/SkillCommandInput";
+import { SettingsPrompt } from "./SettingsPrompt";
 import { Said } from "../components/review/RunBundle";
 import { WindowActions } from "../components/shell/WorkspaceNavigation";
-import { ConfirmDialog, ErrorState, Icon, InlineError, Loading, Modal, Spinner } from "../components/ui/primitives";
+import { ConfirmDialog, Icon, InlineError, Loading, Modal, Spinner, type IconName } from "../components/ui/primitives";
 import type { ScarletApi } from "../lib/api";
 import { errorMessage } from "../lib/client";
 import { readSettings } from "../lib/settingsSaves";
 import { trackSave } from "../lib/pendingSaves";
 import { computerApi } from "../lib/computerApi";
 import { desktop } from "../lib/desktop";
-import { clock, fileBaseName, nameFieldWidth } from "../lib/format";
+import { clock, fileBaseName, levelDb, nameFieldWidth } from "../lib/format";
 import { isComposing } from "../lib/hotkeys";
 import { taskActivityLabel } from "../lib/taskActivity";
 import { isActiveTask } from "../lib/taskRun";
-import { useEscapeToLeave, useFileDropTarget, useStillOpen } from "../lib/uiHooks";
+import { useEscapeToLeave, useFileDropTarget, useOnReconnect, useStillOpen } from "../lib/uiHooks";
 import { useLearnStore } from "../stores/learn";
 import { useSkillsStore } from "../stores/skills";
 import { useStyleGuidesStore } from "../stores/styleGuides";
 import { useUiStore } from "../stores/ui";
 import { chatFailure } from "./skills/chatFailure";
+import { LearnOverview } from "./LearnOverview";
 import "../simple.css";
 
 interface LearnLocationState {
@@ -58,8 +60,43 @@ function captionSummary(captionStyle: NonNullable<LearnSession["styleDraft"]["ca
   return parts.join(" · ") || "Custom captions";
 }
 
-function levelDb(db: number): string {
-  return `${String(db).replace("-", "−")} dB`;
+function LearnStyleGroup({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="learn-group" aria-label={title}>
+      <h3 className="learn-group-title">{title}</h3>
+      <ul className="learn-list">{children}</ul>
+    </section>
+  );
+}
+
+function LearnStyleRow({ icon, name, sub, removeLabel, disabled, onClick, onRemove }: {
+  icon: IconName;
+  name: string;
+  sub: ReactNode;
+  removeLabel: string;
+  disabled: boolean;
+  onClick?: () => void;
+  onRemove: () => void;
+}) {
+  const content = (
+    <>
+      <span className="learn-row-icon"><Icon name={icon} size={13} /></span>
+      <span className="learn-row-text">
+        <span className="learn-row-name">{name}</span>
+        <span className="learn-row-sub">{sub}</span>
+      </span>
+    </>
+  );
+  return (
+    <li className="learn-item-row">
+      {onClick
+        ? <button type="button" className="learn-row-main" onClick={onClick}>{content}</button>
+        : <div className="learn-row-main is-static">{content}</div>}
+      <button type="button" className="btn-icon learn-row-remove" aria-label={removeLabel} title="Remove" disabled={disabled} onClick={onRemove}>
+        <Icon name="x" size={12} />
+      </button>
+    </li>
+  );
 }
 
 export function LearnEditorPage() {
@@ -87,6 +124,7 @@ interface Underway {
   /** Each ends with what went wrong with any video that couldn't be added. */
   copies?: Promise<string | undefined>[];
   sending?: boolean;
+  waiting?: AbortController;
   /** What came of them, until the page shows it: the run the message started, and what went wrong. */
   started?: Task;
   error?: string;
@@ -98,7 +136,7 @@ const useUnderway = create<Record<string, Underway>>(() => ({}));
 const report = (id: string, news: Underway) => useUnderway.setState(all => ({ [id]: { ...all[id], ...news } }));
 const copiesOf = (id: string) => useUnderway.getState()[id]?.copies ?? [];
 
-async function copyIn(client: ScarletApi, id: string, items: Array<{ path: string }>) {
+async function copyIn(client: ScarletApi, id: string, items: Array<{ path: string; originalFor?: string }>) {
   // One that can't be added holds none of the others back. Those that failed are named by what was wrong.
   const failed = new Map<string, string[]>();
   for (const item of items) {
@@ -133,13 +171,7 @@ function LearnEditorView() {
   /** The new study on its way from the engine. */
   const [making, setMaking] = useState<Promise<LearnSession | null>>();
 
-  const session = useMemo(() => {
-    if (isNew) return loaded && loaded.id === createdHere.current ? loaded : null;
-    if (storeSession && loaded) {
-      return storeSession.updatedAt >= loaded.updatedAt ? storeSession : loaded;
-    }
-    return storeSession ?? loaded;
-  }, [isNew, storeSession, loaded]);
+  const session = useLatestEditorRecord(isNew, storeSession, loaded, createdHere);
   // The editor can rename what the study saved. Until the lists are read, the study's own name stands for both.
   const styleName = useStyleGuidesStore(s => s.styleGuides.find(style => style.id === session?.styleGuideId)?.name) ?? session?.name;
   const skillName = useSkillsStore(s => s.skills.find(skill => skill.id === session?.skillId)?.name) ?? session?.name;
@@ -148,6 +180,7 @@ function LearnEditorView() {
   const [name, setName] = useState(() => storeSession?.name ?? "");
   const [nameErr, setNameErr] = useState<string | null>(null);
   const [tab, setTab] = useState<"style" | "skill">(() => (initialParams.get("tab") === "skill" ? "skill" : "style"));
+  const [details, setDetails] = useState(false);
   const [compareOpen, setCompareOpen] = useState(() => initialParams.get("compare") === "1");
   const [compareIdx, setCompareIdx] = useState(0);
   const [lightboxOpen, setLightboxOpen] = useState(false);
@@ -170,7 +203,7 @@ function LearnEditorView() {
   const [edits, setEdits] = useState<Task[]>([]);
   const [activeEvents, setActiveEvents] = useState<TaskEvent[]>([]);
   const messageKey = (id?: string) => `scarlet.learnMessage.v1/${id ?? "new"}`;
-  const [ask, setAsk] = useMessageDraft(messageKey(learnId));
+  const [ask] = useMessageDraft(messageKey(learnId));
   const [sending, setSending] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [savingToLibrary, setSavingToLibrary] = useState(false);
@@ -180,7 +213,6 @@ function LearnEditorView() {
   const threadRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLTextAreaElement>(null);
   const sendButton = useRef<HTMLButtonElement>(null);
-  const askId = useId();
   const { effective, unavailableReason } = useAgentAvailability();
 
   const edit = edits.at(-1);
@@ -202,6 +234,7 @@ function LearnEditorView() {
     const params = new URLSearchParams(location.search);
     setTab(params.get("tab") === "skill" ? "skill" : "style");
     setCompareOpen(params.get("compare") === "1");
+    if (createdHere.current !== learnId || isNew) setDetails(params.has("tab") || params.get("compare") === "1");
     setCompareIdx(0);
     setSelectedGraphic(null);
     if (isNew) {
@@ -295,6 +328,8 @@ function LearnEditorView() {
 
   const underway = useUnderway(s => (activeLearnId ? s[activeLearnId] : undefined));
   const busy = sending || !!underway?.sending;
+  const copying = Boolean(making || underway?.copies?.length);
+  const showDetails = details || !!question;
   // Any visit shows what came of a message or a copy, once it has read the study.
   useLayoutEffect(() => {
     if (!activeLearnId || loaded?.id !== activeLearnId || !(underway?.started || underway?.error)) return;
@@ -304,17 +339,12 @@ function LearnEditorView() {
     report(activeLearnId, { started: undefined, error: undefined });
   }, [underway, activeLearnId, loaded?.id]);
 
-  useEffect(() => {
-    if (!loadError || isNew) return;
-    const onReconnected = () => setLoadAttempt(n => n + 1);
-    window.addEventListener("scarlet:reconnected", onReconnected);
-    return () => window.removeEventListener("scarlet:reconnected", onReconnected);
-  }, [loadError, isNew]);
+  useOnReconnect(Boolean(loadError) && !isNew, () => setLoadAttempt(n => n + 1));
 
   // Poll while any reference video is still preparing (in case WS reconnects).
   const hasPreparingVideo = Boolean(session?.videos.some(v => v.status === "preparing"));
   useEffect(() => {
-    if (!hasPreparingVideo || !activeLearnId) return;
+    if (!hasPreparingVideo || !activeLearnId || busy) return;
     let gone = false;
     const timer = window.setInterval(() => {
       void computerApi().learnSession(activeLearnId).then(res => {
@@ -324,11 +354,11 @@ function LearnEditorView() {
       }).catch(() => { /* Retry on next tick. */ });
     }, 1500);
     return () => { gone = true; window.clearInterval(timer); };
-  }, [hasPreparingVideo, activeLearnId]);
+  }, [hasPreparingVideo, activeLearnId, busy]);
 
   useLayoutEffect(() => {
     if (threadRef.current) threadRef.current.scrollTop = threadRef.current.scrollHeight;
-  }, [edits.length, edit?.state, activeEvents.length]);
+  }, [edits.length, edit?.state, activeEvents.length, showDetails]);
 
   const makeSession = async (): Promise<LearnSession | null> => {
     try {
@@ -355,8 +385,9 @@ function LearnEditorView() {
     return made;
   };
 
-  const handleIncomingFiles = async (items: Array<{ path: string }>) => {
-    if (!items.length || working) return;
+  const handleIncomingFiles = async (items: Array<{ path: string; originalFor?: string }>) => {
+    if (!items.length || working || busy || savingToLibrary || removing) return;
+    setSaveNotice(null);
     // Still this computer once the editor has left Settings for a project on another one.
     const client = computerApi();
     setAskErr(null);
@@ -368,6 +399,8 @@ function LearnEditorView() {
       return error;
     });
     report(id, { copies: [...copiesOf(id), copy] });
+    // Only the drop or picker starts a study. Reopening a study never starts another run.
+    if (!showDetails) void send("", target);
   };
 
   // Pick up videos dropped onto Settings -> Learn page before opening /settings/learn/new.
@@ -382,12 +415,21 @@ function LearnEditorView() {
   // A study takes no video while Scarlet works on it, so the page doesn't offer to.
   const { over: dropping, dropProps } = useFileDropTarget(
     paths => void handleIncomingFiles(paths.map(path => ({ path }))),
-    !working,
+    !working && !busy && !savingToLibrary && !removing,
   );
 
-  const pickVideos = async () => {
-    const picked = await desktop.pickFile("Choose a reference video").catch(() => null);
-    if (picked) void handleIncomingFiles([{ path: picked }]);
+  const pickVideos = async (finished?: LearnVideo) => {
+    try {
+      if (finished) {
+        const path = await desktop.pickFile(`Original for ${finished.name}`);
+        if (path) await handleIncomingFiles([{ path, originalFor: finished.id }]);
+      } else {
+        const paths = await desktop.pickFiles();
+        await handleIncomingFiles([...new Set(paths)].map(path => ({ path })));
+      }
+    } catch (err) {
+      setAskErr(errorMessage(err));
+    }
   };
 
   const commitName = async () => {
@@ -440,7 +482,9 @@ function LearnEditorView() {
   };
 
   const removeVideo = async (video: LearnVideo) => {
-    if (!session || working) return;
+    if (!session || working || busy || removing) return;
+    setSaveNotice(null);
+    setRemoving(true);
     setAskErr(null);
     try {
       const { learnSession } = await computerApi().deleteLearnVideo(session.id, video.id);
@@ -449,12 +493,14 @@ function LearnEditorView() {
     } catch (err) {
       setAskErr(errorMessage(err));
     }
+    setRemoving(false);
   };
 
   const removeStylePart = async (patch: UpdateLearnStyleDraftRequest) => {
     // A removal saves the whole list it is in, so one made before the last is saved would bring that item back.
     if (!session || working || removing) return;
     setRemoving(true);
+    setSaveNotice(null);
     setAskErr(null);
     try {
       const updated = await useLearnStore.getState().update(session.id, { styleDraft: patch });
@@ -466,8 +512,8 @@ function LearnEditorView() {
     }
   };
 
-  const send = async (override?: string) => {
-    if (busy || boxOff) return;
+  const send = async (override?: string, automatic?: LearnSession) => {
+    if (busy || boxOff || savingToLibrary || removing) return;
     const raw = (override ?? ask).trim();
     if (question && edit) {
       if (!raw) return;
@@ -486,7 +532,7 @@ function LearnEditorView() {
     }
 
     const { urls, remainingText } = extractUrlsFromMessage(raw);
-    const hasVideos = Boolean((session?.videos.length ?? 0) > 0 || urls.length > 0 || making || underway?.copies?.length);
+    const hasVideos = Boolean(automatic || (session?.videos.length ?? 0) > 0 || urls.length > 0 || making || underway?.copies?.length);
     if (!remainingText && !hasVideos) return;
     if (!effective) {
       setAskErr(unavailableReason ?? "Connect a model in Settings → Providers to study videos.");
@@ -494,15 +540,17 @@ function LearnEditorView() {
     }
 
     const client = computerApi();
-    setSending(true);
     setAskErr(null);
     setSaveNotice(null);
-    const target = await ensureSession();
-    setSending(false);
+    if (!automatic) setSending(true);
+    const target = automatic ?? await ensureSession();
+    if (!automatic) setSending(false);
     if (!target) return;
     // The editor may leave the page from here on, so what comes of the message is kept with the study.
     const { id } = target;
-    report(id, { sending: true });
+    if (useUnderway.getState()[id]?.sending) return;
+    const waiting = new AbortController();
+    report(id, { sending: true, waiting });
     try {
       let latest = target;
       // Videos still being copied in go with the message. One that can't be added stops it, and the words stay in the box.
@@ -516,6 +564,17 @@ function LearnEditorView() {
         latest = res.learnSession;
         useLearnStore.getState().apply(latest);
       }
+      // Large recordings and links can take time. Keep this wait with the copy, even across navigation.
+      while (latest.videos.some(v => v.status === "preparing") && !waiting.signal.aborted) {
+        await new Promise(resolve => window.setTimeout(resolve, 1500));
+        if (waiting.signal.aborted) return;
+        latest = (await client.learnSession(id)).learnSession;
+        useLearnStore.getState().apply(latest);
+      }
+      if (waiting.signal.aborted) return;
+      const failed = latest.videos.find(v => v.status === "failed");
+      if (failed) throw new Error(`${failed.name} · ${failed.error || "Couldn’t read video"}. Remove it to continue.`);
+      report(id, { waiting: undefined });
       const { task } = await trackSave(client.runLearn(id, {
         prompt: remainingText,
         videoIds: latest.videos.map(v => v.id),
@@ -525,12 +584,17 @@ function LearnEditorView() {
         serviceTier: effective.serviceTier,
       }));
       report(id, { started: task });
-      if (!override) clearSentDraft(messageKey(id), ask);
+      if (override === undefined) clearSentDraft(messageKey(id), ask);
     } catch (err) {
       report(id, { error: errorMessage(err) });
     } finally {
-      report(id, { sending: false });
+      report(id, { sending: false, waiting: undefined });
     }
+  };
+
+  const stop = () => {
+    if (underway?.waiting) underway.waiting.abort();
+    else if (edit && working) void computerApi().cancelTask(edit.id).then(({ task }) => setEdit(task)).catch(err => setAskErr(errorMessage(err)));
   };
 
   const saveToLibrary = async () => {
@@ -584,8 +648,8 @@ function LearnEditorView() {
   useEscapeToLeave(() => {
     if (lightboxOpen) { setLightboxOpen(false); return; }
     if (selectedGraphic) { setSelectedGraphic(null); return; }
-    if (compareOpen) { setCompareOpen(false); return; }
-    if (ask.trim()) { (sendButton.current ?? boxRef.current)?.focus(); return; }
+    if (showDetails && compareOpen) { setCompareOpen(false); return; }
+    if (showDetails && ask.trim()) { (sendButton.current ?? boxRef.current)?.focus(); return; }
     navigate("/settings/learn");
   });
 
@@ -595,39 +659,33 @@ function LearnEditorView() {
     </Link>
   );
 
-  if (loadError) {
-    return (
-      <div className="flex-1 min-h-0 flex flex-col">
-        <div className="skill-editor-toolbar" data-tauri-drag-region="deep">{back}</div>
-        <ErrorState title="Couldn’t load study" body={loadError} onRetry={() => setLoadAttempt(n => n + 1)} />
-      </div>
-    );
-  }
-  if (!isNew && !session) {
-    return (
-      <div className="flex-1 min-h-0 flex flex-col">
-        <div className="skill-editor-toolbar" data-tauri-drag-region="deep">{back}</div>
-        <Loading label="Loading study…" />
-      </div>
-    );
+  if (loadError || (!isNew && !session)) {
+    return <EditorLoadState back={back} drag="deep" error={loadError} errorTitle="Couldn’t load study" loadingLabel="Loading study…" onRetry={() => setLoadAttempt(n => n + 1)} />;
   }
 
   const hasDraft = Boolean(session && hasLearnDraftContent(session));
-  const readyVideos = session?.videos.filter(v => v.status === "ready") ?? [];
+  const readyVideos = session?.videos.filter(v => !v.originalFor && v.status === "ready") ?? [];
   const preparingVideos = session?.videos.filter(v => v.status === "preparing") ?? [];
   const previewUrl = session?.styleDraft.preview
     ? computerApi().learnPreviewUrl(session.id, session.styleDraft.preview.updatedAt)
     : undefined;
   const canCompare = Boolean(compareFrames.length > 0 && hasDraft);
   const activeCompareFrame = compareFrames[compareIdx] ?? compareFrames[0];
-  const canSend = Boolean(ask.trim() || (!question && (session?.videos.length ?? 0) > 0 && edits.length === 0));
+  const canSend = Boolean(ask.trim() || (!question && (session?.videos.length ?? 0) > 0 && (edits.length === 0 || session?.needsStudy)));
   const styleDraft = session?.styleDraft;
+  const stopped = edit?.state === "failed" || edit?.state === "cancelled";
+  const count = session?.videos.filter(v => !v.originalFor).length ?? 0;
+  const studying = count > 1 ? `Studying ${count} videos together…` : "Studying video…";
+  const pending = copying ? "Adding videos…" : hasPreparingVideo ? "Preparing videos…"
+    : busy || working ? (activeEvents.length ? taskActivityLabel(activeEvents.at(-1)!) : null) || studying : undefined;
+  const saved = !!saveNotice && !skillDirty && !showDetails;
+  const locked = working || busy || savingToLibrary || removing || copying;
 
   return (
     <div className="flex-1 min-h-0 flex flex-col">
       <div className="skill-editor-toolbar" data-tauri-drag-region="deep">
         {back}
-        <input
+        {(showDetails || session) && <input
           id="learn-name"
           className="skill-name"
           aria-label="Study name"
@@ -643,42 +701,63 @@ function LearnEditorView() {
             if (isComposing(e)) return;
             if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); }
           }}
-        />
+        />}
         {nameErr && <span role="alert" className="text-bad text-[12px]">{nameErr}</span>}
-        {session?.styleGuideId && session.skillId && session.name && !saveNotice && (
+        {showDetails && session?.styleGuideId && session.skillId && session.name && !saveNotice && (
           <span className="learn-saved-links">
             <Link to={`/settings/styles/${session.styleGuideId}`} className="simple-link learn-saved-link" title={`@${styleName}`}>@{styleName}</Link>
             <span className="text-dim shrink-0">·</span>
             <Link to={`/settings/skills/${session.skillId}`} className="simple-link learn-saved-link" title={`/${skillName}`}>/{skillName}</Link>
           </span>
         )}
-        {saveNotice && <span role="status" className="text-[12px] text-muted">{saveNotice}</span>}
+        {showDetails && saveNotice && <span role="status" className="text-[12px] text-muted">{saveNotice}</span>}
         <div className="flex-1" />
+        {(showDetails || session || ask) && !question && (
+          <button type="button" className="btn-quiet" onClick={() => setDetails(!details)}>
+            {showDetails ? "Overview" : "Details"}
+          </button>
+        )}
         <AgentChip direction="down" variant="icon" />
-        {session && (
+        {showDetails && session && (
           <button
             type="button"
             className="btn-quiet hover:text-bad"
-            disabled={working || savingToLibrary}
+            disabled={locked}
             title={working ? "Wait for Scarlet to finish studying." : undefined}
             onClick={() => setConfirmDelete(true)}
           >
             Delete
           </button>
         )}
-        <button
+        {saved ? <span role="status" className="text-muted text-[13px]">✓ Saved</span> : (hasDraft || showDetails) && <button
           type="button"
           className="btn-primary"
-          disabled={!hasDraft || working || savingToLibrary}
+          disabled={!hasDraft || locked || !!session?.needsStudy || hasPreparingVideo || (stopped && !showDetails)}
           onClick={() => void saveToLibrary()}
         >
           {savingToLibrary && <Spinner className="size-3" />}
           {session?.savedAt ? "Update" : "Save"}
-        </button>
+        </button>}
         <WindowActions inSettings />
       </div>
 
       <div {...dropProps} className="skill-editor-body relative">
+        {!showDetails ? (
+          <LearnOverview
+            session={session}
+            saved={saved}
+            pending={pending}
+            error={askErr || (edit?.state === "failed" && edit.error ? chatFailure(edit.error) : null)}
+            stopped={stopped}
+            disabled={locked}
+            onChoose={video => void pickVideos(video)}
+            onRemove={video => void removeVideo(video)}
+            onStudy={() => void send("")}
+            onStop={working || underway?.waiting ? stop : undefined}
+            onDetails={() => setDetails(true)}
+          />
+        ) : (
+        <>
         {/* Left pane: calm chat */}
         <aside className="skill-chat learn-chat" aria-label="Learn chat">
           <div className="learn-chat-scroll" ref={threadRef}>
@@ -700,7 +779,7 @@ function LearnEditorView() {
                         )}
                       </span>
                       <span className="learn-video-meta">
-                        <span className="learn-video-name" title={v.name}>{v.name}</span>
+                        <span className="learn-video-name" title={v.name}>{v.originalFor ? "Original · " : ""}{v.name}</span>
                         <span className="learn-video-sub">
                           {v.status === "preparing"
                             ? "Preparing…"
@@ -716,7 +795,7 @@ function LearnEditorView() {
                         className="learn-video-remove"
                         aria-label={`Remove ${v.name}`}
                         title="Remove video"
-                        disabled={working}
+                        disabled={locked}
                         onClick={() => void removeVideo(v)}
                       >
                         <Icon name="x" size={11} />
@@ -730,7 +809,7 @@ function LearnEditorView() {
             {!isNew && !loaded ? <Loading label="Loading conversation…" /> : edits.length === 0 && (
               <div className="learn-chat-empty">
                 <p>
-                  Drop reference videos or paste a link to get started. Tell Scarlet what to copy — or leave it blank to study the whole style.
+                  Drop finished videos or paste a link. Add instructions here, then send to start studying.
                 </p>
               </div>
             )}
@@ -754,7 +833,7 @@ function LearnEditorView() {
                       <button
                         type="button"
                         className="simple-link learn-turn-stop"
-                        onClick={() => void computerApi().cancelTask(e.id).then(({ task }) => setEdit(task)).catch(err => setAskErr(errorMessage(err)))}
+                        onClick={stop}
                       >
                         Stop
                       </button>
@@ -765,15 +844,7 @@ function LearnEditorView() {
                       <p className="learn-reply-text">
                         {e.question}
                       </p>
-                      {e.questionChoices && e.questionChoices.length > 0 && (
-                        <div className="flex flex-wrap gap-1.5 mt-2">
-                          {e.questionChoices.map(choice => (
-                            <button key={choice} type="button" className="btn-ghost max-w-full whitespace-normal text-left leading-snug text-[12px] py-1 px-2.5" onClick={() => void send(choice)}>
-                              {choice}
-                            </button>
-                          ))}
-                        </div>
-                      )}
+                      <QuestionChoices choices={e.questionChoices} onChoose={choice => void send(choice)} />
                     </div>
                   ) : active ? (
                     <div className="learn-reply" data-state="working" aria-busy>
@@ -795,47 +866,25 @@ function LearnEditorView() {
 
           <div className="composer-dock">
             <InlineError>{askErr}</InlineError>
+            {underway?.waiting && <button type="button" className="simple-link" onClick={stop}>Stop</button>}
             <div className="composer-input">
-              <div className="composer-box">
-                <div className="composer-row">
-                  <button
-                    type="button"
-                    className="btn-icon shrink-0 text-muted hover:text-fg"
-                    aria-label="Add reference video"
-                    title="Add reference video"
-                    disabled={working || busy}
-                    onClick={() => void pickVideos()}
-                  >
-                    <Icon name="paperclip" size={14} />
-                  </button>
-                  <SkillCommandInput
-                    inputRef={boxRef}
-                    value={ask}
-                    skills={[]}
-                    plain
-                    id={askId}
-                    disabled={boxOff}
-                    ariaLabel={question ? "Answer Scarlet" : "Paste a link or ask Scarlet to tweak anything"}
-                    placeholder={question ? "Answer Scarlet…" : "Paste a link or ask Scarlet to tweak anything…"}
-                    onChange={text => { setAsk(text); setAskErr(null); }}
-                    onSubmit={() => void send()}
-                  />
-                  {(busy || making || !!underway?.copies?.length) && <Spinner className="size-3.5 shrink-0" />}
-                  {canSend && (
-                    <button
-                      ref={sendButton}
-                      type="button"
-                      className="btn-primary composer-send shrink-0"
-                      aria-label="Send"
-                      title="Send"
-                      disabled={busy || boxOff}
-                      onClick={() => void send()}
-                    >
-                      <Icon name="arrow" size={15} />
-                    </button>
-                  )}
-                </div>
-              </div>
+              <SettingsPrompt key={messageKey(learnId)} draftKey={messageKey(learnId)} inputRef={boxRef} sendButton={sendButton}
+                label="Paste a link or ask Scarlet to tweak anything" placeholder="Paste a link or ask Scarlet to tweak anything…"
+                attachmentIds={session?.videos.map(video => video.id)} busy={busy || savingToLibrary || removing} spinning={!!(busy || making || underway?.copies?.length)}
+                edit={edit} disabled={boxOff} canSend={canSend}
+                clearError={() => setAskErr(null)} onSend={send}
+              >
+                <button
+                  type="button"
+                  className="btn-icon shrink-0 text-muted hover:text-fg"
+                  aria-label="Add reference video"
+                  title="Add reference video"
+                  disabled={working || busy}
+                  onClick={() => void pickVideos()}
+                >
+                  <Icon name="paperclip" size={14} />
+                </button>
+              </SettingsPrompt>
             </div>
           </div>
         </aside>
@@ -966,152 +1015,78 @@ function LearnEditorView() {
 
                   <div className="learn-style-rows">
                     {styleDraft.graphics.length > 0 && (
-                      <section className="learn-group" aria-label="Graphics">
-                        <h3 className="learn-group-title">Graphics</h3>
-                        <ul className="learn-list">
-                          {styleDraft.graphics.map(g => (
-                            <li key={g.id} className="learn-item-row">
-                              <button
-                                type="button"
-                                className="learn-row-main"
-                                onClick={() => setSelectedGraphic(g)}
-                              >
-                                <span className="learn-row-icon"><Icon name="image" size={13} /></span>
-                                <span className="learn-row-text">
-                                  <span className="learn-row-name">{g.name}</span>
-                                  <span className="learn-row-sub">{g.placement || g.usageRule || g.kind}</span>
-                                </span>
-                              </button>
-                              <button
-                                type="button"
-                                className="btn-icon learn-row-remove"
-                                aria-label={`Remove ${g.name}`}
-                                title="Remove"
-                                disabled={working || removing}
-                                onClick={() => void removeStylePart({ graphics: styleDraft.graphics.filter(item => item.id !== g.id) })}
-                              >
-                                <Icon name="x" size={12} />
-                              </button>
-                            </li>
-                          ))}
-                        </ul>
-                      </section>
+                      <LearnStyleGroup title="Graphics">
+                        {styleDraft.graphics.map(g => (
+                          <LearnStyleRow
+                            key={g.id}
+                            icon="image"
+                            name={g.name}
+                            sub={g.placement || g.usageRule || g.kind}
+                            removeLabel={`Remove ${g.name}`}
+                            disabled={working || removing}
+                            onClick={() => setSelectedGraphic(g)}
+                            onRemove={() => void removeStylePart({ graphics: styleDraft.graphics.filter(item => item.id !== g.id) })}
+                          />
+                        ))}
+                      </LearnStyleGroup>
                     )}
 
                     {styleDraft.captionStyle && Object.keys(styleDraft.captionStyle).length > 0 && (
-                      <section className="learn-group" aria-label="Captions">
-                        <h3 className="learn-group-title">Captions</h3>
-                        <ul className="learn-list">
-                          <li className="learn-item-row">
-                            <div className="learn-row-main is-static">
-                              <span className="learn-row-icon"><Icon name="captions" size={13} /></span>
-                              <span className="learn-row-text">
-                                <span className="learn-row-name">Caption style</span>
-                                <span className="learn-row-sub">{captionSummary(styleDraft.captionStyle)}</span>
-                              </span>
-                            </div>
-                            <button
-                              type="button"
-                              className="btn-icon learn-row-remove"
-                              aria-label="Remove caption style"
-                              title="Remove"
-                              disabled={working || removing}
-                              onClick={() => void removeStylePart({ captionStyle: null })}
-                            >
-                              <Icon name="x" size={12} />
-                            </button>
-                          </li>
-                        </ul>
-                      </section>
+                      <LearnStyleGroup title="Captions">
+                        <LearnStyleRow
+                          icon="captions"
+                          name="Caption style"
+                          sub={captionSummary(styleDraft.captionStyle)}
+                          removeLabel="Remove caption style"
+                          disabled={working || removing}
+                          onRemove={() => void removeStylePart({ captionStyle: null })}
+                        />
+                      </LearnStyleGroup>
                     )}
 
                     {styleDraft.transitions.length > 0 && (
-                      <section className="learn-group" aria-label="Transitions">
-                        <h3 className="learn-group-title">Transitions</h3>
-                        <ul className="learn-list">
-                          {styleDraft.transitions.map(t => (
-                            <li key={t.id} className="learn-item-row">
-                              <div className="learn-row-main is-static">
-                                <span className="learn-row-icon"><Icon name="transitions" size={13} /></span>
-                                <span className="learn-row-text">
-                                  <span className="learn-row-name">{t.name}</span>
-                                  <span className="learn-row-sub">
-                                    {t.type} · {t.duration}s{t.usageRule ? ` · ${t.usageRule}` : ""}
-                                  </span>
-                                </span>
-                              </div>
-                              <button
-                                type="button"
-                                className="btn-icon learn-row-remove"
-                                aria-label={`Remove ${t.name}`}
-                                title="Remove"
-                                disabled={working || removing}
-                                onClick={() => void removeStylePart({ transitions: styleDraft.transitions.filter(item => item.id !== t.id) })}
-                              >
-                                <Icon name="x" size={12} />
-                              </button>
-                            </li>
-                          ))}
-                        </ul>
-                      </section>
+                      <LearnStyleGroup title="Transitions">
+                        {styleDraft.transitions.map(t => (
+                          <LearnStyleRow
+                            key={t.id}
+                            icon="transitions"
+                            name={t.name}
+                            sub={`${t.type} · ${t.duration}s${t.usageRule ? ` · ${t.usageRule}` : ""}`}
+                            removeLabel={`Remove ${t.name}`}
+                            disabled={working || removing}
+                            onRemove={() => void removeStylePart({ transitions: styleDraft.transitions.filter(item => item.id !== t.id) })}
+                          />
+                        ))}
+                      </LearnStyleGroup>
                     )}
 
                     {styleDraft.sounds.length > 0 && (
-                      <section className="learn-group" aria-label="Sounds">
-                        <h3 className="learn-group-title">Sounds</h3>
-                        <ul className="learn-list">
-                          {styleDraft.sounds.map(s => (
-                            <li key={s.id} className="learn-item-row">
-                              <div className="learn-row-main is-static">
-                                <span className="learn-row-icon"><Icon name="audio" size={13} /></span>
-                                <span className="learn-row-text">
-                                  <span className="learn-row-name">{s.name}</span>
-                                  <span className="learn-row-sub">
-                                    {levelDb(s.volumeDb)}{s.usageRule ? ` · ${s.usageRule}` : ""}
-                                  </span>
-                                </span>
-                              </div>
-                              <button
-                                type="button"
-                                className="btn-icon learn-row-remove"
-                                aria-label={`Remove ${s.name}`}
-                                title="Remove"
-                                disabled={working || removing}
-                                onClick={() => void removeStylePart({ sounds: styleDraft.sounds.filter(item => item.id !== s.id) })}
-                              >
-                                <Icon name="x" size={12} />
-                              </button>
-                            </li>
-                          ))}
-                        </ul>
-                      </section>
+                      <LearnStyleGroup title="Sounds">
+                        {styleDraft.sounds.map(s => (
+                          <LearnStyleRow
+                            key={s.id}
+                            icon="audio"
+                            name={s.name}
+                            sub={`${levelDb(s.volumeDb)}${s.usageRule ? ` · ${s.usageRule}` : ""}`}
+                            removeLabel={`Remove ${s.name}`}
+                            disabled={working || removing}
+                            onRemove={() => void removeStylePart({ sounds: styleDraft.sounds.filter(item => item.id !== s.id) })}
+                          />
+                        ))}
+                      </LearnStyleGroup>
                     )}
 
                     {styleDraft.colorLook && (
-                      <section className="learn-group" aria-label="Color look">
-                        <h3 className="learn-group-title">Color look</h3>
-                        <ul className="learn-list">
-                          <li className="learn-item-row">
-                            <div className="learn-row-main is-static">
-                              <span className="learn-row-icon"><Icon name="bulb" size={13} /></span>
-                              <span className="learn-row-text">
-                                <span className="learn-row-name">{styleDraft.colorLook.name}</span>
-                                <span className="learn-row-sub">{styleDraft.colorLook.notes || "Camera color adjustments"}</span>
-                              </span>
-                            </div>
-                            <button
-                              type="button"
-                              className="btn-icon learn-row-remove"
-                              aria-label="Remove color look"
-                              title="Remove"
-                              disabled={working || removing}
-                              onClick={() => void removeStylePart({ colorLook: null })}
-                            >
-                              <Icon name="x" size={12} />
-                            </button>
-                          </li>
-                        </ul>
-                      </section>
+                      <LearnStyleGroup title="Color look">
+                        <LearnStyleRow
+                          icon="bulb"
+                          name={styleDraft.colorLook.name}
+                          sub={styleDraft.colorLook.notes || "Camera color adjustments"}
+                          removeLabel="Remove color look"
+                          disabled={working || removing}
+                          onRemove={() => void removeStylePart({ colorLook: null })}
+                        />
+                      </LearnStyleGroup>
                     )}
                   </div>
                 </div>
@@ -1128,7 +1103,7 @@ function LearnEditorView() {
                     className="field learn-skill-desc"
                     value={skillDesc}
                     maxLength={500}
-                    disabled={working || savingToLibrary}
+                    disabled={locked}
                     placeholder="One line describing when to use this skill…"
                     onChange={e => { setSkillDesc(e.target.value); markSkillDirty(); }}
                     data-save-on-blur="" onBlur={() => void commitSkillDraft()}
@@ -1139,7 +1114,7 @@ function LearnEditorView() {
                     className="field learn-skill-textarea"
                     value={skillInstructions}
                     maxLength={50_000}
-                    disabled={working || savingToLibrary}
+                    disabled={locked}
                     placeholder="Pacing, structure, framing, and audio instructions…"
                     onChange={e => { setSkillInstructions(e.target.value); markSkillDirty(); }}
                     data-save-on-blur="" onBlur={() => void commitSkillDraft()}
@@ -1149,6 +1124,8 @@ function LearnEditorView() {
             </div>
           )}
         </main>
+        </>
+        )}
 
         {dropping && (
           <div className="sg-drop-overlay" aria-hidden="true">

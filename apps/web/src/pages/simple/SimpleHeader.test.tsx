@@ -108,6 +108,7 @@ it.runIf(process.platform === "darwin")("keeps the headings along the window's t
         openLearnings={vi.fn()} exportReady={false} />
     </MemoryRouter>));
     const { execFileSync } = await import("node:child_process");
+    const { measureLayoutBinary } = await import("../../../test/measureLayout");
     const { readFileSync } = await import("node:fs");
     const { join } = await import("node:path");
     const styles = await Promise.all([
@@ -135,7 +136,7 @@ it.runIf(process.platform === "darwin")("keeps the headings along the window's t
       return { offLevel, arrowLeft: Math.round(at(".simple-back").left * zoom), tabClearsEdge: at(".project-tab").top * zoom >= 4,
         panelGap: Math.round(at(".learn-panel").top - at(".simple-header").bottom) };
     })`;
-    const output = execFileSync("xcrun", ["swift", join(import.meta.dirname, "../../../test/measureLayout.swift")], {
+    const output = execFileSync(measureLayoutBinary(), [], {
       input: JSON.stringify({ html, measure }), encoding: "utf8", timeout: 60_000,
     });
     expect(JSON.parse(output)).toEqual(Array(8).fill({ offLevel: [], arrowLeft: 86, tabClearsEdge: true, panelGap: 10 }));
@@ -187,6 +188,7 @@ it.runIf(process.platform === "darwin")("keeps the Edits back arrow aligned with
     const projectsHtml = await renderHeader();
     const editsHtml = await renderHeader(vi.fn());
     const { execFileSync } = await import("node:child_process");
+    const { measureLayoutBinary } = await import("../../../test/measureLayout");
     const { readFileSync } = await import("node:fs");
     const { join } = await import("node:path");
     const styles = await Promise.all([
@@ -264,7 +266,7 @@ it.runIf(process.platform === "darwin")("keeps the Edits back arrow aligned with
       checkFits("wide-500-busy", 1, 500, 0, true);
       return { zooms, checks };
     })()`;
-    const output = execFileSync("xcrun", ["swift", join(import.meta.dirname, "../../../test/measureLayout.swift")], {
+    const output = execFileSync(measureLayoutBinary(), [], {
       input: JSON.stringify({ html, measure }), encoding: "utf8", timeout: 60_000,
     });
     const result = JSON.parse(output);

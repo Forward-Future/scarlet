@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { usePlayerStore } from "../../stores/player";
+import { useCutFrame } from "../review/previewFrame";
 import type { ProjectTabState } from "../../stores/projectTabCache";
 
 type Monitor = RefObject<HTMLDivElement | null>;
@@ -26,8 +27,8 @@ function captureFrame(video: HTMLVideoElement | undefined, target?: HTMLCanvasEl
   } catch { return; }
 }
 
-// WebKit can take the native picture away a paint before it replaces the page. Keep pixels in
-// the page behind it already. Sample at the media clock's cadence, never on every video frame.
+// WebKit can detach the native picture just before navigation. Keep a paused frame
+// behind it, but never let a differently rounded still peek out under moving video.
 export function useVideoUnderlay(video: RefObject<HTMLVideoElement | null>, parked: boolean) {
   const underlay = useRef<HTMLCanvasElement>(null);
   useLayoutEffect(() => {
@@ -35,20 +36,23 @@ export function useVideoUnderlay(video: RefObject<HTMLVideoElement | null>, park
     const canvas = underlay.current;
     if (!el || !canvas || parked || !el.closest(".watch-monitor")) return;
     let time: number | undefined;
-    let nextSample = 0;
-    const paint = (event?: Event) => {
-      if (event?.type === "timeupdate" && performance.now() < nextSample) return;
-      if (!decoded(el) || isParked(el) || time === el.currentTime) return;
-      if (captureFrame(el, canvas)) {
-        time = el.currentTime;
-        nextSample = performance.now() + 200;
-      }
+    const hide = () => { canvas.hidden = true; time = undefined; };
+    const paint = () => {
+      if (!el.paused || !decoded(el) || isParked(el)) return hide();
+      if (time === el.currentTime) return;
+      if (!captureFrame(el, canvas)) return hide();
+      time = el.currentTime;
+      canvas.hidden = false;
     };
-    const events = ["loadeddata", "seeked", "pause", "timeupdate"];
-    for (const event of events) el.addEventListener(event, paint);
+    const hideEvents = ["play", "playing", "seeking", "emptied", "error"];
+    const paintEvents = ["loadeddata", "seeked", "pause"];
+    for (const event of hideEvents) el.addEventListener(event, hide);
+    for (const event of paintEvents) el.addEventListener(event, paint);
     paint();
     return () => {
-      for (const event of events) el.removeEventListener(event, paint);
+      hide();
+      for (const event of hideEvents) el.removeEventListener(event, hide);
+      for (const event of paintEvents) el.removeEventListener(event, paint);
     };
   }, [video, parked]);
   return underlay;
@@ -88,6 +92,45 @@ export function holdBeforeRelease(video: HTMLVideoElement) {
 }
 
 type Picture = HTMLCanvasElement | HTMLImageElement | string;
+
+/** The exact frame at the playhead, for a monitor that opens with no earlier picture to hold. */
+export interface OpeningStill { src: string; url: string; image: HTMLImageElement }
+
+/**
+ * The project the app starts on has no last picture, so its monitor stayed black until the file could draw. The
+ * first player's own still can't cover that: it is given up when the finished file takes over. Ask here, where the
+ * swap doesn't cancel it. The address names the version, format and frame, and a still is only returned while it is
+ * the one wanted, so it can't show another moment. It ends with the first real picture, a failure, or a moved playhead.
+ */
+export function useOpeningStill(monitor: Monitor, disabled: boolean, initial: Picture | undefined, resolve: () => string | undefined) {
+  const [over, setOver] = useState(!!initial);
+  const wanted = usePlayerStore(s => over || disabled || s.scrubGesture ? undefined : resolve());
+  const url = useCutFrame(wanted);
+  const [still, setStill] = useState<OpeningStill>();
+  useEffect(() => {
+    // A still that failed is an empty address: the ordinary wait goes on as if there were none.
+    if (!wanted || !url || url === "data:,") return;
+    const image = new Image();
+    image.alt = "";
+    image.draggable = false;
+    image.onload = () => setStill({ src: wanted, url, image });
+    image.src = url;
+    return () => { image.onload = null; };
+  }, [wanted, url]);
+  useEffect(() => { if (still && still.src !== wanted) setOver(true); }, [still, wanted]);
+  useEffect(() => {
+    const root = monitor.current;
+    if (over || !root) return;
+    const check = () => {
+      if (activeVideos(root).some(v => decoded(v) || v.error || v.hasAttribute("data-picture-failed"))) setOver(true);
+    };
+    const events = ["loadeddata", "playing", "canplay", "seeked", "error"];
+    for (const name of events) root.addEventListener(name, check, true);
+    check();
+    return () => { for (const name of events) root.removeEventListener(name, check, true); };
+  }, [monitor, over]);
+  return still && still.src === wanted ? still : undefined;
+}
 
 /**
  * A file can be swapped without a selection change when a cache finishes. Observe the actual decoder

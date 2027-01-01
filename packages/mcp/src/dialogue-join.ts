@@ -500,16 +500,20 @@ function inSoundEvidence(sources: SourceEdge[], at: number, direction: 1 | -1) {
   if (here < 0 || here >= levels.db.length) return;
   const speed = s.clip.speed ?? 1, k = Math.round(reach / levels.step);
   const centre = (i: number) => levels.from + (i + .5) * levels.step;
-  const dipBar = levelBars(levels).dip;
+  const hereDb = levels.db[here]!, dipBar = levelBars(levels).dip, atRoom = hereDb <= dipBar;
   const point = (way: 1 | -1) => {
     for (let d = 1; d <= k; d++) {
       let i = here + way * d;
       const t = centre(i);
       if (i < 0 || i >= levels.db.length || t < s.clip.sourceIn || t > s.clip.sourceOut) return;
-      const quiet = soundAt(s.page, t) === "quiet" || levels.db[i]! <= dipBar;
-      if (!quiet && !isDip(levels, i, LOW_POINT_DBFS)) continue;
+      const inQuiet = soundAt(s.page, t) === "quiet";
+      // When the edge is already at room tone (e.g. a stop-consonant closure or the margin beside a pause),
+      // look for a measured pause rather than an adjacent non-pause room-tone bucket that may be louder.
+      const quiet = atRoom ? inQuiet : inQuiet || levels.db[i]! <= dipBar;
+      if (!quiet && (atRoom || !isDip(levels, i, LOW_POINT_DBFS))) continue;
       // A trough's floor, where the sound either side is furthest. Room tone's near side, where the sound stops.
       if (!quiet) while (i + way >= 0 && i + way < levels.db.length && levels.db[i + way]! < levels.db[i]!) i += way;
+      if (!atRoom && (inQuiet ? levels.db[i]! > hereDb : levels.db[i]! >= hereDb)) continue;
       const found = centre(i);
       const between = s.page.words.filter(w => { const middle = (w.start + w.end) / 2; return Math.min(s.at, found) < middle && middle < Math.max(s.at, found); }).map(plain);
       // Moving a start later, or an end earlier, plays the words between. The other way removes them.
@@ -519,9 +523,13 @@ function inSoundEvidence(sources: SourceEdge[], at: number, direction: 1 | -1) {
     }
   };
   const points = [point(-1), point(1)].filter(Boolean);
-  return `The ${side} is in sound at ${Math.round(levels.db[here]!)} dBFS` + (points.length
-    ? `. The nearest quiet or low point is ${points.join("; or ")}. Give the edge there, or name the words to remove.`
-    : ` with no quiet or low point within ${reach} s.`);
+  const where = atRoom
+    ? `The ${side} sits at room tone (${Math.round(hereDb)} dBFS) outside a measured pause`
+    : `The ${side} is in sound at ${Math.round(hereDb)} dBFS`;
+  const target = atRoom ? "measured pause" : "quiet or low point";
+  return where + (points.length
+    ? `. The nearest ${target} is ${points.join("; or ")}. Give the edge there, or name the words to remove.`
+    : ` with no ${target} within ${reach} s.`);
 }
 
 export function checkDialogueJoin(tl: Timeline, project: Project, range: TimeRange, pages: JoinPage[], namedWords?: TimeRange, pace: JoinPace = DEFAULT_PACE, air?: JoinAir): JoinCheck {

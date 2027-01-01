@@ -55,9 +55,9 @@ export interface ShortPiece { id: string; from: number; to: number; seconds: num
   removedBefore?: string;
   /** Words the cut after this piece took out (omitted when that cut removed only silence/a pause). */
   removedAfter?: string;
-  /** Wordless seconds inside the cut immediately before this piece (usable margin to open with adjustCut deltaEnd < 0 without restoring removed words). */
+  /** Transcript gap in seconds just before this piece (adjustCut deltaEnd < 0). It may contain sound. */
   silenceBefore?: number;
-  /** Wordless seconds inside the cut immediately after this piece (usable margin to open with adjustCut deltaStart > 0 without restoring removed words). */
+  /** Transcript gap in seconds just after this piece (adjustCut deltaStart > 0). It may contain sound. */
   silenceAfter?: number }
 /**
  * A piece between two cuts shorter than this is listed by the check when it isn't given a length. How short a piece
@@ -137,12 +137,17 @@ export interface HeardSlip {
   /** The word's index in the recording's transcript, when the transcript has it. */
   word?: number;
 }
+export const REPEAT_AUDIT_LISTS = ["shortPieces", "repeats", "silences", "quietPhrases", "fragments", "readBack", "slips", "pictures", "joins", "unrecommended", "openFlags"] as const;
+export type RepeatAuditList = (typeof REPEAT_AUDIT_LISTS)[number];
+
 export interface RepeatAuditResult {
   version: string;
   /** The version the check named, when the edit had moved on from it and the check read the current one instead. */
   readInsteadOf?: string;
   heard: number;
   remaining: number;
+  /** Total entries in each non-empty finding list on this version, before `offset` and `only`. */
+  counts?: Partial<Record<RepeatAuditList, number>>;
   repeats: RepeatEvidence[];
   /** Wordless stretches still playing that the pass has neither cut nor kept. They count in `remaining`. */
   silences?: SilenceLeft[];
@@ -179,7 +184,8 @@ export interface RepeatAuditResult {
    * What the picture does that the pass has neither changed nor kept: a brief picture, a camera framing shift or jump
    * cut right after returning from full-screen B-roll or a full-screen graphic, a recording off picture while it still
    * shows what it showed, a glide across a screen change, text cut off by the frame's edge, content under an inset,
-   * text too small to read, visible video player controls, or a blank/loading screen. They count in `remaining`.
+   * text too small to read, visible video player controls, a blank/loading screen, or a graphic drawn with problems
+   * that nobody has settled. They count in `remaining`.
    */
   pictures?: PictureCheckFinding[];
   /**
@@ -238,7 +244,7 @@ export const CAMERA_MOTION_GAP_SECONDS = 2;
 /** A picture finding the closing check lists, read by Scarlet's MCP server on the version checked. */
 export const PictureCheckFinding = z.object({
   id: z.string().min(1),
-  kind: z.enum(["brief", "returnFraming", "cameraMotion", "graphicEndBeforeCut", "graphicHoldsDuringReturn", "offPicture", "moveAcrossCut", "clippedText", "underCover", "smallText", "blankScreen", "playerControls"]),
+  kind: z.enum(["brief", "returnFraming", "cameraMotion", "graphicEndBeforeCut", "graphicHoldsDuringReturn", "offPicture", "moveAcrossCut", "clippedText", "underCover", "smallText", "blankScreen", "playerControls", "graphicProblems"]),
   from: z.number().finite(), to: z.number().finite(),
 }).passthrough();
 export type PictureCheckFinding = z.infer<typeof PictureCheckFinding>;
@@ -250,6 +256,7 @@ export const RepeatAuditRequest = z.object({
   version: z.string().min(1), startedAt: z.string().optional(),
   keep: z.array(z.object({ id: z.string().min(1), reason: z.string().trim().min(1).max(300) })).max(100).default([]),
   offset: z.number().int().nonnegative().default(0),
+  only: z.enum(REPEAT_AUDIT_LISTS).optional(),
   silencesFrom: z.number().finite().min(0.3).max(30).default(SILENCE_LEFT_SECONDS),
   piecesUnder: z.number().finite().min(0.1).max(10).default(SHORT_PIECE_SECONDS),
   /**
@@ -257,10 +264,9 @@ export const RepeatAuditRequest = z.object({
    * when it can't hear. The check then lists the joins it hasn't heard the edit play (`notHeard`).
    */
   listenSeconds: z.number().finite().positive().max(600).optional(),
-  /**
-   * How long this call may wait, in seconds, for a listener to write down the finished edit (`slips`). Omitted, it lists
-   * what was already heard and starts nothing: the check Scarlet runs after a save.
-   */
+  /** Older hosts send a wait time on every check. Only an explicit request starts new listening. */
+  includeListening: z.boolean().optional(),
+  /** How long to wait for requested listening, in seconds. Zero returns immediately. */
   hearSeconds: z.number().finite().nonnegative().max(240).optional(),
   /**
    * What the picture does on `version`, read beside the dialogue: the check counts what isn't kept. A long or very
@@ -277,8 +283,8 @@ export const SCENE_SHEET_SECONDS = 120;
 export const SheetOptions = {
   from: z.number().finite().nonnegative(), to: z.number().finite().positive(),
   count: z.number().int().min(1).max(12).default(9),
-  mode: z.enum(["uniform", "scene", "activity"]).default("uniform"),
-  focus: z.number().finite().nonnegative().optional().describe("Include frames immediately before and at this time"),
+  mode: z.enum(["uniform", "scene", "activity"]).default("uniform").describe(`Sampling mode: uniform, scene (up to ${SCENE_SHEET_SECONDS} s per window), or activity (up to 12 s per window)`),
+  focus: z.number().finite().nonnegative().optional().describe("Include frames immediately before and at this time; must satisfy from <= focus < to (strictly less than to)"),
 };
 export const SheetRequest = z.object({
   ...SheetOptions, mediaId: z.string().min(1).optional(), version: z.string().min(1).optional(),

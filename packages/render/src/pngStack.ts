@@ -31,6 +31,27 @@ async function* storedRows(parts: PngParts): AsyncGenerator<Buffer> {
   if (rows < parts.height) throw new Error("A PNG picture has fewer rows than it says.");
 }
 
+/** Check the actual capture, including the end of a tall page. No palette or contrast threshold:
+ * one distinct pixel counts, and a normal picture stops the stream as soon as it shows detail. */
+export async function plainCapture(png: Buffer, signal?: AbortSignal): Promise<boolean> {
+  const parts = pngParts(png);
+  if (!parts.width || !parts.height) throw new Error("The captured page has no pixels.");
+  const { width, channels } = parts;
+  const first = Buffer.alloc(width * channels), line = Buffer.alloc(width * channels);
+  let initial = true;
+  for await (const row of storedRows(parts)) {
+    signal?.throwIfAborted();
+    unfilterRow(row, first, channels, line);
+    if (initial) {
+      first.fill(line.subarray(0, channels));
+      initial = false;
+    }
+    // While every pixel matches, the previous row is necessarily the first.
+    if (!line.equals(first)) return false;
+  }
+  return true;
+}
+
 /**
  * The rows of one piece, stored for the joined picture. The rows keep Chrome's own filters, which read the row above:
  * only a piece's first row read zeros above it, so it is stored again without reading above. A piece without alpha

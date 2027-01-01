@@ -81,7 +81,7 @@ it.each(["done", "failed", "cancelled"] as const)("tracks only the original sign
     for (const listener of listeners) {
       listener({ ...waiting, agent: SIGN_IN_ORDER[1]!, state: "done" });
       listener(waiting);
-      listener({ ...waiting, state, message: "private details" });
+      listener({ ...waiting, state, message: "private details", url: "https://example.com/private", failureReason: "unconfirmed" });
       listener({ ...waiting, state });
     }
   });
@@ -102,7 +102,15 @@ it.each(["done", "failed", "cancelled"] as const)("tracks only the original sign
   }
   expect(steps()).toEqual(["shown", "sign_in_started", "install_started", "sign_in_waiting",
     state === "done" ? "signed_in" : state === "failed" ? "sign_in_failed" : "cancelled"]
-    .map(step => ({ event: "onboarding.progress", step })));
+    .map(step => ({ event: "onboarding.progress", step, ...(step === "sign_in_failed" && { provider: id, failureReason: "unconfirmed" }) })));
+});
+
+it("reports only the selected provider and fixed reason when the sign-in process cannot start", async () => {
+  vi.spyOn(desktop, "hostStatus").mockResolvedValue(localHost([agent("codex")]));
+  vi.spyOn(desktop, "agentLoginStart").mockRejectedValue(new Error("private path and sign-in details"));
+  await show();
+  await act(async () => button("Sign in with ChatGPT")!.click());
+  expect(steps().at(-1)).toEqual({ event: "onboarding.progress", step: "sign_in_failed", provider: "codex", failureReason: "start" });
 });
 
 it("leaves the editor’s saved choice alone when the first sign-in finishes", async () => {
@@ -420,6 +428,7 @@ it("opens the sample project from signing in, and offers to look around until FF
   useUiStore.setState({ signInLater: false });
   // FFmpeg plays the sample. Until it is installed, signing in offers to look around instead.
   vi.spyOn(desktop, "ffmpegStatus").mockResolvedValue({ installed: false, canInstall: true });
+  vi.spyOn(desktop, "ffmpegInstall").mockRejectedValue(new Error("Offline"));
   await show();
   await vi.waitFor(() => expect(button("Look around first")).toBeTruthy());
   expect(button("Try a sample project")).toBeUndefined();

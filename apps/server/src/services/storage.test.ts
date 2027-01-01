@@ -1,7 +1,7 @@
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { seekableGraphicsSupported } from "@scarlet/render";
 import type { Task } from "@scarlet/shared";
 import { createProject } from "@scarlet/timeline";
@@ -13,10 +13,11 @@ import * as diskSpace from "./diskSpace.js";
 import { editorFirst } from "./editorFirst.js";
 import { projectRows } from "../devices/projectSnapshot.js";
 import { pictureReader, type VideoMedia } from "./pictureReading.js";
+import { notePlayed } from "./playedFiles.js";
 import { fullProxyVariants, previewIdentity } from "./previewPictures.js";
 import { recordingWav } from "./recordingAudio.js";
 import { removeTrashed } from "./trash.js";
-import { claimProjectCache, clearClaimedCache, missingSource, projectBusy, pruneCaches, segmentFiles, storageProjects, trimForLowDisk } from "./storage.js";
+import { claimProjectCache, clearClaimedCache, missingSource, projectBusy, pruneCaches, segmentFiles, storageProjects, trimAfterEdit, trimForLowDisk, trimSupersededFullPreviews } from "./storage.js";
 
 let workspace: ScarletApp;
 let root: string;
@@ -132,11 +133,11 @@ it("counts and clears the playback copy kept beside a section with the section",
   expect(readdirSync(dir)).toEqual([segment + ".flac-192000.mp4.0b5c3c1e-1111-4222-8333-444455556666.part.mp4"]);
 });
 
-it("counts and clears a section's own sound, the copy made with it, and the loudness measured for the whole video", async () => {
+it("counts and clears a section's own sound, the copy made with it, an encoded part of a soundtrack, and the loudness measured for the whole video", async () => {
   const dir = workspace.ctx.paths.segments(id);
   const section = "f".repeat(64);
   const names = [`${section}.mp4`, `section-${section}.m4a`, `${section}.mp4.flac-96000.section-${section}.mp4`,
-    `${section}.mp4.flac-48000-144000.section-${section}.mp4`, `loudness-${section}.json`];
+    `${section}.mp4.flac-48000-144000.section-${section}.mp4`, `loudness-${section}.json`, `part-${section}.m4a`];
   for (const name of names) writeFileSync(join(dir, name), "cached");
   const listed = (await storageProjects(workspace.ctx)).find(project => project.id === id)!;
   expect(listed.segments.sort()).toEqual([...names].sort());
@@ -867,4 +868,136 @@ it("leaves drafts in place if another edit landed after checking history", async
     expect((await pruneCaches(ctx, { freeBytes: 10 * 1024 ** 3 })).removed).toBe(0);
     expect(readdirSync(ctx.paths.media(id)).sort()).toEqual(["med_g0.mov", "med_g1.mov"]);
   } finally { pending.mockRestore(); }
+});
+
+it("trims superseded full previews during an active edit while keeping head, HDR, one prior preview, and exports", async () => {
+  const { ctx } = workspace;
+  const nowMs = Date.now();
+  ctx.db.prepare("UPDATE projects SET head = 'v4' WHERE id = ?").run(id);
+  // Active edit task makes projectBusy true; superseded full previews still get trimmed safely.
+  ctx.db.prepare("INSERT INTO tasks (id, project_id, kind, agent, state, json, created_at) VALUES (?,?,?,?,?,?,?)")
+    .run("tsk_active", id, "edit", "codex", "running", JSON.stringify({ id: "tsk_active", projectId: id, kind: "edit", agent: "codex", state: "running", instruction: "Edit", context: {}, hostId: null, changeIds: [], question: null, summary: null, createdBy: { type: "human", name: "Editor" }, createdAt: new Date(nowMs).toISOString() }), new Date(nowMs).toISOString());
+  expect(projectBusy(ctx, id)).toBe(true);
+  const add = (renderId: string, version: string, minsAgo: number, extra: Record<string, unknown> = {}, bytes = 100) => {
+    const file = join(ctx.paths.renders(id), `${renderId}.mp4`);
+    writeFileSync(file, Buffer.alloc(bytes, 1));
+    const at = new Date(nowMs - minsAgo * 60_000);
+    utimesSync(file, at, at);
+    ctx.db.prepare("INSERT INTO renders VALUES (?,?,?,?,?,?,?,?)")
+      .run(renderId, id, `k_${renderId}`, version, extra.kind ?? "full", extra.state ?? "done",
+        JSON.stringify({ id: renderId, path: `${renderId}.mp4`, quality: "preview", ...extra }),
+        at.toISOString());
+    return file;
+  };
+  const v1 = add("rnd_v1", "v1", 40, {}, 120);
+  const v2 = add("rnd_v2", "v2", 30, {}, 130);
+  const vFresh = add("rnd_vfresh", "v2b", 1, {}, 110); // Freshly written superseded preview stays during grace window.
+  const v3 = add("rnd_v3", "v3", 0.5); // Newest superseded preview stays warm for quick undo.
+  const v4Sdr = add("rnd_v4sdr", "v4", 0.2);
+  const v4Hdr = add("rnd_v4hdr", "v4", 0.1, { hdrPreview: true });
+  const exp = add("rnd_exp", "v1", 50, { kind: "export", quality: "delivery" });
+
+  // While a backup is pending, nothing is removed.
+  const backup = vi.spyOn(ctx, "projectWorkPending").mockReturnValue(true);
+  try {
+    expect(await trimSupersededFullPreviews(ctx, id, nowMs)).toEqual({ removed: 0, reclaimedBytes: 0 });
+  } finally { backup.mockRestore(); }
+
+  expect(await trimSupersededFullPreviews(ctx, id, nowMs)).toEqual({ removed: 2, reclaimedBytes: 250 });
+  expect([v1, v2].some(existsSync)).toBe(false);
+  expect([vFresh, v3, v4Sdr, v4Hdr, exp].every(existsSync)).toBe(true);
+
+  // trimAfterEdit skips while busy, then runs once idle and throttles repeated calls within 30 minutes.
+  const oldSeg = agedFile(ctx.paths.segments(id), "e".repeat(64) + ".mp4", 3, 20);
+  const stale = agedFile(ctx.paths.renders(id), "rnd_stale.mp4", 240, 15);
+  trimAfterEdit(ctx, id, nowMs);
+  await Promise.allSettled([...ctx.pending]);
+  expect(existsSync(stale)).toBe(true);
+  ctx.db.prepare("UPDATE tasks SET state = 'done' WHERE id = 'tsk_active'").run();
+  trimAfterEdit(ctx, id, nowMs);
+  await Promise.allSettled([...ctx.pending]);
+  expect(existsSync(stale)).toBe(false);
+  expect(existsSync(oldSeg)).toBe(true); // Still under the 20 GB playback budget.
+  const stale2 = agedFile(ctx.paths.renders(id), "rnd_stale2.mp4", 240, 15);
+  trimAfterEdit(ctx, id, nowMs + 10 * 60_000);
+  await Promise.allSettled([...ctx.pending]);
+  expect(existsSync(stale2)).toBe(true);
+});
+
+describe("previews a cleanup may take", () => {
+  let dir: string;
+  const HOUR = 3600_000, now = Date.now();
+  /** A finished preview of `version`, written `hours` ago. */
+  const preview = (version: string, hours: number, extra: Record<string, unknown> = {}) => {
+    const name = `rnd_${version}${extra.hdrPreview ? "hdr" : ""}`, at = new Date(now - hours * HOUR);
+    const file = join(dir, name + ".mp4");
+    writeFileSync(file, Buffer.alloc(100, 1));
+    utimesSync(file, at, at);
+    workspace.ctx.db.prepare("INSERT INTO renders VALUES (?,?,?,?,?,?,?,?)").run(name, id, "k_" + name, version, "full", "done",
+      JSON.stringify({ id: name, projectId: id, key: "k_" + name, version, kind: "full", state: "done", path: name + ".mp4", quality: "preview", ...extra }), at.toISOString());
+    return file;
+  };
+  /** Mixes A and C stand where they were left, and the editor works on B. */
+  const mixes = (...heads: [string, string][]) => {
+    const { db } = workspace.ctx;
+    for (const [name, head] of heads) db.prepare("INSERT INTO cut_branches (project_id, name, head) VALUES (?,?,?)").run(id, name, head);
+    db.prepare("UPDATE projects SET branch = 'B', head = 'b3' WHERE id = ?").run(id);
+  };
+  beforeEach(() => { dir = workspace.ctx.paths.renders(id); });
+
+  it("keeps the current preview of every mix when newer previews of one of them finish", async () => {
+    const { ctx } = workspace;
+    mixes(["A", "a2"], ["B", "b3"], ["C", "c1"]);
+    const kept = [preview("a2", 5), preview("a2", 5, { hdrPreview: true }), preview("c1", 6), preview("b2", 0.5), preview("b3", 0)];
+    const old = [preview("a1", 7), preview("b1", 2)];
+    const queries = vi.spyOn(ctx.db, "prepare");
+    try {
+      expect(await trimSupersededFullPreviews(ctx, id, now)).toEqual({ removed: 2, reclaimedBytes: 200 });
+      // Once for the scan and once for the claim, however many mixes there are.
+      expect(queries.mock.calls.filter(([sql]) => sql.includes("$.hdrPreview"))).toHaveLength(2);
+    } finally { queries.mockRestore(); }
+    expect(old.some(file => existsSync(file))).toBe(false);
+    expect(kept.every(file => existsSync(file))).toBe(true);
+    // A player holding a link to a cleared file asks whether it is gone, and plays the version's sections then.
+    const asks = async (name: string) => (await workspace.app.request(`/api/renders/${name}/file`, { method: "HEAD", headers: { Authorization: "Bearer " + accessToken(ctx) } })).status;
+    expect([await asks("rnd_a1"), await asks("rnd_a2")]).toEqual([404, 200]);
+  });
+
+  it("keeps the preview of a mix whose head moved onto it after the scan", async () => {
+    const { ctx } = workspace;
+    mixes(["A", "a2"], ["B", "b3"]);
+    const [a1, a2] = [preview("a1", 5), preview("a2", 5)];
+    preview("b2", 0.5);
+    preview("b3", 0);
+    const transaction = ctx.db.transaction.bind(ctx.db);
+    const claims = vi.spyOn(ctx.db, "transaction").mockImplementation((...args: Parameters<typeof transaction>) => {
+      ctx.db.prepare("UPDATE cut_branches SET head = 'a1' WHERE project_id = ? AND name = 'A'").run(id);
+      return transaction(...args);
+    });
+    try { await trimSupersededFullPreviews(ctx, id, now); } finally { claims.mockRestore(); }
+    expect(existsSync(a1)).toBe(true);
+    // It was the mix's own at the scan, so this pass never considered it.
+    expect(existsSync(a2)).toBe(true);
+  });
+
+  it("keeps a file that is being played, though what plays on and on is noted only now and then", async () => {
+    const { ctx } = workspace;
+    mixes(["B", "b3"]);
+    const [watched, left] = [preview("b1", 5), preview("b0", 6)];
+    preview("b2", 0.5);
+    preview("b3", 0);
+    let clock = now - 10.1 * 60_000;
+    const time = vi.spyOn(Date, "now").mockImplementation(() => clock);
+    const played = async (file: string) => { notePlayed(ctx, file); await Promise.allSettled([...ctx.pending]); };
+    try {
+      await played(watched);
+      ctx.db.prepare("INSERT INTO played_files (file, played_at) SELECT ?, ?")
+        .run(`${statSync(left, { bigint: true }).ino}-100`, now - HOUR);
+      // Watched on, up to a second before the note would be renewed: the only note is 10 minutes old by the trim.
+      clock += 10 * 60_000 - 1000;
+      await played(watched);
+      await trimSupersededFullPreviews(ctx, id, now);
+    } finally { time.mockRestore(); }
+    expect([watched, left].map(file => existsSync(file))).toEqual([true, false]);
+  });
 });

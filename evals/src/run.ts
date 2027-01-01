@@ -32,7 +32,7 @@ export const DEFAULT_CONFIG = "gemini:gemini-4-neon:medium";
 const USAGE = `Usage:
   run.ts --evaluate-task <taskId> [--case <id>] [--reference-version <v>] [--kept-side] [--refresh] [--engine <url>]
   run.ts --evaluate-case <id> [--kept-side]           (re-score the run a case was built from, offline)
-  run.ts (--cases <a,b> | --suite capability|regression) [--configs <agent:model:effort,...>] [--service-tier ID] [--trials N] [--skills name,... | --add-skills name,...] [--timeout-min M] [--partial-score] (--dry-run | --yes)
+  run.ts (--cases <a,b> | --suite capability|regression) [--configs <agent:model:effort,...>] [--service-tier ID] [--trials N] [--concurrency N] [--skills name,... | --add-skills name,...] [--timeout-min M] [--partial-score] (--dry-run | --yes)
   run.ts --summarize <run dir>
 
 --configs defaults to ${DEFAULT_CONFIG}.
@@ -316,10 +316,51 @@ export function positiveNumber(flag: string, value: string | undefined, fallback
   return n;
 }
 
+/**
+ * Run items with up to `concurrency` workers in flight while keeping items sharing the same `key` strictly
+ * serialized in input order. Returns results in input order (omitting items skipped after `shouldStopKey`).
+ */
+export async function runByKey<T, R>(
+  items: readonly T[],
+  opts: {
+    key: (item: T) => string;
+    concurrency: number;
+    run: (item: T) => Promise<R>;
+    onResult?: (result: R, completed: R[]) => void;
+    shouldStopKey?: (result: R) => boolean;
+  },
+): Promise<R[]> {
+  const limit = Math.max(1, Math.floor(opts.concurrency));
+  const lanes = new Map<string, Array<{ index: number; item: T }>>();
+  for (const [index, item] of items.entries()) {
+    const k = opts.key(item);
+    const lane = lanes.get(k);
+    if (lane) lane.push({ index, item });
+    else lanes.set(k, [{ index, item }]);
+  }
+  const queue = [...lanes.values()];
+  const slots: Array<R | undefined> = Array(items.length).fill(undefined);
+  const completed = () => slots.filter((r): r is R => r !== undefined);
+  const worker = async () => {
+    for (;;) {
+      const lane = queue.shift();
+      if (!lane) return;
+      for (const { index, item } of lane) {
+        const result = await opts.run(item);
+        slots[index] = result;
+        opts.onResult?.(result, completed());
+        if (opts.shouldStopKey?.(result)) break;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, queue.length) }, worker));
+  return completed();
+}
+
 async function runCli(argv = process.argv.slice(2)) {
   const { values } = cli({
     "evaluate-task": { type: "string" }, "evaluate-case": { type: "string" }, case: { type: "string" }, cases: { type: "string" }, suite: { type: "string" },
-    configs: { type: "string" }, trials: { type: "string" }, "timeout-min": { type: "string" }, "dry-run": { type: "boolean" }, yes: { type: "boolean" },
+    configs: { type: "string" }, trials: { type: "string" }, concurrency: { type: "string" }, "timeout-min": { type: "string" }, "dry-run": { type: "boolean" }, yes: { type: "boolean" },
     "reference-version": { type: "string" }, "kept-side": { type: "boolean" }, refresh: { type: "boolean" }, engine: { type: "string" },
     summarize: { type: "string" }, skills: { type: "string" }, "add-skills": { type: "string" }, "service-tier": { type: "string" },
     "partial-score": { type: "boolean" },
@@ -361,6 +402,7 @@ async function runCli(argv = process.argv.slice(2)) {
   const caseIds = values.cases ? list(values.cases) : values.suite ? listCases().filter(c => c.suite === values.suite).map(c => c.id) : [];
   const configs = resolveConfigs(values.configs, values["service-tier"]);
   const trials = Math.max(1, Math.floor(positiveNumber("--trials", values.trials, 3)));
+  const concurrency = Math.max(1, Math.floor(positiveNumber("--concurrency", values.concurrency, 1)));
   const timeoutMs = positiveNumber("--timeout-min", values["timeout-min"], 120) * 60_000;
   if (!caseIds.length || !configs.length) throw new Error("Choose --cases or --suite (and a non-empty --configs if set).\n\n" + USAGE);
   if (values.skills !== undefined && values["add-skills"] !== undefined) throw new Error("Choose --skills or --add-skills.");
@@ -398,26 +440,34 @@ async function runCli(argv = process.argv.slice(2)) {
       }
     }
     for (const gap of gaps) console.log(`\n${values["partial-score"] ? "Note" : "Would refuse"}: ${gap}`);
-    if (!values["dry-run"]) console.log(`\nNothing launched. Add --yes to run ${total} billed agent task(s); trials run one at a time and switch the project's branch while they run.`);
+    if (!values["dry-run"]) console.log(`\nNothing launched. Add --yes to run ${total} billed agent task(s); up to ${concurrency} distinct project(s) run at once, while trials on the same project stay sequential because each switches its branch.`);
     return;
   }
 
   if (gaps.length && !values["partial-score"]) throw new Error(gaps.join("\n"));
   const engine = await Engine.connect({ url: values.engine });
   if (engine.desktop) throw new Error(OWN_LIBRARY);
-  const rows: TrialRow[] = [];
+  const plan: Array<{ loaded: LoadedCase; config: AgentConfig; t: number }> = [];
   for (const loaded of cases) for (const config of configs) for (let t = 1; t <= trials; t++) {
-    const dir = join(runDir, loaded.file.id, slug(configLabel(config)), `trial-${t}`);
-    console.log(`${loaded.file.id} · ${configLabel(config)} · trial ${t}/${trials}`);
-    try {
-      rows.push(await runTrial(engine, loaded, config, t, runId, dir, timeoutMs, selection));
-    } catch (err) {
-      rows.push({ caseId: loaded.file.id, config: configLabel(config), trial: t, state: "error", error: (err as Error).message });
-      console.error(`  ${(err as Error).message}`);
-      if (/active tasks|cut_changed/.test((err as Error).message)) break;
-    }
-    writeJson(join(runDir, "trials.json"), rows);
+    plan.push({ loaded, config, t });
   }
+  const rows = await runByKey(plan, {
+    key: item => item.loaded.file.projectId,
+    concurrency,
+    run: async ({ loaded, config, t }) => {
+      const dir = join(runDir, loaded.file.id, slug(configLabel(config)), `trial-${t}`);
+      console.log(`${loaded.file.id} · ${configLabel(config)} · trial ${t}/${trials}`);
+      try {
+        return await runTrial(engine, loaded, config, t, runId, dir, timeoutMs, selection);
+      } catch (err) {
+        const message = (err as Error).message;
+        console.error(`  ${message}`);
+        return { caseId: loaded.file.id, config: configLabel(config), trial: t, state: "error", error: message };
+      }
+    },
+    onResult: (_row, done) => writeJson(join(runDir, "trials.json"), done),
+    shouldStopKey: row => row.state === "error" && /active tasks|cut_changed/.test(row.error ?? ""),
+  });
   writeJson(join(runDir, "trials.json"), rows);
   summarize(runDir, `Run ${runDir.split("/").at(-1)}`);
   console.log(runMarkdown("Summary", rows));

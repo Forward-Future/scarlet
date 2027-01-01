@@ -47,7 +47,7 @@ async function uploader(projectId: string, card?: ProjectSummary) {
   function Probe() { uploads = useUploader(projectId, card); return null; }
   const root = createRoot(document.createElement("div"));
   await act(async () => root.render(<Probe />));
-  return { uploads, unmount: () => act(async () => root.unmount()) };
+  return { get uploads() { return uploads; }, unmount: () => act(async () => root.unmount()) };
 }
 
 /** Add files by path the way the project's screen or its card does, and wait for them to arrive. */
@@ -183,18 +183,14 @@ it("reports a clear error when a dropped folder contains no supported files", as
   const folder = "D:\\Matt B\\tier list vid + kotlin\\docs";
   expandMediaPaths.mockResolvedValueOnce({ files: [], folders: 1, emptyFolders: [{ path: folder, name: "docs" }] });
 
-  const { useUploader } = await import("./UploadDropzone");
-  let latest!: ReturnType<typeof useUploader>;
-  function Probe() { latest = useUploader(project.id); return null; }
-  const root = createRoot(document.createElement("div"));
-  await act(async () => root.render(<Probe />));
-  await act(async () => { await latest.startPaths([folder]); });
+  const view = await uploader(project.id);
+  await act(async () => { await view.uploads.startPaths([folder]); });
   expect(importLocalFile).not.toHaveBeenCalled();
-  expect(latest.items).toEqual([expect.objectContaining({
+  expect(view.uploads.items).toEqual([expect.objectContaining({
     name: "docs",
     error: "No supported files found in “docs”.",
   })]);
-  await act(async () => root.unmount());
+  await view.unmount();
 });
 
 it("expands a folder in place if enqueueImports receives a directory directly and the server replies path_is_directory", async () => {
@@ -225,23 +221,20 @@ it("says which dropped folder held more than was added, and adds the rest of it"
     if (path === card.path) throw new ScarletApiError(400, "path_is_directory", "CARD is a folder");
     return video(path.split("/").pop()!, 1920, 1080, 30);
   });
-  const { useUploader } = await import("./UploadDropzone");
-  let latest!: ReturnType<typeof useUploader>;
-  function Probe() { latest = useUploader(project.id); return null; }
-  const root = createRoot(document.createElement("div"));
-  await act(async () => root.render(<Probe />));
+  const view = await uploader(project.id);
 
   expandMediaPaths.mockResolvedValueOnce({ files: [clips[0]!], folders: 1, emptyFolders: [], limitedFolders: [card] });
-  await act(async () => { await latest.startPaths([card.path]); });
-  expect(latest.items).toEqual([expect.objectContaining(leftOut)]);
-  await act(async () => latest.dismiss(latest.items[0]!.id));
+  await act(async () => { await view.uploads.startPaths([card.path]); });
+  expect(view.uploads.items).toEqual([expect.objectContaining(leftOut)]);
+  await act(async () => view.uploads.dismiss(view.uploads.items[0]!.id));
 
   // The same for a folder left waiting by an older session, which is searched when its turn comes.
   expandMediaPaths.mockResolvedValueOnce({ files: [clips[1]!], folders: 1, emptyFolders: [], limitedFolders: [card] });
-  await act(async () => { await latest.startPaths([card.path], { expand: false }); });
-  expect(latest.items).toEqual([expect.objectContaining(leftOut)]);
+  await act(async () => { await view.uploads.startPaths([card.path], { expand: false }); });
+  expect(view.uploads.items).toEqual([expect.objectContaining(leftOut)]);
   expect(importLocalFile.mock.calls.map(call => call[1])).toEqual([clips[0], card.path, clips[1]]);
-  await act(async () => { latest.dismiss(latest.items[0]!.id); root.unmount(); });
+  await act(async () => view.uploads.dismiss(view.uploads.items[0]!.id));
+  await view.unmount();
 });
 
 it("sends files added on a remote project through FileSends instead of importLocalFile", async () => {
@@ -331,13 +324,10 @@ it("sends the files that can be read to another computer, names those that can't
   changeFileSend.mockRejectedValueOnce(new ScarletApiError(400, "file_path", error, { unreadable: [files[1], files[3]] }))
     .mockRejectedValueOnce(new TypeError("Failed to fetch"));
 
-  const { resumeAllImports, useUploader } = await import("./UploadDropzone");
-  let latest!: ReturnType<typeof useUploader>;
-  function Probe() { latest = useUploader("prj"); return null; }
-  const root = createRoot(document.createElement("div"));
-  await act(async () => root.render(<Probe />));
-  await act(async () => { await latest.startPaths(files, { expand: false }); });
-  expect(latest.items).toEqual([expect.objectContaining({ name: "2 files", error })]);
+  const { resumeAllImports } = await import("./UploadDropzone");
+  const view = await uploader("prj");
+  await act(async () => { await view.uploads.startPaths(files, { expand: false }); });
+  expect(view.uploads.items).toEqual([expect.objectContaining({ name: "2 files", error })]);
   const [all, others] = changeFileSend.mock.calls.map(call => call[2]);
   expect(others).toEqual({ ...all, sources: [files[0], files[2]], importIds: [all!.importIds[0], all!.importIds[2]] });
 
@@ -345,7 +335,8 @@ it("sends the files that can be read to another computer, names those that can't
   await act(async () => { await resumeAllImports(); });
   await vi.waitFor(() => expect(localStorage.length).toBe(0));
   expect(changeFileSend.mock.calls.slice(2).map(call => call[2])).toEqual([others]);
-  await act(async () => { latest.dismiss(latest.items[0]!.id); root.unmount(); });
+  await act(async () => view.uploads.dismiss(view.uploads.items[0]!.id));
+  await view.unmount();
 });
 
 it("reports remote FileSends errors in the upload list cleanly", async () => {
@@ -355,15 +346,11 @@ it("reports remote FileSends errors in the upload list cleanly", async () => {
   store.current = { id: project.id, project, media: [] };
   changeFileSend.mockRejectedValueOnce(new Error("“locked.mov” can’t be read on this computer."));
 
-  const { useUploader } = await import("./UploadDropzone");
-  let latest!: ReturnType<typeof useUploader>;
-  function Probe() { latest = useUploader(project.id); return null; }
-  const root = createRoot(document.createElement("div"));
-  await act(async () => root.render(<Probe />));
-  await act(async () => { await latest.startPaths(["/clips/locked.mov"], { expand: false }); });
-  expect(latest.items).toEqual([expect.objectContaining({
+  const view = await uploader(project.id);
+  await act(async () => { await view.uploads.startPaths(["/clips/locked.mov"], { expand: false }); });
+  expect(view.uploads.items).toEqual([expect.objectContaining({
     name: "locked.mov",
     error: "“locked.mov” can’t be read on this computer.",
   })]);
-  await act(async () => root.unmount());
+  await view.unmount();
 });

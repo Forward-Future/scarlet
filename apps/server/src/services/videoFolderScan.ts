@@ -31,7 +31,7 @@ export function visibleVideoDirectory(name: string) {
 }
 
 const MAX_DEPTH = 6;
-const MAX_ENTRIES_PER_FOLDER = 5_000;
+export const MAX_ENTRIES_PER_FOLDER = 5_000;
 
 /** Whether `candidate` is equal to or strictly inside `root` (both canonicalized paths). */
 export function isInsideDir(root: string, candidate: string): boolean {
@@ -71,8 +71,16 @@ interface FolderFile {
  * stops after enough videos, while transfer matching also needs audio and images.
  * Keep the entry name for display even when it links to a differently named file.
  * `onError` also says whether it was something inside the folder rather than the folder itself.
+ * When `matchName` is supplied, non-matching regular files skip `stat()` after counting
+ * toward `MAX_ENTRIES_PER_FOLDER`; symlinks and directories are still resolved and traversed.
  */
-export function scanVideoFolder(root: string, library: string, signal?: AbortSignal, onError?: (error: unknown, inside: boolean) => void): AsyncGenerator<FolderFile> {
+export function scanVideoFolder(
+  root: string,
+  library: string,
+  signal?: AbortSignal,
+  onError?: (error: unknown, inside: boolean) => void,
+  matchName?: (name: string) => boolean,
+): AsyncGenerator<FolderFile> {
   const visited = new Set<string>();
   const allowed = (path: string) => isInsideDir(root, path) && !insidePrivateLibrary(root, library, path);
   const skipped = (inside: boolean) => (error: unknown) => { onError?.(error, inside); return null; };
@@ -95,6 +103,7 @@ export function scanVideoFolder(root: string, library: string, signal?: AbortSig
       if (scanned >= MAX_ENTRIES_PER_FOLDER) break;
       scanned++;
       if (entry.name.startsWith(".")) continue;
+      if (matchName && entry.isFile() && !matchName(entry.name)) continue;
       const full = join(current, entry.name);
       const linked = entry.isSymbolicLink();
       const target = linked ? await realpath(full).catch(skipped(true)) : full;

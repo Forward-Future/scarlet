@@ -144,3 +144,32 @@ it("names a misspelled parameter beside the refusal its absence led to", async (
     expect(texts(refused).at(-1)).toMatch(/^timeline_propose has no summary, so that was left out\. It takes ops, /);
   } finally { await c.close(); }
 });
+
+it("includes the failing window index when frame_contact_sheet_batch rejects an activity window over 12 s", async () => {
+  const c = await connect();
+  try {
+    const refused = await call(c, "frame_contact_sheet_batch", {
+      windows: [
+        { mediaId: "m1", from: 0, to: 5, mode: "activity" },
+        { mediaId: "m1", from: 10, to: 30, mode: "activity" },
+      ],
+    });
+    expect(refused.isError).toBe(true);
+    expect(texts(refused).join("\n")).toContain("windows.1");
+  } finally { await c.close(); }
+});
+
+it("explains that leave and voiceIn belong inside each entry of cuts in dialogue_check_join", async () => {
+  const c = await connect();
+  try {
+    const withVoiceIn = await call(c, "dialogue_check_join", { version: "v1", cuts: [{ start: 1, end: 2 }], voiceIn: 0.04 });
+    expect(withVoiceIn.isError).toBe(true);
+    expect(texts(withVoiceIn).join("\n")).toContain("Put voiceIn inside each entry of cuts, not at the top level");
+    const withBoth = await call(c, "dialogue_check_join", { version: "v1", cuts: [{ start: 1, end: 2 }], leave: 0.15, voiceIn: 0.04 });
+    expect(withBoth.isError).toBe(true);
+    expect(texts(withBoth).join("\n")).toContain("Put leave and voiceIn inside each entry of cuts, not at the top level");
+    const withRange = await call(c, "dialogue_check_join", { version: "v1", cuts: [{ start: 1, end: 2 }], start: 1, end: 2 });
+    expect(withRange.isError).toBe(true);
+    expect(texts(withRange).join("\n")).toContain("Give either one range or a cuts list, not both.");
+  } finally { await c.close(); }
+});

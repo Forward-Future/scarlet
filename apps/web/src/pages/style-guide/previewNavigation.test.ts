@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { spawn } from "node:child_process";
+import { measureLayoutBinary } from "../../../test/measureLayout";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
@@ -16,7 +17,7 @@ it("restricts frame destinations in the document that owns the preview", () => {
 
 function webKit(html: string, opts: { waitFor?: string; settleMilliseconds?: number } = {}): Promise<string[]> {
   return new Promise((resolve, reject) => {
-    const child = spawn("xcrun", ["swift", join(import.meta.dirname, "../../../test/measureLayout.swift")]);
+    const child = spawn(measureLayoutBinary());
     let out = "", err = "";
     child.stdout.on("data", data => { out += data; });
     child.stderr.on("data", data => { err += data; });

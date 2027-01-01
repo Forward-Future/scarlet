@@ -10,8 +10,11 @@ import { clip, logId, throttledLog } from "../logText.js";
 import { errorMessage } from "../util.js";
 import type { MediaWithStatus } from "../repo/projects.js";
 import { fullProxyVariants, legacyFullPicture, previewIdentity, sourceCheckpointDir } from "./previewPictures.js";
+import { computerCrowded } from "./computerLoad.js";
 import { editorFirst } from "./editorFirst.js";
+import { rememberFinishedCopy, takeFinishedCopy, type FinishedCopy } from "./finishedCopies.js";
 import { effectiveRenderLimits, type RenderLimits } from "./machine.js";
+import { changedTimes, sameBytes } from "./sameBytes.js";
 
 type SourceMedia = MediaWithStatus & { projectId: string };
 type SourcePlaybackCache = PlaybackCacheStatus & Pick<SourceCacheStatus, "queued">;
@@ -98,6 +101,18 @@ class SourcePreviews {
     return (await this.fullTarget(ctx, media, fileKey)).readyFile;
   }
 
+  /**
+   * Whether the copy made before the recording's times changed is of the file as it is now. The file is read only where
+   * there is such a copy to win back: making another would read it whole as well, and encode it.
+   */
+  private async provenCopy(ctx: Ctx, media: SourceMedia, signal: AbortSignal): Promise<boolean> {
+    const times = await changedTimes(ctx, media);
+    if (!times || !(await this.fullTarget(ctx, { ...media, fingerprintStamp: times })).readyFile) return false;
+    if (!await sameBytes(ctx, media, signal)) return false;
+    const current = ctx.repos.projects.getMedia(media.id);
+    return !!current && !cacheSourceChanged(ctx, media) && !!(await this.fullTarget(ctx, current)).readyFile;
+  }
+
   async full(ctx: Ctx, media: SourceMedia, prepare: boolean, poll?: CachePoll): Promise<{ status: SourcePlaybackCache; run?: Promise<void> }> {
     if (media.kind !== "video" && !(media.kind === "graphic" && media.duration && media.fps)) throw badRequest("not_video", "Choose a video to cache.");
     const mediaSignal = prepare ? ctx.mediaSignal(media.projectId) : undefined;
@@ -133,7 +148,7 @@ class SourcePreviews {
     const job: SourcePlaybackCache = { state: "caching", progress: 0 };
     // Direct requests can run beside the import queue. Only the first active recording gets
     // extra sessions, sized to half the normal render budget to leave room for edits.
-    const checkpointConcurrency = this.fullRuns.size ? 1 : Math.max(1, Math.floor(limits.concurrency / 2));
+    const checkpointConcurrency = this.fullRuns.size || computerCrowded() ? 1 : Math.max(1, Math.floor(limits.concurrency / 2));
     this.fullJobs.set(file, job);
     const run = ctx.track((async () => {
       const temp = file + "." + randomUUID() + ".part" + ext;
@@ -145,9 +160,20 @@ class SourcePreviews {
         ctx.log(`[media] proxy_finished ${target} outcome=${outcome} elapsed_ms=${Math.round(performance.now() - started)}` +
           (reason ? ` reason=${reason}` : ""));
       };
-      ctx.log(`[media] proxy_started ${target}`);
       let interrupted = false;
+      // A copy named by the recording's own fingerprint may already be finished in another project.
+      const name = basename(file);
+      const shareable = media.kind === "video" && !!identity.shared && name.includes(identity.shared);
+      let recipe: string | undefined, taken: FinishedCopy | undefined;
       try {
+        if (await this.provenCopy(ctx, media, signal)) {
+          this.fullJobs.delete(file);
+          ctx.log(`[media] proxy_kept ${target}`);
+          ctx.bus.publish({ type: "media.previewReady", projectId: media.projectId, mediaId: media.id });
+          return;
+        }
+        signal.throwIfAborted();
+        ctx.log(`[media] proxy_started ${target}`);
         await mkdir(ctx.paths.proxies(media.projectId), { recursive: true });
         signal.throwIfAborted();
         if (identity.missingMovie) await restoreGraphicFile(ctx.paths.media(media.projectId), media, signal);
@@ -158,8 +184,17 @@ class SourcePreviews {
           takePriorityTime: () => takePriorityTime(ctx, media.id),
           onFallback: stage => ctx.log(`[media] proxy_fallback ${target} stage=${stage}`),
           onProgress: p => { job.progress = p; job.remainingSeconds = timeLeft(p); },
+          ...(shareable ? { takeFinished: async (made: string) => {
+            recipe = made;
+            taken = await takeFinishedCopy(ctx, media, name, made, temp, signal);
+            return !!taken;
+          } } : {}),
         });
-        await identity.check();
+        await identity.check().catch(async (error: unknown) => {
+          // Tagged or opened while its copy was made. The copy is named by the fingerprint the file had when it began, so
+          // it is that file's copy if the bytes are still those.
+          if (!identity.shared || !basename(file).includes(identity.shared) || !await sameBytes(ctx, media, signal)) throw error;
+        });
         signal.throwIfAborted();
         if (cacheSourceChanged(ctx, media)) {
           interrupted = true;
@@ -175,6 +210,8 @@ class SourcePreviews {
           await rm(checkpointDir, { recursive: true, force: true, maxRetries: 5 }).catch(error => ctx.log(`[media] ${media.id} couldn’t remove its source checkpoints: ${error}`));
         }
         this.fullJobs.delete(file);
+        // The editor has the copy by now. Reading it back only lets a later project take it.
+        if (recipe) await rememberFinishedCopy(ctx, media.projectId, file, recipe, signal, taken);
       } catch (error) {
         interrupted = signal.aborted;
         delete job.remainingSeconds;
@@ -223,6 +260,21 @@ class SourcePreviews {
       ...fullProxyVariants(root, [local], media.height, media.width, proxyExtOf(media)).flatMap(v => [v.file, sourceCheckpointDir(root, local, v.suffix)])];
   }
 
+  private async encodeOnce(ctx: Ctx, projectId: string, file: string, signal: AbortSignal, lifetime: AbortSignal, run: () => Promise<void>): Promise<string> {
+    while (true) {
+      signal.throwIfAborted();
+      lifetime.throwIfAborted();
+      const same = this.encoding.get(file);
+      if (same) { await same; return file; }
+      if (this.encoding.size < 2) break;
+      await Promise.race([...this.encoding.values()].map(job => job.catch(() => {})));
+    }
+    const job = ctx.track(run().finally(() => this.encoding.delete(file)), projectId);
+    this.encoding.set(file, job);
+    await job;
+    return file;
+  }
+
   /**
    * A single-track AAC preview for a sound-only recording with several audio tracks, keyed by the track Scarlet hears
    * (or all of them mixed) so playback hears the editor's choice instead of whichever track the player picks.
@@ -234,15 +286,7 @@ class SourcePreviews {
     const file = join(root, `audio-${identity.shared ?? identity.local}.mp4`);
     if ((await stat(file).catch(() => null))?.size) return file;
 
-    while (true) {
-      signal.throwIfAborted();
-      lifetime.throwIfAborted();
-      const same = this.encoding.get(file);
-      if (same) { await same; return file; }
-      if (this.encoding.size < 2) break;
-      await Promise.race([...this.encoding.values()].map(job => job.catch(() => {})));
-    }
-    const job = ctx.track((async () => {
+    return this.encodeOnce(ctx, media.projectId, file, signal, lifetime, async () => {
       await mkdir(root, { recursive: true });
       if ((await stat(file).catch(() => null))?.size) return;
       const temp = file + "." + randomUUID() + ".part.mp4";
@@ -260,10 +304,7 @@ class SourcePreviews {
       } finally {
         await rm(temp, { force: true }).catch(() => {});
       }
-    })().finally(() => this.encoding.delete(file)), media.projectId);
-    this.encoding.set(file, job);
-    await job;
-    return file;
+    });
   }
 
   async get(ctx: Ctx, media: MediaWithStatus & { projectId: string }, index: number, signal: AbortSignal): Promise<string> {
@@ -285,15 +326,7 @@ class SourcePreviews {
     if (await utimes(file, now, now).then(() => true, () => false)) return file;
 
     // Coalesce range requests from the media element and avoid encoding stale queued seeks.
-    while (true) {
-      signal.throwIfAborted();
-      lifetime.throwIfAborted();
-      const same = this.encoding.get(file);
-      if (same) { await same; return file; }
-      if (this.encoding.size < 2) break;
-      await Promise.race([...this.encoding.values()].map(job => job.catch(() => {})));
-    }
-    const job = ctx.track((async () => {
+    return this.encodeOnce(ctx, media.projectId, file, signal, lifetime, async () => {
       await mkdir(dir, { recursive: true });
       if ((await stat(file).catch(() => null))?.size) return;
       const temp = file + "." + randomUUID() + ".part.mp4";
@@ -323,10 +356,7 @@ class SourcePreviews {
         await Promise.all(files.filter(entry => entry.path !== file).slice(0, names.length - 32)
           .map(entry => rm(entry.path, { force: true }).catch(() => {})));
       }
-    })().finally(() => this.encoding.delete(file)), media.projectId);
-    this.encoding.set(file, job);
-    await job;
-    return file;
+    });
   }
 }
 
@@ -512,7 +542,9 @@ async function cacheInTurn(ctx: Ctx, id: string): Promise<boolean | "deferred"> 
 }
 
 export function recoverSourcePreviews(ctx: Ctx, projectId?: string) {
-  const requests = ctx.db.prepare(`SELECT m.id, r.worker_pid FROM source_cache_requests r JOIN media m ON m.id = r.media_id
+  if (ctx.options.prepareSourceProxies === false) return;
+  // CROSS JOIN drives from the small source_cache_requests queue without ANALYZE.
+  const requests = ctx.db.prepare(`SELECT m.id, r.worker_pid FROM source_cache_requests r CROSS JOIN media m ON m.id = r.media_id
     JOIN projects p ON p.id = m.project_id WHERE p.deleted_at IS NULL AND p.media_paused = 0
     AND (? IS NULL OR p.id = ?)`).all(projectId ?? null, projectId ?? null) as { id: string; worker_pid: number | null }[];
   prepareSourceProxies(ctx, requests.filter(r => !r.worker_pid || !engineIsAlive(ctx, r.worker_pid)).map(row => row.id), true);

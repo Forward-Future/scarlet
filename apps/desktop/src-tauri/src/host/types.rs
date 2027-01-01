@@ -386,11 +386,30 @@ pub fn pretty_tool_name(name: &str) -> String {
 /// `tool_call` is how the MCP server gives a run with brief tools (Gemini, and Ollama, LM Studio and OpenRouter through
 /// Claude Code) the tools it doesn't list on their own, so read this way the run's history says what Scarlet did. None
 /// for any other call, and for a question: the server refuses one asked through `tool_call`, so it was never asked.
+pub fn tool_failed_text(name: &str, detail: Option<&Value>) -> String {
+    let text = brief_input(detail, 400);
+    if text.is_empty() { format!("{name} failed") } else { format!("{name} failed: {text}") }
+}
+
+fn tool_call_object(value: &Value) -> Option<Value> {
+    if value.is_object() {
+        return Some(value.clone());
+    }
+    let raw = value.as_str()?.trim();
+    if !raw.starts_with('{') {
+        return None;
+    }
+    serde_json::from_str::<Value>(raw).ok().filter(Value::is_object)
+}
+
 pub fn tool_call_target(raw_name: &str, input: Option<&Value>) -> Option<(String, Value)> {
+    const NAMED: &[&str] = &["name", "Name", "tool", "Tool", "toolName", "ToolName", "tool_name"];
+    const GIVEN: &[&str] = &["arguments", "Arguments", "args", "Args", "params", "Params", "parameters", "Parameters", "input"];
     if pretty_tool_name(raw_name) != "scarlet.tool_call" {
         return None;
     }
-    let named = input?.get("name")?.as_str()?.trim().to_ascii_lowercase();
+    let map = input?.as_object()?;
+    let named = NAMED.iter().find_map(|k| map.get(*k)?.as_str().map(str::trim).filter(|s| !s.is_empty()))?.to_ascii_lowercase();
     let tool = ["mcp__scarlet__", "mcp_scarlet_", "scarlet__", "scarlet.", "scarlet/", "scarlet:"]
         .iter()
         .find_map(|prefix| named.strip_prefix(prefix))
@@ -398,7 +417,15 @@ pub fn tool_call_target(raw_name: &str, input: Option<&Value>) -> Option<(String
     if tool.is_empty() || !tool.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') || is_question_tool(Some(tool)) {
         return None;
     }
-    let arguments = input?.get("arguments").cloned().unwrap_or_else(|| Value::Object(Default::default()));
+    let arguments = GIVEN.iter()
+        .find_map(|k| map.get(*k).and_then(tool_call_object))
+        .unwrap_or_else(|| {
+            let flat: serde_json::Map<String, Value> = map.iter()
+                .filter(|(k, _)| *k != "ServerName" && !NAMED.contains(&k.as_str()) && !GIVEN.contains(&k.as_str()))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            Value::Object(flat)
+        });
     Some((tool.to_string(), arguments))
 }
 

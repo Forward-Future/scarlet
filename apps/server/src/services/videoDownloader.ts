@@ -128,11 +128,25 @@ export function stopDownloader(child: ChildProcess, platform: NodeJS.Platform = 
   next();
 }
 
+/** `limitMs`: how long one run may work. Fetching yt-dlp itself, tens of megabytes the first time, doesn't count. */
+type DownloaderRunOptions = RunOptions & { limitMs?: number };
+
+/** A run that was still at work when its time was up. A newer yt-dlp isn't looked for: the site is as likely the slow one. */
+export class DownloaderTimeout extends Error {
+  constructor(limitMs: number) { super(`it timed out after ${Math.round(limitMs / 1000)} s.`); }
+}
+
 /** One run of yt-dlp, with a temp folder of its own: one that is ended by force leaves its files there. */
-async function start(bin: string, args: string[], opts: RunOptions): Promise<Buffer> {
+async function start(bin: string, args: string[], { limitMs, ...opts }: DownloaderRunOptions): Promise<Buffer> {
   const temp = await mkdtemp(join(tmpdir(), "scarlet-yt-dlp-"));
+  const limit = limitMs === undefined ? undefined : AbortSignal.timeout(limitMs);
+  const signals = [opts.signal, limit].filter(signal => signal !== undefined);
   try {
-    return await run(bin, args, { ...opts, env: { ...(opts.env ?? process.env), TMPDIR: temp, TEMP: temp, TMP: temp }, stop: stopDownloader });
+    return await run(bin, args, { ...opts, signal: signals.length ? AbortSignal.any(signals) : undefined,
+      env: { ...(opts.env ?? process.env), TMPDIR: temp, TEMP: temp, TMP: temp }, stop: stopDownloader });
+  } catch (error) {
+    if (limit?.aborted && !opts.signal?.aborted) throw new DownloaderTimeout(limitMs!);
+    throw error;
   } finally {
     await removeTemporary(temp);
   }
@@ -286,7 +300,7 @@ export class VideoDownloader {
   }
 
   /** Run yt-dlp. A call that fails is run once more when a newer yt-dlp could be had, or another call just fetched one. */
-  async run(args: string[], opts: RunOptions = {}): Promise<Buffer> {
+  async run(args: string[], opts: DownloaderRunOptions = {}): Promise<Buffer> {
     const signal = opts.signal ?? new AbortController().signal;
     const bin = await this.path(signal);
     try {

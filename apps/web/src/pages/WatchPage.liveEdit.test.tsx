@@ -129,19 +129,24 @@ function statusPillText() {
   return container.querySelector(".monitor-status-notice")?.textContent ?? null;
 }
 
-it("keeps a CachedVideo rolling smoothly across an earlier cut, shifts the clock, and resyncs on pause", async () => {
+async function startCachedPlayback(time: number) {
   const { timeline: v1 } = setupProject("v1", 60);
   setPlaybackScope("working");
-  usePlayerStore.setState({ time: 22 });
+  usePlayerStore.setState({ time });
   await renderPreview({ cacheUrl: "http://127.0.0.1/renders/v1/file" });
-
   const el = videoEl();
-  Object.defineProperty(el, "readyState", { configurable: true, value: 4 });
+  const ready = (value: number) => Object.defineProperty(el, "readyState", { configurable: true, value });
+  ready(4);
   Object.defineProperty(el, "duration", { configurable: true, value: 60 });
   await act(async () => {
     el.dispatchEvent(new Event("loadedmetadata"));
     player.play();
   });
+  return { v1, el, ready };
+}
+
+it("keeps a CachedVideo rolling smoothly across an earlier cut, shifts the clock, and resyncs on pause", async () => {
+  const { v1, el } = await startCachedPlayback(22);
   expect(usePlayerStore.getState().playing).toBe(true);
   expect(el.paused).toBe(false);
   expect(el.currentTime).toBe(22);
@@ -182,18 +187,7 @@ it("keeps a CachedVideo rolling smoothly across an earlier cut, shifts the clock
 });
 
 it("carries on from the same place when the file has to load again after an earlier cut", async () => {
-  const { timeline: v1 } = setupProject("v1", 60);
-  setPlaybackScope("working");
-  usePlayerStore.setState({ time: 22 });
-  await renderPreview({ cacheUrl: "http://127.0.0.1/renders/v1/file" });
-  const el = videoEl();
-  const ready = (value: number) => Object.defineProperty(el, "readyState", { configurable: true, value });
-  ready(4);
-  Object.defineProperty(el, "duration", { configurable: true, value: 60 });
-  await act(async () => {
-    el.dispatchEvent(new Event("loadedmetadata"));
-    player.play();
-  });
+  const { v1, el, ready } = await startCachedPlayback(22);
   await act(async () => saveTimeline({ ...applyOps(v1, [{ op: "rippleDelete", start: 4, end: 7 }]), version: "v2" }));
   await act(async () => {
     el.currentTime = 24.5;
@@ -219,18 +213,7 @@ it("carries on from the same place when the file has to load again after an earl
 });
 
 it("keeps a CachedVideo rolling silently for an edit safely ahead, and only asks to pause right before reaching it", async () => {
-  const { timeline: v1 } = setupProject("v1", 60);
-  setPlaybackScope("working");
-  usePlayerStore.setState({ time: 10 });
-  await renderPreview({ cacheUrl: "http://127.0.0.1/renders/v1/file" });
-
-  const el = videoEl();
-  Object.defineProperty(el, "readyState", { configurable: true, value: 4 });
-  Object.defineProperty(el, "duration", { configurable: true, value: 60 });
-  await act(async () => {
-    el.dispatchEvent(new Event("loadedmetadata"));
-    player.play();
-  });
+  const { v1, el } = await startCachedPlayback(10);
 
   // Add a caption at 30..35s while watching at 10s -> applies silently with zero pause pill.
   const v2 = addCaption(v1, 30, 35, "v2");
@@ -265,18 +248,7 @@ it("keeps a CachedVideo rolling silently for an edit safely ahead, and only asks
 });
 
 it("holds back immediately on a CachedVideo when an edit touches the moment currently playing", async () => {
-  const { timeline: v1 } = setupProject("v1", 60);
-  setPlaybackScope("working");
-  usePlayerStore.setState({ time: 10 });
-  await renderPreview({ cacheUrl: "http://127.0.0.1/renders/v1/file" });
-
-  const el = videoEl();
-  Object.defineProperty(el, "readyState", { configurable: true, value: 4 });
-  Object.defineProperty(el, "duration", { configurable: true, value: 60 });
-  await act(async () => {
-    el.dispatchEvent(new Event("loadedmetadata"));
-    player.play();
-  });
+  const { v1, el } = await startCachedPlayback(10);
 
   // Caption right at 9..13s overlaps what is currently playing at 10s -> hold back!
   const v2 = addCaption(v1, 9, 13, "v2");
@@ -312,18 +284,7 @@ it("applies working-cut saves immediately without interruption while watching a 
 });
 
 it("unlocks a locked CachedVideo cleanly when seeking away from the live-shifted position", async () => {
-  const { timeline: v1 } = setupProject("v1", 60);
-  setPlaybackScope("working");
-  usePlayerStore.setState({ time: 22 });
-  await renderPreview({ cacheUrl: "http://127.0.0.1/renders/v1/file" });
-
-  const el = videoEl();
-  Object.defineProperty(el, "readyState", { configurable: true, value: 4 });
-  Object.defineProperty(el, "duration", { configurable: true, value: 60 });
-  await act(async () => {
-    el.dispatchEvent(new Event("loadedmetadata"));
-    player.play();
-  });
+  const { v1 } = await startCachedPlayback(22);
 
   const v2 = { ...applyOps(v1, [{ op: "rippleDelete", start: 4, end: 7 }]), version: "v2" };
   await act(async () => saveTimeline(v2));

@@ -61,6 +61,8 @@ export interface SegmentKeyOptions {
   previousHeldEnd?: boolean;
   /** Verify a queued job from before every section was drawn and labelled in one colour space. */
   previousSectionColor?: boolean;
+  /** Verify a queued job from before a range kept the ends of some rows (`readsRangeInRgb`). */
+  previousRangeRows?: boolean;
   /** Verify a queued job from before a recording that stands still showed what is on screen. */
   previousOnScreen?: boolean;
   /** Verify a queued job from before a moving clip's border and shadow had room on every side (`needsEdgeRoom`). */
@@ -121,6 +123,18 @@ export function usesRevisedProxyClock(project: Project, timeline: Timeline, rang
     return asset.previewClock.startPts === 0 && needed <= previewPixelHeight(asset, 480) &&
       Math.abs(framesPerChunk - Math.round(framesPerChunk)) > 1e-6 && sourceEnd > SOURCE_PREVIEW_SECONDS;
   }));
+}
+
+/**
+ * Whether a grade limited to a range finds it in a picture with transparency: a graphic's, a photo's, or one that something
+ * else changed first. FFmpeg 9 lost half of some rows of such a picture on the way, so they missed the correction. A
+ * recording graded first is read from its own samples, which were whole.
+ */
+export function readsRangeInRgb(effects: MediaClip["effects"], asset: MediaAsset | undefined): boolean {
+  const shown = effects.filter(e => e.enabled !== false && e.type !== "fromLog" && effectKind(e.type) === "video");
+  if (!shown.some(e => e.type === "grade" && e.params.qualifier)) return false;
+  const camera = asset?.kind === "video" && !asset.hasAlpha && !asset.color?.hdr && !clipLogConversion(asset.color, effects);
+  return shown.some(({ type, params }, i) => type === "grade" && !!params.qualifier && (i > 0 || !!params.matte || !camera));
 }
 
 function mediaFingerprint(asset: MediaAsset | undefined, format: SegmentKeyOptions) {
@@ -381,13 +395,14 @@ function segmentClip(clip: Clip, range: TimeRange, media: Map<string, MediaAsset
   // Two parts of a ramp can cover the same source span at different speeds along the way.
   // Both picture and sound use the speed curve on the clip's own clock.
   const rampStart = format.previousMix !== 4 && !freeze && rest.speedKeyframes?.some((k, _, keys) => k.speed !== keys[0]!.speed) ? fnum(p.local0) : undefined;
+  const sphericalStart = rest.sphericalCamera?.keyframes?.length ? fnum(p.local0) : undefined;
   const fadeStart = (duration: number) => {
     const start = Math.max(0, p.clipDur - duration);
     return duration > 0 && start <= p.local0 + p.vis + 1 / settings.fps + (beforeCounted ? 0 : 1e-6) ? fnum(start) : undefined;
   };
   return { ...input, ...(beforeCounted ? {} : keyedTimes(rest)), placement, media: mediaFingerprint(asset, format),
     seek: fnum(freeze ? sourceIn : win!.start), sourceDuration: fnum(freeze ? p.vis : win!.duration),
-    videoStart: fnum(videoStart), audioStart: fnum(audioStart), rampStart, shift: fnum(p.pos - videoStart), delaySamples: format.pictureOnly ? undefined : Math.round(p.pos * settings.sampleRate),
+    videoStart: fnum(videoStart), audioStart: fnum(audioStart), rampStart, sphericalStart, shift: fnum(p.pos - videoStart), delaySamples: format.pictureOnly ? undefined : Math.round(p.pos * settings.sampleRate),
     pictureClock, fileClock, videoFadeStart: fadeStart(rest.videoFadeOut), audioFadeStart: fadeStart(rest.audioFadeOut), frameFill, lastFrame, endSlack, trimTail, heldEnd, heldStart, pastEnd, onScreen, graphicHold, lateTail, rampAudio, revisedSound, soundContext, sampleWindow, fullPicture, colorBalance, revisedRegion, frameClock, motion, smoothTransform, edgeRoom, fromLog, pictureFadeLead, ...clipSound };
 }
 
@@ -422,6 +437,9 @@ function plannedSegmentKey(project: Project, timeline: Timeline, range: TimeRang
         .map(c => {
           const keyed = segmentClip(c, range, media, project.settings, t, timeline.tracks, o,
             legacyTransitions && c.kind !== "media" ? undefined : transitions.motions.get(c.id), useChromeCaptions);
+          // Sets just these sections apart from the ones cached with thin lines in them.
+          if (keyed && !o.previousRangeRows && t.kind === "video" && !t.hidden && c.kind === "media" &&
+            readsRangeInRgb([...c.effects, ...t.effects ?? []], media.get(c.mediaId))) return { ...keyed, rangeRows: true };
           // An export an update interrupted is checked by the key it was queued with, which said nothing of these.
           return keyed && c.kind === "caption" && useChromeCaptions && !t.hidden && !o.previousGraphicHold && !o.previousClipSound
             ? { ...keyed, ...captionFixes(c, c.style?.highlightColor ?? t.captionStyle?.highlightColor ?? timeline.captionStyle?.highlightColor) } : keyed;
@@ -485,8 +503,10 @@ export function pictureTimeline(project: Project, timeline: Timeline): Timeline 
   return { ...timeline, audioEffects: undefined, tracks };
 }
 
+export type LutStampCache = Map<string, ReturnType<typeof lutStamp> | null>;
+
 /** A LUT is an external file rather than an immutable media row. Include its current identity in cached pictures. */
-export function lutFileStamps(timeline: Timeline, mediaRoot: string, lutRoots?: readonly string[]) {
+export function lutFileStamps(timeline: Timeline, mediaRoot: string, lutRoots?: readonly string[], stamps?: LutStampCache) {
   const names = new Set<string>();
   const collect = (effects: readonly { type: string; enabled?: boolean; params: Record<string, unknown> }[] | undefined) => {
     for (const effect of effects ?? []) {
@@ -502,7 +522,12 @@ export function lutFileStamps(timeline: Timeline, mediaRoot: string, lutRoots?: 
       collect(clip.effects);
     }
   }
-  return [...names].sort().map(name => [name, lutStamp(name, { mediaRoot, lutRoots }) ?? null]);
+  return [...names].sort().map(name => {
+    if (stamps?.has(name)) return [name, stamps.get(name)!];
+    const stamp = lutStamp(name, { mediaRoot, lutRoots }) ?? null;
+    stamps?.set(name, stamp);
+    return [name, stamp];
+  });
 }
 
 /** The font file a caption's style finds for each renderer, and its identity, looked up once for a plan's sections. */
@@ -563,8 +588,9 @@ const helperLayers = ({ tracks, background }: Timeline, range: TimeRange, media:
       (ramps(clip) || nativeBlend(clip) || nativeShape(clip, media.get(clip.mediaId), motions.get(clip.id)) || usesLook([...clip.effects, ...track.effects ?? []], media.get(clip.mediaId)))))));
 
 export function segmentInfo(project: Project, timeline: Timeline, range: TimeRange, cacheDir: string, format: SegmentKeyOptions,
-  mediaRoot: string, media: Map<string, MediaAsset>, transitions: TransitionPlan, lutRoots?: readonly string[], fonts = captionFonts()): SegmentInfo {
-  const luts = lutFileStamps(timeline, mediaRoot, lutRoots);
+  mediaRoot: string, media: Map<string, MediaAsset>, transitions: TransitionPlan, lutRoots?: readonly string[], fonts = captionFonts(),
+  lutStamps?: LutStampCache): SegmentInfo {
+  const luts = lutFileStamps(timeline, mediaRoot, lutRoots, lutStamps);
   const renderer = format.captionRenderer ?? captionRendererKind();
   const faces = captionFaces(timeline, range, project.settings);
   const place = (captionRenderer: "chrome" | "drawtext") => {

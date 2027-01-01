@@ -24,7 +24,7 @@ import { apiKeyVars, cmdShellArgs, detect, findOnPath, formatAvailability, needs
 import { privateDirectory } from "./private-files.js";
 import { AgentHost } from "./host.js";
 import { killStoppedNow } from "./processTree.js";
-import { CLI_TELEMETRY_OFF, errMsg } from "./runners/spawn.js";
+import { CLI_AUTO_UPDATE_OFF, CLI_TELEMETRY_OFF, errMsg } from "./runners/spawn.js";
 
 interface Parsed {
   command: string;
@@ -107,7 +107,7 @@ async function cmdAuth(positional: string[]): Promise<void> {
   if (!bin) throw new Error(`${sign.bin} is not installed (${sign.installHint})`);
   console.log(agent === "opencode" ? "Choose a provider in OpenCode." : `Signing in to ${agent} with your ${sign.label}. A browser window will open…`);
   // An API key in the environment would make the CLI skip the subscription flow.
-  const env = { ...stripVars(process.env, apiKeyVars(agent)), ...CLI_TELEMETRY_OFF };
+  const env = { ...stripVars(process.env, apiKeyVars(agent)), ...CLI_TELEMETRY_OFF, ...CLI_AUTO_UPDATE_OFF };
   const useShell = needsCmdShell(bin);
   const code = await new Promise<number | null>((resolve) => {
     const child = spawn(useShell ? "cmd.exe" : bin, useShell ? cmdShellArgs(bin, sign.args) : sign.args, {

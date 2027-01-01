@@ -12,7 +12,7 @@ import { newId } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { badRequest, notFound } from "../errors.js";
-import { listSaved, mendSaved, readSaved, writeSaved, type SavedList } from "./savedList.js";
+import { friendlySavedName, listSaved, mendSaved, readSaved, writeSaved, type SavedList } from "./savedList.js";
 
 export const MAX_LUT_BYTES = 64 * 1024 * 1024;
 const ALLOWED_LUT_EXT = new Set([".cube", ".3dl"]);
@@ -83,18 +83,12 @@ export const readLuts = (ctx: Pick<Ctx, "paths">): SavedLut[] => readSaved(ctx, 
 export const writeLuts = (ctx: Pick<Ctx, "paths">, change: (items: SavedLut[]) => SavedLut[]) => writeSaved(ctx, LUTS, change);
 export const mendLuts = (ctx: Ctx) => mendSaved(ctx, LUTS);
 
-/** "Teal_orange-v2.cube" → "Teal orange v2". */
-function friendlyName(filename: string): string {
-  const stem = basename(filename, extname(filename)).replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
-  return stem ? stem.charAt(0).toUpperCase() + stem.slice(1) : "LUT";
-}
-
 /** Save a LUT's text for every project. The same file under the same name is the one already saved. */
 export async function importLut(ctx: Ctx, input: { filename: string; text: string; name?: string; separate?: boolean }): Promise<SavedLut> {
   const extension = extname(input.filename).toLowerCase();
   const problem = lutProblem(input.text, extension);
   if (problem) throw badRequest("bad_lut", problem);
-  const name = (input.name?.trim() || friendlyName(input.filename)).slice(0, 120);
+  const name = (input.name?.trim() || friendlySavedName(input.filename, "LUT")).slice(0, 120);
   await mendLuts(ctx);
   const same = !input.separate && readLuts(ctx).find(l => {
     const file = lutFile(ctx, l);

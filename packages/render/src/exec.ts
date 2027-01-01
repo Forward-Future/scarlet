@@ -187,6 +187,27 @@ export function outdatedMediaToolMessage(bin: string, stderr: string, platform: 
   return `The copy of ${tool} Scarlet found is too old to open videos (it’s from before 2016). ${installFfmpeg(platform)} Then restart Scarlet and try again.`;
 }
 
+const workingFfprobes = new Set<string>();
+
+/** Whether FFprobe can be started right now. Caches only a working path so installing FFmpeg works on the next try. */
+export function ffprobeAvailable(explicit?: string): boolean {
+  const bin = resolveFfprobe(explicit);
+  if (workingFfprobes.has(bin)) return true;
+  try {
+    const { error, status } = spawnSync(bin, ["-version"], { stdio: "ignore", timeout: 5_000, windowsHide: true });
+    if (!error && status === 0) {
+      workingFfprobes.add(bin);
+      return true;
+    }
+  } catch { /* fall through */ }
+  return false;
+}
+
+/** Plain message when FFprobe is missing, matching `outdatedMediaToolMessage` without exposing filesystem paths. */
+export function missingFfprobeMessage(platform: NodeJS.Platform = process.platform): string {
+  return `FFprobe is not installed, so Scarlet can’t read uploaded media. ${installFfmpeg(platform)} Then restart Scarlet and try again.`;
+}
+
 /** How to install the FFmpeg Scarlet supports on this platform, as one sentence. */
 function installFfmpeg(platform: NodeJS.Platform = process.platform): string {
   return platform === "win32" || platform === "darwin"
@@ -788,16 +809,19 @@ export const ffmpegFilters = cachedPerBinary((bin) =>
 );
 
 /**
- * Whether this ffmpeg build can draw text. A build that can't be asked counts as able, so whatever stops it from
+ * Whether this ffmpeg build has a filter. A build that can't be asked counts as able, so whatever stops it from
  * running is the error the render reports. So does a list Scarlet couldn't read a filter from, so a change in how a
- * later FFmpeg prints it never blocks captions on a build that has them.
+ * later FFmpeg prints it never blocks a feature on a build that has it.
  */
-export async function hasDrawtext(ffmpegPath?: string): Promise<boolean> {
+export async function hasFilter(name: string, ffmpegPath?: string): Promise<boolean> {
   try {
     const filters = await ffmpegFilters(ffmpegPath);
-    return filters.size === 0 || filters.has("drawtext");
+    return filters.size === 0 || filters.has(name);
   } catch { return true; }
 }
+
+/** Whether this ffmpeg build can draw text. */
+export function hasDrawtext(ffmpegPath?: string): Promise<boolean> { return hasFilter("drawtext", ffmpegPath); }
 
 const readColorAgreement = cachedPerBinary(async bin => {
   const { stdout } = await runCapture(bin, ["-hide_banner", "-h", "filter=format"], { signal: AbortSignal.timeout(ANSWER_MS) });

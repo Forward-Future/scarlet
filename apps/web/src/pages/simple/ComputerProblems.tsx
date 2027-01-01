@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import type { ResourcePressure } from "@scarlet/shared";
 import { Icon } from "../../components/ui/primitives";
 import { activeDevice } from "../../lib/client";
 import { fmtBytes, plural } from "../../lib/format";
@@ -6,6 +7,13 @@ import { cachedComputer } from "../../lib/linkedDevices";
 import { isRunningTranscriptionTask } from "../../lib/transcriptionProgress";
 import { useProjectStore } from "../../stores/project";
 import { HeaderNotice, type NoticeSection } from "./HeaderNotice";
+
+type MemoryUsage = NonNullable<ResourcePressure["memoryUsage"]>;
+interface MemoryEpisode {
+  level: "low" | "critical";
+  memoryUsage?: MemoryUsage;
+  releasedIdleHelpers?: true;
+}
 
 /** A different project or computer starts with its own readings and a closed panel. */
 export function ComputerProblems() {
@@ -18,6 +26,13 @@ function memorySize(bytes: number) {
   return gb < 1 ? `${Math.max(1, Math.round(gb * 1024))} MB` : `${Number(gb.toFixed(1))} GB`;
 }
 
+function formatMemoryBreakdown({ scarletBytes, totalBytes }: MemoryUsage) {
+  const percent = Math.round(100 * scarletBytes / totalBytes);
+  const total = memorySize(totalBytes);
+  const share = percent ? `${percent}% of ${total}` : `under 1% of ${total}`;
+  return { used: memorySize(scarletBytes), share };
+}
+
 function ComputerPressure() {
   const resources = useProjectStore(s => s.current?.resources);
   const waiting = useProjectStore(s => !!s.current?.resources && !s.current.project.mediaPaused && s.current.tasks.some(task =>
@@ -26,6 +41,8 @@ function ComputerPressure() {
   const { disk, memory, memoryUsage, releasedIdleHelpers, processor, graphics } = resources ?? {};
   // Smooth only the indicator. Admission, progress and thumbnail retries use every reading.
   const [low, setLow] = useState(false);
+  // Keep what happened during the shortage until the lingering recovery notice clears, since the engine drops these fields on recovery.
+  const [episode, setEpisode] = useState<MemoryEpisode>();
   useEffect(() => {
     if (memory === "critical") {
       setLow(true);
@@ -35,6 +52,20 @@ function ComputerPressure() {
     const timer = setTimeout(() => setLow(!!memory), memory ? 8_000 : 15_000);
     return () => clearTimeout(timer);
   }, [memory, low]);
+  useEffect(() => {
+    if (memory) {
+      setEpisode(prev => {
+        const level = prev?.level === "critical" || memory === "critical" ? "critical" : "low";
+        const usage = !memoryUsage ? prev?.memoryUsage
+          : !prev?.memoryUsage || memoryUsage.scarletBytes >= prev.memoryUsage.scarletBytes ? memoryUsage : prev.memoryUsage;
+        const released = prev?.releasedIdleHelpers || releasedIdleHelpers;
+        if (prev && prev.level === level && prev.memoryUsage === usage && prev.releasedIdleHelpers === released) return prev;
+        return { level, ...(usage && { memoryUsage: usage }), ...(released && { releasedIdleHelpers: released }) };
+      });
+      return;
+    }
+    if (!low) setEpisode(undefined);
+  }, [memory, memoryUsage, releasedIdleHelpers, low]);
   const showMemory = low || memory === "critical";
   if (!showMemory && !disk && !processor && !graphics) return null;
 
@@ -50,15 +81,20 @@ function ComputerPressure() {
   const computer = activeDevice ? cachedComputer(activeDevice).name : "This computer";
   const resumeLine = waiting ? "Transcription will resume automatically." : "Waiting jobs will resume automatically.";
 
-  const memoryBreakdown = memoryActive && memoryUsage ? (() => {
-    const { scarletBytes, totalBytes } = memoryUsage;
-    const percent = Math.round(100 * scarletBytes / totalBytes);
-    const total = memorySize(totalBytes);
-    const share = percent ? `${percent}% of ${total}` : `under 1% of ${total}`;
-    return { used: memorySize(scarletBytes), share };
-  })() : undefined;
+  const memoryBreakdown = memoryActive && memoryUsage ? formatMemoryBreakdown(memoryUsage) : undefined;
   const memoryShare = memoryBreakdown && `about ${memoryBreakdown.used} (${memoryBreakdown.share})`;
   const memoryShareFull = memoryBreakdown && `about ${memoryBreakdown.used} of memory (${memoryBreakdown.share})`;
+  const recoveredLevel = episode?.level === "critical" ? "critically low" : "low";
+  const recoveredBreakdown = memoryRecovered && episode?.memoryUsage ? formatMemoryBreakdown(episode.memoryUsage) : undefined;
+  const recoveredShare = recoveredBreakdown && `about ${recoveredBreakdown.used} (${recoveredBreakdown.share})`;
+  const recoveredFreedHelpers = memoryRecovered && !!episode?.releasedIdleHelpers;
+  const recoveredNote = memoryRecovered ? (() => {
+    const base = `Memory is back to normal after running ${recoveredLevel}.`;
+    if (recoveredShare && recoveredFreedHelpers) return `${base} Scarlet was using ${recoveredShare} and closed idle helpers.`;
+    if (recoveredShare) return `${base} Scarlet was using ${recoveredShare}.`;
+    if (recoveredFreedHelpers) return `${base} Scarlet closed idle helpers to free memory.`;
+    return base;
+  })() : undefined;
   const processorShare = processor?.scarletPercent !== undefined
     ? processor.scarletPercent ? `about ${processor.scarletPercent}%` : "under 5%"
     : undefined;
@@ -116,7 +152,7 @@ function ComputerPressure() {
       sections.push({ title: "Graphics chip overloaded", body });
     }
     const footer: string[] = [];
-    if (memoryRecovered) footer.push("Memory is back to normal.");
+    if (recoveredNote) footer.push(recoveredNote);
     if (limiting) footer.push("Background tasks are slowed down.");
     if (sharedCloseApps) footer.push("Close unused apps if things feel slow.");
     if (critical) footer.push(resumeLine);
@@ -131,7 +167,7 @@ function ComputerPressure() {
   if (disk && diskAdvice) {
     heading = "Low disk space";
     subtitle = `${computer} · ${fmtBytes(disk.freeBytes)} free`;
-    if (memoryRecovered) advice.push("Memory is back to normal.");
+    if (recoveredNote) advice.push(recoveredNote);
     advice.push(diskAdvice);
     if (critical) advice.push(resumeLine);
   } else if (memoryActive) {
@@ -147,21 +183,26 @@ function ComputerPressure() {
     heading = "Processor overloaded";
     if (processorShare && !ownWork) {
       advice.push(`Other apps are using most of the processor. Scarlet is only using ${processorShare}.`);
-      if (memoryRecovered) advice.push("Memory is back to normal.");
+      if (recoveredNote) advice.push(recoveredNote);
       advice.push("Background tasks are slowed down. Close unused apps if things feel slow.");
     } else {
       advice.push(processorShare
         ? `Scarlet is using ${processorShare} of the processor and slowing down background tasks.`
         : "Scarlet is slowing down background tasks for now.");
-      if (memoryRecovered) advice.push("Memory is back to normal.");
+      if (recoveredNote) advice.push(recoveredNote);
       advice.push(ownWork ? "This clears on its own once current work finishes." : "Close unused apps if things feel slow.");
     }
   } else if (graphics) {
     heading = "Graphics chip overloaded";
     advice.push("Scarlet is slowing down background tasks for now.");
-    if (memoryRecovered) advice.push("Memory is back to normal.");
+    if (recoveredNote) advice.push(recoveredNote);
     advice.push("Close unused apps if things feel slow.");
   } else {
+    const reason = `Memory ran ${recoveredLevel}`;
+    if (recoveredShare && recoveredFreedHelpers) advice.push(`${reason}. Scarlet was using ${recoveredShare} and closed idle helpers to free memory.`);
+    else if (recoveredShare) advice.push(`${reason}. Scarlet was using ${recoveredShare} and slowed down background tasks.`);
+    else if (recoveredFreedHelpers) advice.push(`${reason}. Scarlet closed idle helpers to free memory.`);
+    else advice.push(`${reason}, so Scarlet slowed down background tasks.`);
     advice.push("This warning will clear shortly.");
   }
 

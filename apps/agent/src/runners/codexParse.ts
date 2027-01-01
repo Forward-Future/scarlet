@@ -2,7 +2,7 @@
  * Codex's event stream, as `codex exec --json` writes it and the App Server's notifications are turned into it, and
  * the result a Codex run ends with.
  */
-import { briefInput, COMPACTED, COMPACTING, isAuthError, isQuestionTool, nextPlanEvent, questionText, toolCallTarget, type RunAgentResult, type RunnerEvent } from "./types.js";
+import { briefInput, COMPACTED, COMPACTING, isAuthError, isQuestionTool, nextPlanEvent, questionText, toolCallTarget, toolFailedText, type RunAgentResult, type RunnerEvent } from "./types.js";
 import { holdQuestion, settleQuestion, type QuestionCallState } from "./questionCalls.js";
 import { asRecord, earlyResult, exitError, jsonLine, tailSummary, type SpawnOutcome } from "./spawn.js";
 import { addUsage, codexUsage, usageWithModel } from "./usage.js";
@@ -120,12 +120,12 @@ export function parseCodexEvent(msg: Record<string, unknown>, st: CodexParseStat
               const refused = item.status === "failed" || Boolean(item.error) || asRecord(item.result)?.isError === true;
               const posted = settleQuestion(st, item.id, refused);
               if (posted !== undefined) events.push({ type: "question", text: posted, data: { tool: rawName, itemId: item.id } });
-              else if (refused) events.push({ type: "error", text: `${rawName} failed: ${briefInput(item.error ?? item.result, 400)}` });
+              else if (refused) events.push({ type: "error", text: toolFailedText(rawName, item.error ?? item.result) });
             }
           } else if (type === "item.started") {
             events.push({ type: "tool", text: `${name} ${briefInput(args)}`.trim(), data: { tool: name, input: args, itemId: item.id } });
           } else if (completed && (item.status === "failed" || item.error)) {
-            events.push({ type: "error", text: `${name} failed: ${briefInput(item.error ?? item.result, 400)}` });
+            events.push({ type: "error", text: toolFailedText(name, item.error ?? item.result) });
           }
           break;
         }

@@ -1,3 +1,4 @@
+import { availableParallelism, endianness } from "node:os";
 import { describe, expect, it } from "vitest";
 import { resolveFfmpeg, runCapture } from "./index.js";
 import { applyJoinOverlays, applyLayerMotions, type TransitionMotion } from "./transitions.js";
@@ -32,19 +33,39 @@ const steps: [string, Partial<TransitionMotion>, string][] = [
 ];
 const motion = (m: Partial<TransitionMotion>): TransitionMotion => ({ start, end, type: "dissolve", role: "in", direction: "left", color: "#000000", ...m });
 
-/** The pictures of a recipe that takes `[in]` and leaves its result in `[out]`. */
-async function pictures(source: string, recipe: string, format: string) {
-  const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", "-filter_complex", `${source}[in];${recipe}`, "-map", "[out]", "-fps_mode", "passthrough",
-    "-pix_fmt", format, "-f", "rawvideo", "-"]);
-  const bytes = Buffer.from(stdout);
-  return format.endsWith("10le") ? Array.from({ length: bytes.length / 2 }, (_, i) => bytes.readUInt16LE(2 * i) / 4) : bytes;
+const maxParallel = Math.max(2, Math.min(4, availableParallelism()));
+const littleEndian = endianness() === "LE";
+let running = 0;
+const waiting: Array<() => void> = [];
+async function withSlot<T>(task: () => Promise<T>): Promise<T> {
+  if (running >= maxParallel) await new Promise<void>(resolve => { waiting.push(resolve); });
+  running++;
+  try {
+    return await task();
+  } finally {
+    running--;
+    waiting.shift()?.();
+  }
+}
+
+/** The pictures of a recipe that takes `[in]` and leaves its result in `[out]`. Ten-bit samples stay scaled by 4 to avoid copying into a JS array. */
+function pictures(source: string, recipe: string, format: string) {
+  return withSlot(async () => {
+    const { stdout } = await runCapture(resolveFfmpeg(), ["-v", "error", "-filter_complex", `${source}[in];${recipe}`, "-map", "[out]", "-fps_mode", "passthrough",
+      "-pix_fmt", format, "-f", "rawvideo", "-"]);
+    if (!format.endsWith("10le")) return stdout;
+    const count = stdout.byteLength / 2;
+    if (littleEndian) return stdout.byteOffset % 2 === 0 ? new Uint16Array(stdout.buffer, stdout.byteOffset, count) : new Uint16Array(Uint8Array.from(stdout).buffer);
+    return Uint16Array.from({ length: count }, (_, i) => stdout.readUInt16LE(2 * i));
+  });
 }
 /** How far two of them are apart on average, in 256ths of the way from black to white, and how much of them is more than four away. */
-function apart(a: ArrayLike<number>, b: ArrayLike<number>) {
+function apart(a: ArrayLike<number>, b: ArrayLike<number>, divisor = 1) {
   expect(b.length).toBe(a.length);
   let sum = 0, far = 0;
-  for (let i = 0; i < a.length; i++) { const d = Math.abs(a[i]! - b[i]!); sum += d; if (d > 4) far++; }
-  return { average: sum / a.length, far: far / a.length };
+  const limit = 4 * divisor;
+  for (let i = 0; i < a.length; i++) { const d = Math.abs(a[i]! - b[i]!); sum += d; if (d > limit) far++; }
+  return { average: sum / (a.length * divisor), far: far / a.length };
 }
 let label = 0;
 const names = (prefix: string) => `[${prefix}${label++}]`;
@@ -57,13 +78,18 @@ const source = (format: string, top: number) => {
 
 describe("the steps of a transition", () => {
   for (const deep of [false, true]) {
-    const format = deep ? "yuva420p10le" : "yuva420p", full = deep ? "yuva444p10le" : "yuva444p", layer = source(format, deep ? 1023 : 255);
+    const format = deep ? "yuva420p10le" : "yuva420p", full = deep ? "yuva444p10le" : "yuva444p", layer = source(format, deep ? 1023 : 255), divisor = deep ? 4 : 1;
     it.each(steps)(`draw a ${deep ? "ten-bit " : ""}%s as its formula does`, async (name, change, formula) => {
-      const expected = await pictures(layer, `[in]format=${full},${formula},format=${format}[out]`, format);
-      for (const size of [{ width: W, height: H }, undefined]) {
+      const variants = ([{ width: W, height: H }, undefined] as const).map(size => {
         const lines: string[] = [], last = applyLayerMotions("[in]", [motion(change)], W, H, c => c, names, lines, undefined, deep, size);
-        const recipe = lines.join(";");
-        const { average, far } = apart(expected, await pictures(layer, `${recipe};${last}format=${format}[out]`, format));
+        return { size, lines, last, recipe: lines.join(";") };
+      });
+      const [expected, ...actuals] = await Promise.all([
+        pictures(layer, `[in]format=${full},${formula},format=${format}[out]`, format),
+        ...variants.map(({ recipe, last }) => pictures(layer, `${recipe};${last}format=${format}[out]`, format)),
+      ]);
+      for (const [i, { size, lines, recipe }] of variants.entries()) {
+        const { average, far } = apart(expected!, actuals[i]!, divisor);
         expect(average, size ? "in its own size" : "in any size").toBeLessThan(0.9);
         expect(far).toBeLessThan(0.01);
         // Nothing but a few pixels goes through a formula, and what is blurred much is smaller. Only for zooming out a layer needs a certain size for that.
@@ -82,9 +108,12 @@ describe("the steps of a transition", () => {
       const [r, g, b] = type === "light" ? [`${level(255)}*${bell}*exp(-3.6*${away})`, `${level(204)}*${bell}*exp(-4.6*${away})`, `${level(118)}*${bell}*exp(-6.8*${away})`]
         : [[.92, .35], [.42, .58], [.10, .42]].map(([wide, narrow]) => `${level(255)}*${bell}*(${wide}*${halo}+${narrow}*${core})`);
       const back = deep ? "scale=out_color_matrix=bt2020:out_range=tv" : "scale=out_color_matrix=bt709:out_range=tv", when = "enable='gte(t,0.199)*lt(t,0.699)'";
-      const expected = await pictures(canvas, `[in]format=${deep ? "gbrp10le" : "gbrp"},split=2[a][b];[b]geq=r=${clip(r!)}:g=${clip(g!)}:b=${clip(b!)}:${when}[c];[a][c]blend=all_mode=screen:${when},${back},format=${plain}[out]`, plain);
       const lines: string[] = [], last = applyJoinOverlays("[in]", [motion({ type })], W, H, names, lines, undefined, deep);
-      const { average, far } = apart(expected, await pictures(canvas, `${lines.join(";")};${last}format=${plain}[out]`, plain));
+      const [expected, actual] = await Promise.all([
+        pictures(canvas, `[in]format=${deep ? "gbrp10le" : "gbrp"},split=2[a][b];[b]geq=r=${clip(r!)}:g=${clip(g!)}:b=${clip(b!)}:${when}[c];[a][c]blend=all_mode=screen:${when},${back},format=${plain}[out]`, plain),
+        pictures(canvas, `${lines.join(";")};${last}format=${plain}[out]`, plain),
+      ]);
+      const { average, far } = apart(expected, actual, divisor);
       expect(average).toBeLessThan(0.5);
       expect(far).toBeLessThan(0.001);
     }, 180_000);
@@ -92,20 +121,32 @@ describe("the steps of a transition", () => {
 
   it("leave no line where a picture that zooms out meets its mirror image", async () => {
     // Colours at half size can only be placed at every other pixel, and half of all sizes can't be divided by four.
-    for (const [width, height] of [[426, 240], [854, 480], [270, 480], [216, 270], [640, 360]] as const) for (const deep of [false, true]) {
+    const sizes = [[426, 240], [854, 480], [270, 480], [216, 270], [640, 360]] as const;
+    const cases = sizes.flatMap(([width, height]) => ([false, true] as const).map(deep => {
       const lines: string[] = [], last = applyLayerMotions("[in]", [motion({ type: "zoom", role: "out", direction: "out" })], width, height, c => c, names, lines, undefined, deep, { width, height });
-      const solid = await pictures(`color=white:s=${width}x${height}:r=${fps}:d=0.9,format=${deep ? "yuva420p10le" : "yuva420p"}`, `${lines.join(";")};${last}extractplanes=y[out]`, deep ? "gray10le" : "gray");
-      expect(Array.from(solid).reduce((least, value) => Math.min(least, value)), `${width}x${height}`).toBeGreaterThan(233);
+      return { width, height, deep, lines, last };
+    }));
+    const solids = await Promise.all(cases.map(({ width, height, deep, lines, last }) =>
+      pictures(`color=white:s=${width}x${height}:r=${fps}:d=0.9,format=${deep ? "yuva420p10le" : "yuva420p"}`, `${lines.join(";")};${last}extractplanes=y[out]`, deep ? "gray10le" : "gray")));
+    for (const [i, { width, height, deep }] of cases.entries()) {
+      const solid = solids[i]!;
+      let least = Infinity;
+      for (let j = 0; j < solid.length; j++) if (solid[j]! < least) least = solid[j]!;
+      expect(least / (deep ? 4 : 1), `${width}x${height}`).toBeGreaterThan(233);
     }
   }, 60_000);
 
   it("give an opaque picture the very values of the formula, on any clock", async () => {
     // A phone's clock, whole milliseconds, one that counts frames, a millionth, and ten million ticks a second.
-    for (const clock of ["1/600", "1/1000", "1001/30000", "1/1000000", "1/10000000"]) {
+    const clocks = ["1/600", "1/1000", "1001/30000", "1/1000000", "1/10000000"];
+    const pairs = await Promise.all(clocks.map(clock => {
       const layer = `color=white:s=64x64:r=30000/1001:d=1,format=yuva420p,settb=${clock}`, lines: string[] = [];
       const last = applyLayerMotions("[in]", [motion({})], W, H, c => c, names, lines);
-      expect(await pictures(layer, `${lines.join(";")};${last}alphaextract[out]`, "gray"))
-        .toEqual(await pictures(layer, `[in]format=yuva444p,${alpha(smooth)},alphaextract[out]`, "gray"));
-    }
+      return Promise.all([
+        pictures(layer, `${lines.join(";")};${last}alphaextract[out]`, "gray"),
+        pictures(layer, `[in]format=yuva444p,${alpha(smooth)},alphaextract[out]`, "gray"),
+      ]);
+    }));
+    for (const [actual, expected] of pairs) expect(actual).toEqual(expected);
   }, 60_000);
 });

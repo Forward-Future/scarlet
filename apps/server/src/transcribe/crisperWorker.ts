@@ -10,7 +10,8 @@
  *
  * A Mac with room for two models (`secondCrisperFits`) can have a second worker while the first is busy. On an M3 Ultra
  * 16 minutes of speech took 67 s in one and 38 s in two, with the same words (2026-12-16). It is only ever a head
- * start: a reading it can't do goes back to the first, next in line, as if the second had never had it. It is started
+ * start: a reading it can't do goes back to the first, next in line, as if the second had never had it, or fails for a
+ * reader that has it queued elsewhere (`ahead: "second"`, a pass's first page). It is started
  * only to read ahead, since loading its model takes about ten seconds, gets no work while the editor is active, and
  * stops ten seconds after its last reading so its 5 GB go back.
  */
@@ -34,9 +35,10 @@ export interface CrisperRequest {
   progress: boolean;
   /**
    * Read before its turn, while what comes before it is still being read: everything else that waits goes first, and
-   * there is enough of it to start a second worker for.
+   * there is enough of it to start a second worker for. `"second"`: only the second worker reads it, before other
+   * readings ahead, and it fails when that worker can't. It is never the first's, whose reader has it queued elsewhere.
    */
-  ahead?: boolean;
+  ahead?: boolean | "second";
   signal?: AbortSignal;
   /** Each line the adapter writes to stderr while it reads this request. */
   onStderrLine?: (line: string) => void;
@@ -105,7 +107,7 @@ let aside: ReturnType<typeof setTimeout> | undefined;
 /** How many times running it couldn't. */
 let givenBack = 0;
 
-function lines(stream: Readable, each: (line: string) => void) {
+export function lines(stream: Readable, each: (line: string) => void) {
   let rest = "";
   stream.on("data", (data: Buffer) => {
     rest += data.toString("utf8");
@@ -122,7 +124,7 @@ function lines(stream: Readable, each: (line: string) => void) {
   });
 }
 
-const tail = (errors: string) => errors.trim().split("\n").slice(-6).join("\n");
+export const tail = (errors: string) => errors.trim().split("\n").slice(-6).join("\n");
 
 function start(seat: Seat, request: CrisperRequest, key: string): Worker {
   const { binary, args } = request;
@@ -283,9 +285,12 @@ function giveBack(why?: string) {
   if (!job) return;
   clearTimeout(job.patience);
   job.cancel?.();
-  job.waiting = job.replied = job.stderrEnded = undefined;
-  job.givenBack = true;
-  enqueue(job, 0);
+  if (job.request.ahead === "second") job.reject(new Error("The second CrisperWhisper worker couldn't read this."));
+  else {
+    job.waiting = job.replied = job.stderrEnded = undefined;
+    job.givenBack = true;
+    enqueue(job, 0);
+  }
   pump();
 }
 
@@ -332,8 +337,8 @@ function pump() {
   if (!first.current) {
     // The first is free before the second has its memory: it reads that one, as it would have.
     if (second.current?.waiting && !second.current.request.signal?.aborted) return giveBack("stopped once the first could read instead");
-    const job = queue.shift();
-    if (job) give(first, job);
+    const at = queue.findIndex(waiting => waiting.request.ahead !== "second");
+    if (at >= 0) give(first, queue.splice(at, 1)[0]!);
   }
   const ahead = forSecond();
   if (ahead) give(second, ahead);
@@ -378,7 +383,8 @@ export const crisperWorker = {
     if (signal?.aborted) return Promise.reject(signal.reason);
     return new Promise<void>((resolve, reject) => {
       const job: Job = { id: next++, key: [request.binary, ...request.args].join("\0"), request, resolve, reject, background: editorFirst.current() };
-      const before = request.ahead ? -1 : queue.findIndex(other => other.request.ahead && !other.givenBack);
+      const before = request.ahead === true ? -1
+        : queue.findIndex(other => (request.ahead ? other.request.ahead === true : other.request.ahead) && !other.givenBack);
       enqueue(job, before < 0 ? queue.length : before);
       pump();
     });

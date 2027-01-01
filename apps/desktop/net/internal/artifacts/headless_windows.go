@@ -325,6 +325,14 @@ func renameNoReplace(hFile, hDir syscall.Handle, name string) uint32 {
 }
 
 func openRootDir(root string, writable, shareDelete bool) (syscall.Handle, syscall.ByHandleFileInformation, error) {
+	var extra uint32
+	if writable {
+		extra = fileAddFile
+	}
+	return openRootDirWithAccess(root, extra, shareDelete)
+}
+
+func openRootDirWithAccess(root string, extra uint32, shareDelete bool) (syscall.Handle, syscall.ByHandleFileInformation, error) {
 	var info syscall.ByHandleFileInformation
 	if !filepath.IsAbs(root) {
 		return syscall.InvalidHandle, info, &headlessErr{code: "invalid"}
@@ -333,10 +341,7 @@ func openRootDir(root string, writable, shareDelete bool) (syscall.Handle, sysca
 	if err != nil {
 		return syscall.InvalidHandle, info, &headlessErr{code: "invalid"}
 	}
-	access := uint32(fileReadAttributes | fileListDirectory | rightSynchronize)
-	if writable {
-		access |= fileAddFile
-	}
+	access := fileReadAttributes | fileListDirectory | rightSynchronize | extra
 	share := uint32(shareReadWrite)
 	if shareDelete {
 		share = shareAll
@@ -517,6 +522,34 @@ func startCommands(in io.Reader) (context.Context, <-chan headlessCmd) {
 	return ctx, cmds
 }
 
+// awaitFirstCommand starts reading commands from in and waits for the first one.
+// It handles EOF, close, and abort directly and returns a nil command when done.
+func awaitFirstCommand(in io.Reader, out io.Writer) (context.Context, <-chan headlessCmd, *headlessCmd, error) {
+	ctx, cmds := startCommands(in)
+	var cmd headlessCmd
+	select {
+	case c, ok := <-cmds:
+		if !ok {
+			return nil, nil, nil, nil
+		}
+		cmd = c
+	case <-ctx.Done():
+		select {
+		case c := <-cmds:
+			cmd = c
+		default:
+			return nil, nil, nil, nil
+		}
+	}
+	if cmd.Op == "close" {
+		return nil, nil, nil, writeOK(out, headlessReply{})
+	}
+	if cmd.Op == "abort" {
+		return nil, nil, nil, writeErr(out, "aborted")
+	}
+	return ctx, cmds, &cmd, nil
+}
+
 func waitForSpace(ctx context.Context, cmds <-chan headlessCmd, out io.Writer, remaining int64) error {
 	if ctx.Err() != nil {
 		return &headlessErr{code: "aborted"}
@@ -644,6 +677,14 @@ func runHeadless(args []string, in io.Reader, out io.Writer) error {
 		return writeErr(out, "invalid")
 	}
 	switch args[0] {
+	case "verify-library":
+		if len(args) != 2 {
+			return writeErr(out, "invalid")
+		}
+		if err := verifyLibrary(args[1]); err != nil {
+			return writeErr(out, errCode(err))
+		}
+		return writeOK(out, headlessReply{})
 	case "inspect-dir":
 		if len(args) < 2 || len(args) > 3 || (len(args) == 3 && args[2] != "writable") {
 			return writeErr(out, "invalid")
@@ -695,27 +736,9 @@ func runHeadless(args []string, in io.Reader, out io.Writer) error {
 		if err := writeOK(out, headlessReply{Size: &size}); err != nil {
 			return nil
 		}
-		ctx, cmds := startCommands(in)
-		var cmd headlessCmd
-		select {
-		case c, ok := <-cmds:
-			if !ok {
-				return nil
-			}
-			cmd = c
-		case <-ctx.Done():
-			select {
-			case c := <-cmds:
-				cmd = c
-			default:
-				return nil
-			}
-		}
-		if cmd.Op == "close" {
-			return writeOK(out, headlessReply{})
-		}
-		if cmd.Op == "abort" {
-			return writeErr(out, "aborted")
+		ctx, cmds, cmd, err := awaitFirstCommand(in, out)
+		if cmd == nil {
+			return err
 		}
 		if cmd.Op != "copy" || !filepath.IsAbs(cmd.Dest) {
 			return writeErr(out, "invalid")
@@ -815,27 +838,9 @@ func runHeadless(args []string, in io.Reader, out io.Writer) error {
 		if err := writeOK(out, headlessReply{}); err != nil {
 			return nil
 		}
-		ctx, cmds := startCommands(in)
-		var cmd headlessCmd
-		select {
-		case c, ok := <-cmds:
-			if !ok {
-				return nil
-			}
-			cmd = c
-		case <-ctx.Done():
-			select {
-			case c := <-cmds:
-				cmd = c
-			default:
-				return nil
-			}
-		}
-		if cmd.Op == "close" {
-			return writeOK(out, headlessReply{})
-		}
-		if cmd.Op == "abort" {
-			return writeErr(out, "aborted")
+		ctx, cmds, cmd, err := awaitFirstCommand(in, out)
+		if cmd == nil {
+			return err
 		}
 		if cmd.Op != "publish" || !filepath.IsAbs(cmd.Source) {
 			return writeErr(out, "invalid")

@@ -49,6 +49,7 @@ export interface AllowedVideoFolderRoot {
 
 const registries = new WeakMap<Ctx, Map<string, FolderVideoRecord>>();
 const metaTablesReady = new WeakSet<Ctx>();
+const metaTableExists = new WeakSet<Ctx>();
 
 function registryFor(ctx: Ctx): Map<string, FolderVideoRecord> {
   let map = registries.get(ctx);
@@ -57,7 +58,12 @@ function registryFor(ctx: Ctx): Map<string, FolderVideoRecord> {
 }
 
 export function hasFolderMetaTable(ctx: Ctx): boolean {
-  return Boolean(ctx.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'folder_video_meta'").get());
+  if (metaTablesReady.has(ctx) || metaTableExists.has(ctx)) return true;
+  const exists = Boolean(ctx.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'folder_video_meta'").get());
+  // Only cache presence so a table created later on the same context is still seen, and keep
+  // `metaTablesReady` separate so `ensureMetaTable` still runs legacy column migrations.
+  if (exists) metaTableExists.add(ctx);
+  return exists;
 }
 
 function ensureMetaTable(ctx: Ctx) {
@@ -479,9 +485,14 @@ async function indexedTransfers(ctx: Ctx, root: AllowedVideoFolderRoot, signal: 
   return records;
 }
 
+function mayBeVideoName(name: string): boolean {
+  const ext = extname(name).toLowerCase();
+  return VIDEO_EXTENSIONS.has(ext) || ext === ".ts";
+}
+
 async function scanRoot(ctx: Ctx, root: AllowedVideoFolderRoot, libraryReal: string, signal: AbortSignal, onError: FolderReadError) {
   const records: FolderVideoRecord[] = [];
-  for await (const { name, realPath, info } of scanVideoFolder(root.realPath, libraryReal, signal, onError)) {
+  for await (const { name, realPath, info } of scanVideoFolder(root.realPath, libraryReal, signal, onError, mayBeVideoName)) {
     signal.throwIfAborted();
     if (!(await isVideoFile(realPath, error => onError(error, true)))) continue;
     signal.throwIfAborted();

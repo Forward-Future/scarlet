@@ -14,7 +14,7 @@ import { LocalWhisperModel } from "./localModel.js";
 import { audioWorker } from "./audioWorker.js";
 import { EmissionFile } from "./emissions.js";
 import { readAcousticWindow, readCachedAcousticWords } from "./acousticWords.js";
-import { alignsLanguage, alignTranscript, alignWords, pcmWavHeader, WordAligner, type AlignmentCheckpoint, type AlignRequest } from "./wordAlign.js";
+import { alignsLanguage, alignTranscript, alignWords, openWav, pcmWavHeader, soundRuns, WordAligner, type AlignmentCheckpoint, type AlignRequest } from "./wordAlign.js";
 
 const letters = "ETAONIHSRDLUMWCFGYPBVK'XJQZ";
 const id = (ch: string) => ch === "_" ? 0 : ch === "|" ? SEPARATOR : 5 + letters.indexOf(ch);
@@ -617,6 +617,55 @@ describe("transcript alignment", () => {
     expect([hello, friend].map(w => [w!.start, w!.end])).toEqual([[0, 0.4], [3, 3.4]]);
     expect(there!.start).toBe(0.4);
     expect(there!.end).toBeLessThan(0.7);
+  });
+
+  describe("measuring where a long gap sounds", () => {
+    /** Tones over silence, long enough for three voice windows from 0.5 s: 0.5-60.5, 60.5-120.5 and 120.5-150 s. */
+    const tones = [[10, 11], [60.2, 60.9], [120.4, 120.6], [149, 149.5]] as const;
+    async function longGap() {
+      const file = join(dir, "long.wav"), pcm = new Int16Array(150 * SAMPLE_RATE);
+      for (const [from, to] of tones) for (let i = Math.round(from * SAMPLE_RATE); i < to * SAMPLE_RATE; i++) pcm[i] = Math.round(12000 * Math.sin(2 * Math.PI * 220 * i / SAMPLE_RATE));
+      await writeFile(file, Buffer.concat([pcmWavHeader(pcm.byteLength), Buffer.from(pcm.buffer)]));
+      return openWav(file);
+    }
+
+    it("reads a minute at a time, lets the engine work between, and keeps sound across a window's edge whole", async () => {
+      const audio = await longGap();
+      // How often the event loop had turned as each window was read.
+      let turns = 0, ticking = true;
+      const tick = () => { turns++; if (ticking) setImmediate(tick); };
+      setImmediate(tick);
+      const reads: Array<{ seconds: number; turns: number }> = [];
+      try {
+        const runs = await soundRuns({ samples: audio.samples, read: (from, to) => {
+          reads.push({ seconds: (to - from) / SAMPLE_RATE, turns });
+          return audio.read(from, to);
+        } }, { start: 0.5, end: 150 }, signal);
+        // Each run starts with its tone and ends with it, or the moment later the voice detector lets go.
+        expect(runs).toHaveLength(tones.length);
+        runs.forEach((run, i) => {
+          expect(Math.abs(run.start - tones[i]![0])).toBeLessThan(0.03);
+          expect(run.end).toBeGreaterThan(tones[i]![1] - 0.02);
+          expect(run.end).toBeLessThan(tones[i]![1] + 0.35);
+        });
+      } finally { ticking = false; await audio.close(); }
+      // The window, and the 0.3 s before it the detector warms up on.
+      expect(reads.map(r => r.seconds)).toEqual([60.3, 60.3, 29.8]);
+      expect(reads[1]!.turns).toBeGreaterThan(reads[0]!.turns);
+      expect(reads[2]!.turns).toBeGreaterThan(reads[1]!.turns);
+    });
+
+    it("stops at the next window once cancelled", async () => {
+      const audio = await longGap(), stop = new AbortController();
+      let reads = 0;
+      try {
+        await expect(soundRuns({ samples: audio.samples, read: (from, to) => {
+          if (++reads === 2) stop.abort(new Error("cancelled"));
+          return audio.read(from, to);
+        } }, { start: 0.5, end: 150 }, stop.signal)).rejects.toThrow("cancelled");
+      } finally { await audio.close(); }
+      expect(reads).toBe(2);
+    });
   });
 
   it("stops when the transcription is cancelled", async () => {

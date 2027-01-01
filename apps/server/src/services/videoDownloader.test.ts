@@ -114,6 +114,21 @@ describe.skipIf(process.platform === "win32")("Scarlet's video downloader", () =
     expect(asked).toEqual(["/files/new"]);
   });
 
+  it("times a run from when yt-dlp starts, not while it is fetched, and takes one that hangs for no reason to look for a newer one", async () => {
+    slow = { half: Promise.withResolvers(), rest: Promise.withResolvers() };
+    const first = tool({ pinned: { ...pinned(), url: `${base}/files/new`, size: NEW_ZIP.length, sha256: sha256(NEW_ZIP) } }).run(["page"], { limitMs: 1_000 });
+    await slow.half.promise;
+    await new Promise(resolve => setTimeout(resolve, 1_200));
+    slow.rest.resolve();
+    expect((await first).toString()).toBe("read page\n");
+
+    const hung = await packed("#!/bin/sh\nexec sleep 30\n");
+    files.old = hung;
+    asked = [];
+    const late = tool({ folder: join(folder, "hung"), pinned: { ...pinned(), size: hung.length, sha256: sha256(hung) } }).run(["page"], { limitMs: 1_000 });
+    expect([await failure(late), asked]).toEqual(["it timed out after 1 s.", ["/files/old"]]);
+  });
+
   it("unpacks a build again when a file it runs on is gone", async () => {
     const needs = await packed('#!/bin/sh\n[ -f "$(dirname "$0")/_internal/base" ] || { echo "[PYI-12:ERROR] Failed to load Python" >&2; exit 255; }\necho "read $1"\n', ["_internal/base", "x"]);
     files.old = needs;

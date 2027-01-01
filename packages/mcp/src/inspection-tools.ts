@@ -2,8 +2,9 @@ import { imageDimensions } from "./image-dimensions.js";
 import { sampleFrames, sampleOptions, sampleSpeed, samplesDescription, visionSamples } from "./vision-samples.js";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { z } from "zod/v3";
+import { z, ZodError } from "zod/v3";
 import {
+  ATTEMPT_HEADER,
   CutReviewOptions,
   DEFAULT_RESULT_CHARS,
   isHandOff,
@@ -17,6 +18,7 @@ import {
   SOURCE_AUDIO_IN_RESULT,
   SOURCE_AUDIO_MOST,
   SourceAudioOptions,
+  TASK_HEADER,
   TimelinePicturesRequest,
   toolWait,
   WATCH_SECONDS,
@@ -33,7 +35,7 @@ import {
   type TaskEvent,
   modelDisplayName,
 } from "@scarlet/shared";
-import { timelineDuration, type MediaClip, type TimeRange } from "@scarlet/timeline";
+import { SphericalCameraPose, timelineDuration, type MediaClip, type TimeRange } from "@scarlet/timeline";
 import { addedAfterRequest, colorEvidence, drawnMedia, pct1, round2, round3 as r3 } from "./analysis.js";
 import { createAudioOption, percentBox } from "./mcp-schema.js";
 import type { MediaSession } from "./media-session.js";
@@ -125,17 +127,22 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
   async function sourceFrameBytes(
     mediaId: string,
     t: number,
-    opts: { width?: number; native?: boolean; format?: "jpeg" | "png"; area?: readonly number[]; grid?: boolean; lut?: string; signal?: AbortSignal } = {},
+    opts: { width?: number; native?: boolean; format?: "jpeg" | "png"; area?: readonly number[]; grid?: boolean; lut?: string; signal?: AbortSignal; sphericalCamera?: SphericalCameraPose } = {},
   ): Promise<{ bytes: Buffer<ArrayBuffer>; mimeType: string }> {
-    const { width = 640, native = false, format = "jpeg", area, grid, lut } = opts;
+    const { width = 640, native = false, format = "jpeg", area, grid, lut, sphericalCamera } = opts;
     const res = await client.withResource("media", mediaId, async path => {
       const wParam = native ? "source" : String(width);
-      const usePreview = !native && format === "jpeg" && !area && !grid;
+      const usePreview = !native && format === "jpeg" && !area && !grid && !sphericalCamera;
+      const view = sphericalCamera && [sphericalCamera.yaw, sphericalCamera.pitch, sphericalCamera.roll, sphericalCamera.fov].join(",");
       const url = client.url(
-        `${path}/frame?t=${t}&w=${wParam}${format === "png" ? "&format=png" : ""}${area ? `&area=${area.join(",")}` : ""}${grid ? "&grid=1" : ""}${usePreview ? "&preview=1" : ""}${lut ? `&lut=${encodeURIComponent(lut)}` : ""}`,
+        `${path}/frame?t=${t}&w=${wParam}${format === "png" ? "&format=png" : ""}${area ? `&area=${area.join(",")}` : ""}${grid ? "&grid=1" : ""}${usePreview ? "&preview=1" : ""}${lut ? `&lut=${encodeURIComponent(lut)}` : ""}${view ? `&sphericalCamera=${view}` : ""}`,
       );
       const headers: Record<string, string> = {};
       if (client.token) headers.Authorization = `Bearer ${client.token}`;
+      if (sphericalCamera && taskId) {
+        headers[TASK_HEADER] = taskId;
+        if (task?.startedAt) headers[ATTEMPT_HEADER] = task.startedAt;
+      }
       const response = await fetchImpl(url, { headers, signal: opts.signal });
       if (!response.ok) {
         const body = await response.json().catch(() => null) as { error?: { code?: string; message?: string } } | null;
@@ -164,7 +171,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
 
   tool(
     "project_get",
-    "Get the project: settings, its files (id, name, kind, duration s, fps, size, hasAudio, hasTranscript, where it came from, status when it isn't ready, and HDR/Log/colour tags — Scarlet already tone-maps HDR to SDR and converts known camera Log), the drawn graphics it plays (graphic_get reads one), the head version, duration, tracks, workspace counts, and otherVersions when the project has several mixes (editing: true while an edit run is active — never treat an editing mix as finished). editContext holds the task's selection, change/cut index, and note IDs. Use timeline_get for clips, and edits_list, mix_list, tasks_list or scarlet_status for full detail.",
+    "Get project settings, files (id, name, kind, duration s, fps, size, hasAudio, hasTranscript, origin, status if unready, 360° projection, HDR/Log/colour tags), graphics in use (graphic_get reads one), head version, duration, tracks, workspace counts and otherVersions for multiple mixes. Scarlet tone-maps HDR to SDR and converts known camera Log. A mix with editing: true is still being edited, never finished. editContext holds the task's selection, change/cut index, and note IDs. Use timeline_get for clips, and edits_list, mix_list, tasks_list or scarlet_status for full detail.",
     { drafts: z.boolean().optional().describe("Also list drawn graphics no clip plays") },
     async ({ drafts }) => {
       const asked = nextBaseAsk();
@@ -178,6 +185,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       const inUse = brief(true), notInUse = brief(false);
       const media = detail.project.media.filter(m => !drawn.has(m.id)).map((m) => ({
         id: m.id, name: m.name, kind: m.kind, duration: m.duration, fps: m.fps, width: m.width, height: m.height,
+        ...(m.projection && { projection: m.projection }),
         hasAudio: m.hasAudio, hasTranscript: Boolean(m.transcriptId),
         ...(m.status && m.status !== "ready" && { status: m.status }),
         ...(m.error && { error: m.error }),
@@ -377,7 +385,15 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       const rows = plan?.rows.slice(offset, offset + pageSize) ?? [];
       const id = batchId ?? batches.start(await pinPictures(plan ? rows.map<PictureRequest>(({ start, end }) => ({
         version: plan.version, from: start, to: end, mode: "uniform", count: 4, overview: true,
-      })) : windows!.map(sheetRequest)));
+      })) : windows!.map((w, i) => {
+        try { return sheetRequest(w); }
+        catch (err) {
+          if (err instanceof ZodError) {
+            throw new ZodError(err.issues.map(issue => ({ ...issue, path: ["windows", i, ...issue.path] })));
+          }
+          throw err;
+        }
+      })));
       if (overviewPage) overviewPages.set(id, overviewPage);
       const page = await batches.collect(id, cursor);
       const content: ToolResult["content"] = [{ type: "text", text: JSON.stringify({
@@ -757,7 +773,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
   }
 
   tool("sound_picture",
-    `Look at up to 15 s of a recording the way an editor does: its waveform over its spectrogram (0 to 8 kHz bottom to top, brighter is louder), with the transcript's words at their times and a tick where each starts. It shows what words and level figures cannot: a word cut short, the hiss of an “s”, a breath, a click, speech the transcript left out. With \`remove\`, those source ranges are shaded and a second row shows the passage as it would play with them out, at the same scale, each join a red line: look at a join before you make it. The text beside the picture gives each row's place in it and the pixels per second.${listen ? listen.by === "file" ? " Scarlet also writes the passage as a WAV file to your task folder, to open with your own file viewer and hear." : ` A passage of up to ${listen.most} seconds also comes as audio.` : ""} To see the same passage on several recordings, such as two microphones, list up to four as mediaIds instead of mediaId: each comes back in that order, its text first, and one that couldn't be drawn has an \`error\` (or \`preparing\`) in its place.`,
+    `Look at up to 15 s of a recording the way an editor does: its waveform over its spectrogram (0 to 8 kHz bottom to top, brighter is louder), with the transcript's words at their times and a tick where each starts. It shows what words and level figures cannot: a word cut short, the hiss of an “s”, a breath, a click, speech the transcript left out. With \`remove\`, those source ranges are shaded and a second row shows the passage as it would play with them out, at the same scale, each join a red line: look at a join before you make it. The text beside the picture gives each row's place in it and the pixels per second.${listen ? (listen.by === "file" ? " Scarlet also writes the passage as a WAV file to your task folder, to open with your own file viewer and hear." : ` A passage of up to ${listen.most} seconds also comes as audio.`) + " Hearing the clip is usually enough for routine joins; save sound_picture for the few tight or ambiguous edges where listening and levels still leave you unsure, since each call adds an image to the session." : ""} To see the same passage on several recordings, such as two microphones, list up to four as mediaIds instead of mediaId: each comes back in that order, its text first, and one that couldn't be drawn has an \`error\` (or \`preparing\`) in its place.`,
     { ...SoundPictureOptions, mediaId: SoundPictureOptions.mediaId.optional(),
       mediaIds: RecordingList.max(4).optional().describe("Several recordings to draw over the same passage in one call, instead of mediaId") },
     async ({ mediaId, mediaIds, from, to, remove, voice }) => {
@@ -799,7 +815,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
         ? " `ask` instead has the frames at those source seconds looked at, one full-size frame each, by a short run of their own, and waits for the answers; a frame is given to the area looked at nearest to it in time. Scarlet asks this itself where an edit frames part of a picture that has no area yet, before it checks the save, so a save can take longer the first time a recording is framed. A recording whose area is the whole picture, as a camera's is, needs neither: all of it may show."
         : "") +
       (caps.images ? ` \`pictures\` adds pictures of the first few unset stretches the edit plays, at \`look\`, with percent lines drawn over them (${picturesByDefault} when omitted).` : "") +
-      " Every save is checked against these: an edit that frames footage past its area is not saved, and its refusal names each place. timeline_framing keeps its frames inside the area on record when no `within` is given. A recording is read once for its edges; until that is done the result says so and `holds` are empty: call again.",
+      " Every save is checked against these: an edit that frames footage past its area is not saved, and its refusal names each place. timeline_framing keeps extra padding inside the area on record when no `within` is given, but a `show` box that reaches past it is still refused; never widen or replace an existing area without confirming with the editor. A recording is read once for its edges; until that is done the result says so and `holds` are empty: call again.",
     {
       mediaId: z.string().describe("Media asset id"),
       set: z.array(z.object({ at: z.number().min(0).describe("Source second of the frame the area was read on"), area: percentBox })).max(60).optional(),
@@ -902,7 +918,7 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
   const canSaveFrames = Boolean(caps.files && writeArtifact);
   tool(
     "media_frame",
-    "Look at a video frame: the one on screen at `t`, which started at or before it. `times` shows several in one call, such as where a page stops scrolling. Both are seconds into the SOURCE media (not the timeline; use timeline_at to map a timeline time to a source time). `width` is the picture's width in pixels: 640 by default when inspecting, up to 8192 for full-resolution screen recordings (1280 to 1920 for reading panes, controls and text). `area` looks closer at one part of the picture. `grid` draws lines at round percents of the source picture, each labelled at the top and left edges, so an area can be named as [left, top, right, bottom] in percent: the units of screen_text's boxes and of timeline_framing." +
+    "View a source frame, using `sphericalCamera` for angles on tagged 360° video. `t` shows the frame on screen then, starting at or before that time. `times` shows several in one call, such as where a page stops scrolling. Both are seconds into the SOURCE media (not the timeline; use timeline_at to map a timeline time to a source time). `width` is the picture's width in pixels: 640 by default when inspecting, up to 8192 for full-resolution screen recordings (1280 to 1920 for reading panes, controls and text). `area` looks closer at one part of the picture. `grid` draws lines at round percents of the source picture, each labelled at the top and left edges, so an area can be named as [left, top, right, bottom] in percent: the units of screen_text's boxes and of timeline_framing." +
       (canSaveFrames
         ? " Pass `path` (e.g. `shots/post.png`) to save the frame directly to your task artifact directory at full native source resolution as a lossless PNG (cropped to `area` if given, never downscaled — `width` only sizes the inline preview image returned here), ready for `graphic_render`, `asset_add`, or local editing — never copy or base64-encode a frame through the shell."
         : ""),
@@ -914,15 +930,25 @@ export function registerInspectionTools(deps: InspectionToolsDeps) {
       area: percentBox.optional()
         .describe("Only this part of the picture: [left, top, right, bottom] in percent of it"),
       grid: z.boolean().optional().describe("Draw labelled percent lines over the picture"),
+      sphericalCamera: SphericalCameraPose.optional().describe("Inspect a rectilinear view of a tagged equirectangular recording. In degrees: yaw 0 looks at the panorama center, positive looks right; positive pitch looks up; roll defaults to 0; fov is the horizontal field of view. Use different poses at the same source time to see different directions. Omit area, grid and path for this view."),
       ...(canSaveFrames ? { path: z.string().trim().min(1).optional().describe("Save the full-resolution frame to this path in the task artifact directory (lossless PNG by default)") } : {}),
     },
     async (args) => {
-      const { mediaId, width, area, grid } = args;
+      const { mediaId, width, area, grid, sphericalCamera } = args;
       const savePath = canSaveFrames ? (args as { path?: string }).path : undefined;
       const times = [...new Set([...(args.t === undefined ? [] : [args.t]), ...args.times ?? []])];
       if (!times.length) throw new Error("Give t for one frame, or times for several.");
       if (savePath && times.length > 1) throw new Error("path saves one frame: give its t, and look at the others in a call without path.");
       const moments = times.slice(0, FRAMES_AT_ONCE), rest = times.slice(FRAMES_AT_ONCE), t = moments[0]!;
+      if (sphericalCamera) {
+        if (area || grid || savePath) throw new Error("Inspect a spherical view without area, grid or path.");
+        const frames = await Promise.all(moments.map(at => sourceFrameBytes(mediaId, at, { width, sphericalCamera })));
+        const { yaw, pitch, roll, fov } = sphericalCamera;
+        return { content: [
+          { type: "text", text: `Rectilinear view of ${mediaId} at source ${moments.map(at => at.toFixed(3)).join(", ")} s. Yaw ${yaw}°, pitch ${pitch}°, roll ${roll}°, horizontal field of view ${fov}°.${rest.length ? ` Not shown, to ask for next: ${rest.join(", ")} s.` : ""}` },
+          ...frames.map(({ bytes, mimeType }) => ({ type: "image" as const, data: bytes.toString("base64"), mimeType })),
+        ] };
+      }
       if (area && !(area[2]! - area[0]! >= 1 && area[3]! - area[1]! >= 1)) throw new Error("area is [left, top, right, bottom] in percent, at least 1 percent each way.");
       if (savePath) {
         const format = /\.jpe?g$/i.test(savePath) ? "jpeg" as const : "png" as const;

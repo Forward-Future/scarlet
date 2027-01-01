@@ -166,7 +166,7 @@ fn passes_on_the_plan_codex_keeps_once_for_each_change() {
     assert!(feed(&[r#"{"type":"item.updated","item":{"id":"item_1","type":"todo_list"}}"#], &mut st).is_empty());
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn grants_only_the_resolved_codex_executable() {
     let dir = tempfile::tempdir().unwrap();
@@ -187,7 +187,7 @@ fn grants_only_the_resolved_codex_executable() {
 }
 
 /// One program under the name of every tool it manages: started as itself, it doesn't know which to run.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn starts_a_codex_from_mise_or_volta_by_its_own_name() {
     let dir = tempfile::tempdir().unwrap();

@@ -105,6 +105,7 @@ export type ScarletApi = Pick<
   | "usage"
   | "hosts"
   | "refreshHostQuota"
+  | "refreshHosts"
   | "skills"
   | "transitions"
   | "importTransitionPack"

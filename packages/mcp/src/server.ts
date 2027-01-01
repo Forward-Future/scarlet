@@ -26,7 +26,6 @@ import {
   type AgentId,
   type ProjectSummary,
   type ScarletClient,
-  type ScarletToolName,
   type Task,
   type TaskEvent,
   type UnreadGuide,
@@ -114,22 +113,20 @@ const EVIDENCE_TOOLS: ReadonlySet<string> = new Set([
   "project_get", "timeline_get", "timeline_at", "timeline_transcript", "timeline_frame", "timeline_join_audit",
   "transcript_get", "transcript_search", "media_profile", "waveform_get", "sound_picture", "source_audio", "watch_video",
   "screen_text", "screen_reading", "screen_motion", "media_frame", "frame_contact_sheet", "frame_contact_sheet_batch",
-  "color_analyze", "color_match", "color_track", "faces", "notes_list", "skills_list", "style_guide_get", "attachment_read", "web_capture",
+  "color_analyze", "color_match", "color_track", "faces", "notes_list", "skills_list", "style_guide_get", "attachment_read", "web_capture", "web_search",
 ]);
 /** A learning check reads one request for a standing rule. It can read the editor's skills and offer a rule, and nothing else. */
 const LEARNING_CHECK_TOOLS: ReadonlySet<string> = new Set(["skills_list", "learning_suggest"]);
-/** Only read the recording and playback. The engine saves any resulting To dos. */
+/** Only read the recording and playback. Legacy checks cannot write to the edit. */
 const INSTRUCTION_CHECK_TOOLS = new Set(["timeline_get", "timeline_at", "timeline_transcript", "timeline_frame",
   "source_audio", "watch_video", "playback_confirm", "transcript_get"]);
-/** Only read the finished edit. The engine flags unfixed watch findings or leaves To dos. */
-/**
- * The final review watches and hears the finished edit, reads what the recordings show and what the editor's style and
- * skills ask, and answers in words: it changes nothing.
- */
+/** The independent reviewer can inspect a saved version and answer in words. */
 const WATCH_REVIEW_CHECK_TOOLS = new Set(["color_analyze", "timeline_get", "timeline_at", "timeline_transcript", "timeline_frame", "timeline_join_audit", "source_audio", "watch_video",
   "media_frame", "frame_contact_sheet", "frame_contact_sheet_batch", "playback_confirm", "screen_text", "screen_reading", "transcript_search", "style_guide_get", "skills_list"]);
-/** A layer check reads one request and the skills it names, a layout check what fills a finished edit's picture: each answers in words. */
+/** A layer check reads one request and the skills it names. */
 const SKILL_READING_TOOLS: ReadonlySet<string> = new Set(["skills_list"]);
+/** A layout check reads what fills a finished edit's picture, along with the editor's skills and style guides. */
+const LAYOUT_CHECK_TOOLS: ReadonlySet<string> = new Set(["skills_list", "style_guide_get"]);
 /** An area check looks at one frame and says what of it viewers may see, and nothing else. */
 const AREA_CHECK_TOOLS: ReadonlySet<string> = new Set(["media_frame", "screen_area"]);
 /**
@@ -286,8 +283,10 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
         ? "Scarlet exposes read-only tools for checking the finished edit against the recording."
         : ctx.task?.kind === "watch_review_check"
         ? "Scarlet exposes read-only tools for watching, hearing and checking the finished edit."
-        : ctx.task?.kind === "layer_check" || ctx.task?.kind === "layout_check"
+        : ctx.task?.kind === "layer_check"
         ? "Scarlet exposes the tool for reading the editor’s skills; an empty MCP resource list is normal."
+        : ctx.task?.kind === "layout_check"
+        ? "Scarlet exposes the tools for reading the editor’s skills and style guides; an empty MCP resource list is normal."
         : ctx.task?.kind === "area_check"
         ? "Scarlet exposes the tools for looking at one frame of a recording and saving its area; an empty MCP resource list is normal."
         : ctx.task?.kind === "listen_check"
@@ -351,7 +350,8 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
     if (ctx.task?.kind === "learning_check" ? !LEARNING_CHECK_TOOLS.has(name) : name === "learning_suggest") return false;
     if (ctx.task?.kind === "instruction_check" && !INSTRUCTION_CHECK_TOOLS.has(name)) return false;
     if (ctx.task?.kind === "watch_review_check" && !WATCH_REVIEW_CHECK_TOOLS.has(name)) return false;
-    if ((ctx.task?.kind === "layer_check" || ctx.task?.kind === "layout_check") && !SKILL_READING_TOOLS.has(name)) return false;
+    if (ctx.task?.kind === "layer_check" && !SKILL_READING_TOOLS.has(name)) return false;
+    if (ctx.task?.kind === "layout_check" && !LAYOUT_CHECK_TOOLS.has(name)) return false;
     if (ctx.task?.kind === "area_check" && !AREA_CHECK_TOOLS.has(name)) return false;
     if (ctx.task?.kind === "listen_check") {
       if (ctx.task.context.watchCheck?.learnSessionId) return name === "learn_video_clip";
@@ -441,6 +441,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
 
     // The editor's Keeps of edits this request flagged, which the run hears of on its next tool call, a few seconds apart at most.
     const heardKept = new Set<string>();
+    const heardImports = new Set<string>();
     const keptThread = ctx.task && ["edit", "note", "revise"].includes(ctx.task.kind) ? ctx.task.context.threadId ?? ctx.task.id : undefined;
     let keptAskedAt = 0;
     let keptFailure: string | undefined;
@@ -455,10 +456,18 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
       return [];
     }) : undefined;
     async function keptLine() {
-      if (!keptThread || Date.now() - keptAskedAt < 5000) return undefined;
+      if ((!keptThread && !guided) || Date.now() - keptAskedAt < 5000) return undefined;
       keptAskedAt = Date.now();
       try {
-        return keptEditsNote((await client.keptEdits(projectId, keptThread)).kept, heardKept);
+        const thread = keptThread ?? ctx.task?.context.threadId ?? guided!;
+        const { kept, imports } = await client.keptEdits(projectId, thread, guided ? startedAt : undefined);
+        const decisions = keptThread ? keptEditsNote(kept, heardKept) : undefined;
+        const fresh = imports?.filter(file => !heardImports.has(file.id));
+        if (!fresh?.length) return decisions;
+        for (const file of fresh) heardImports.add(file.id);
+        const listed = fresh.slice(0, 12).map(({ id, name, kind, duration }) => ({ mediaId: id, name, kind, duration }));
+        const more = fresh.length > listed.length ? ` and ${fresh.length - listed.length} more in project media` : "";
+        return [decisions, `The editor imported new files while you worked: ${JSON.stringify(listed)}${more}. Consider them within this request, including any missing footage.`].filter(Boolean).join("\n");
       } catch (err) {
         // Asked again on the next call: say why once, not every few seconds.
         const why = describeError(err);
@@ -481,8 +490,6 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
     /** What the looks an earlier save didn't wait for found, once. Set with the save pipeline below. */
     let lateAreaLine = (): string | undefined => undefined;
 
-    // The calls of each tool under way. A harness can send several calls at once, as a save and the next read.
-    const running = new Map<McpToolName, Set<Promise<unknown>>>();
     const handlers = new Map<McpToolName, ToolHandler>();
 
     const tool: ToolRegistrar = <Shape extends z.ZodRawShape>(
@@ -497,12 +504,9 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
         branch: z.string().trim().min(1).max(80).optional().describe("Use the named mix’s head without switching the open mix. Omit version or use head."),
       } : shape });
       handlers.set(name, async (args, signal) => {
-        const calls = running.get(name) ?? new Set<Promise<unknown>>();
-        running.set(name, calls);
         let result: ToolResult | undefined;
         let finish!: () => void;
         const call: ToolCall = { stop: signal, answer: new Promise(resolve => { finish = () => resolve(result); }) };
-        calls.add(call.answer);
         stoppedCalls.watch(name, args, call);
         const began = performance.now();
         const deadline = Date.now() + toolWait(caps, 0) * 1000;
@@ -553,16 +557,10 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
           await reportResult(name, outcome, began, misses, result);
           return result;
         } finally {
-          calls.delete(call.answer);
           finish();
         }
       });
     };
-
-    /** The calls of these tools under way now, finished. */
-    async function finished(names: readonly ScarletToolName[]) {
-      await Promise.all(names.flatMap(name => [...(running.get(name) ?? [])]));
-    }
 
     async function readApprovedExample(changeId: string) {
       if (!authoring?.version || changeId !== authoring.changeId) throw new Error("This skill reads only the change the editor selected.");
@@ -604,7 +602,7 @@ export function createScarletMcpServer(workspace: ScarletClient, ctx: ScarletMcp
       listenSeconds,
       tool, client, projectId, taskId: ctx.taskId, taskStartedAt: ctx.taskStartedAt,
       task: ctx.task, author: ctx.author, caps, joinWaitMs: ctx.joinWaitMs, evidence, session,
-      errors, proposePipeline, scanScopes, stagedState, dialogueOperation, waitLeft, finished,
+      errors, proposePipeline, scanScopes, stagedState, dialogueOperation, waitLeft,
       readPassage: revision.readPassage, postEvent, prepareReview: id => reviewTools.prepareReview(id),
       writeArtifact: writeFile, getPerception: () => perception,
     });

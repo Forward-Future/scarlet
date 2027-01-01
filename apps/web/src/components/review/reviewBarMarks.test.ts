@@ -94,7 +94,7 @@ describe("review bar on the working edit", () => {
     expect(reviewBarMarks(project([{ edit: grouped, state: "kept" }]))).toEqual([]);
   });
 
-  it("tracks visible artwork and B-roll independently of approval, speed, or the presence of a review row", () => {
+  it("tracks only visible graphics independently of approval, speed, or the presence of a review row", () => {
     const media: MediaAsset[] = [
       { id: "cam", kind: "video", name: "Camera", path: "cam.mov" },
       { id: "gfx", kind: "graphic", name: "Title", path: "title.mov" },
@@ -112,12 +112,75 @@ describe("review bar on the working edit", () => {
       { ...makeTrack("audio", "Sound"), clips: [makeMediaClip("cam", 0, 16, 0)] },
     ] };
     const data = { ...project([{ edit }]), timeline: video, media };
-    expect(reviewBarMarks(data).map(m => m.kind)).toEqual(["asset", "edit", "asset", "asset"]);
+    expect(reviewBarMarks(data).map(m => m.kind)).toEqual(["asset", "edit"]);
     data.reviews.get(thread.id)!.markers[0]!.state = "kept";
     expect(reviewBarMarks(data)).toEqual([
       { kind: "asset", label: "Title", start: 3, end: 5 },
-      { kind: "asset", label: "B-roll", start: 10, end: 14 },
-      { kind: "asset", label: "Logo", start: 30, end: 32 },
     ]);
+  });
+
+  it("excludes synced cameras, short B-roll and web footage on every track", () => {
+    const media: MediaAsset[] = [
+      { id: "screen", kind: "video", name: "Screen.mp4", path: "screen.mp4", duration: 2000 },
+      { id: "cam", kind: "video", name: "Camera.mp4", path: "cam.mp4", duration: 2005 },
+      { id: "bcam", kind: "video", name: "Side.mp4", path: "side.mp4", duration: 1990 },
+      { id: "loop", kind: "video", name: "Loop.mp4", path: "loop.mp4", duration: 10 },
+      { id: "web", kind: "video", name: "Clip.mp4", path: "clip.mp4", duration: 2000, source: { url: "https://example.com/v" } },
+      { id: "gfx", kind: "graphic", name: "Card.mov", path: "card.mov" },
+    ];
+    const base = { ...makeTrack("video", "V1"), clips: [makeMediaClip("screen", 0, 20, 0), makeMediaClip("screen", 20, 30, 25)] };
+    const camTrack = { ...makeTrack("video", "Camera"), clips: [
+      makeMediaClip("cam", 0, 20, 0, { transform: Transform.parse({ scale: 1.15 }) }),
+      makeMediaClip("cam", 20, 30, 25),
+    ] };
+    // Mostly disabled synced recording still spans the whole base, like a toggled screen track.
+    const sideTrack = { ...makeTrack("video", "B-cam"), clips: [
+      makeMediaClip("bcam", 0, 20, 0, { enabled: false }), makeMediaClip("bcam", 20, 30, 25),
+    ] };
+    const insetTrack = { ...makeTrack("video", "Inset"), clips: [
+      makeMediaClip("cam", 5, 10, 5, { transform: Transform.parse({ scale: 0.3 }) }),
+    ] };
+    const overlay = { ...makeTrack("video", "Overlay"), clips: [
+      makeMediaClip("gfx", 0, 4, 2), makeMediaClip("web", 0, 5, 20),
+      makeMediaClip("loop", 0, 10, 0), makeMediaClip("loop", 0, 10, 10), makeMediaClip("loop", 0, 10, 20),
+    ] };
+    const video = { ...timeline, tracks: [base, camTrack, sideTrack, insetTrack, overlay] };
+    const marks = reviewBarMarks({ timeline: video, media, threads: [], reviews: new Map() });
+    expect(marks.map(m => [m.label, m.start, m.end])).toEqual([
+      ["Card.mov", 2, 6],
+    ]);
+  });
+
+  it("ignores a camera track carrying the main dialogue audio even when a graphic sits underneath it", () => {
+    const media: MediaAsset[] = [
+      { id: "bg", kind: "graphic", name: "Backdrop.mov", path: "bg.mov" },
+      { id: "cam", kind: "video", name: "Camera.mp4", path: "cam.mp4", duration: 60 },
+    ];
+    const video = { ...timeline, tracks: [
+      { ...makeTrack("video", "Backdrop"), clips: [makeMediaClip("bg", 0, 30, 0)] },
+      { ...makeTrack("video", "Camera"), clips: [makeMediaClip("cam", 0, 30, 0)] },
+      { ...makeTrack("audio", "Dialogue"), clips: [makeMediaClip("cam", 0, 30, 0)] },
+    ] };
+    expect(reviewBarMarks({ timeline: video, media, threads: [], reviews: new Map() })).toEqual([
+      { kind: "asset", label: "Backdrop.mov", start: 0, end: 30 },
+    ]);
+  });
+
+  it("leaves whole-video and track-wide edits off the red line while keeping local edits and boundary cuts", () => {
+    const whole: ThreadEdit = { ...edit, spot: 0, label: "Sync camera", range: { start: 0, end: 29.8 } };
+    const local: ThreadEdit = { ...edit, spot: 1, label: "Punch in", range: { start: 5, end: 8 } };
+    const edgeCut: ThreadEdit = { ...edit, spot: 2, kind: "cut", label: "Trim start", at: 0, range: { start: 0, end: 0 } };
+    expect(reviewBarMarks(project([{ edit: whole }, { edit: local }, { edit: edgeCut }])).map(m => [m.kind, m.start, m.end]))
+      .toEqual([["cut", 0, undefined], ["edit", 5, 8]]);
+
+    const audio = { ...change, ops: [{ op: "updateTrack", trackId: "a1", patch: { muted: false } }, { op: "setTimeline", patch: { background: "#000000" } }] };
+    expect(reviewBarMarks(project([{ edit: { ...edit, range: { start: 0, end: 20 }, label: "Level audio" } }], audio))).toEqual([]);
+
+    // A whole-video sync change split across a tiny unchanged gap still stays off the red line.
+    const splitSync = project([
+      { edit: { ...edit, spot: 0, label: "Sync", range: { start: 0, end: 14.8 } } },
+      { edit: { ...edit, spot: 1, label: "Sync", range: { start: 15.2, end: 30 } } },
+    ]);
+    expect(reviewBarMarks(splitSync)).toEqual([]);
   });
 });

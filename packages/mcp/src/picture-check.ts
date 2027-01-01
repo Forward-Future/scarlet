@@ -8,6 +8,8 @@
  * - `underCover`: a picture laid over the screen (such as the camera inset) sits on text, read-aloud words or content
  * - `smallText`: text in the framed screen is smaller than the readability bar at the video's size
  * - `blankScreen`: the framed screen shows almost nothing (a blank canvas or loading placeholder)
+ * - `graphicProblems`: a graphic plays that was drawn with small, cut-off or soft text or pictures. The model that drew it
+ *   was told then; the one finishing the edit may be another, and never saw it (25 of 55 graphics, 2026-12-25)
  *
  * Each was either already in a save's report (`briefPictures`, `returnFraming`, `framed`) or directly measured by screen perception,
  * and passes read past them (project 88 on 2026-11-21; project 444 on 2026-11-24 left 12 sliding zooms across demo
@@ -16,7 +18,7 @@
  * evidence: a pass that says it is done is done, and nothing sends it back for a finding it left (`docs/AI-AGENTS.md`
  * rule 4). Whether each framing choice is right is the model's call; the skill says what the editor likes.
  */
-import { clipEnd, type MediaClip, type Timeline } from "@scarlet/timeline";
+import { clipEnd, type MediaAsset, type MediaClip, type Timeline } from "@scarlet/timeline";
 import { round2 } from "./analysis.js";
 import type { BriefPicture, GraphicEndBeforeCut, GraphicHoldsDuringReturn } from "./brief-pictures.js";
 import type { CameraMotionIssue, CameraMotionKind } from "./camera-motion.js";
@@ -40,8 +42,9 @@ export type PictureFinding = {
    * `underCover`: a picture laid over the recording (such as the camera inset) sits on text or visual content.
    * `smallText`: text on screen is smaller than the readability bar at the video's size.
    * `blankScreen`: the framed screen shows almost nothing (blank or loading screen).
+   * `graphicProblems`: a graphic on screen whose drawing reported text or pictures that may be hard to read.
    */
-  kind: "brief" | "returnFraming" | "cameraMotion" | "graphicEndBeforeCut" | "graphicHoldsDuringReturn" | "offPicture" | "moveAcrossCut" | "clippedText" | "underCover" | "smallText" | "blankScreen" | "playerControls";
+  kind: "brief" | "returnFraming" | "cameraMotion" | "graphicEndBeforeCut" | "graphicHoldsDuringReturn" | "offPicture" | "moveAcrossCut" | "clippedText" | "underCover" | "smallText" | "blankScreen" | "playerControls" | "graphicProblems";
   /** Timeline seconds. */
   from: number; to: number;
   /** For `brief`: the clips on screen through it, and the ones before and after it, top first. */
@@ -99,6 +102,8 @@ export type PictureFinding = {
   readHeightPct?: number; readSaid?: string;
   /** For `blankScreen`: percent of the frame containing any visual detail. */
   detailPct?: number;
+  /** For `graphicProblems`: the graphic's name and what its drawing reported, up to four (`more` counts the rest). */
+  name?: string; problems?: string[];
 };
 
 /** A word heard on the version: which recording and transcript index it is, where it plays. */
@@ -106,7 +111,7 @@ interface HeardWord { mediaId: string; index: number; start: number; end: number
 
 const r2 = round2;
 const KIND_ORDER: Record<PictureFinding["kind"], number> = {
-  brief: 0, returnFraming: 1, cameraMotion: 2, graphicEndBeforeCut: 3, graphicHoldsDuringReturn: 4, offPicture: 5, moveAcrossCut: 6, blankScreen: 7, playerControls: 8, underCover: 9, clippedText: 10, smallText: 11,
+  brief: 0, returnFraming: 1, cameraMotion: 2, graphicEndBeforeCut: 3, graphicHoldsDuringReturn: 4, offPicture: 5, moveAcrossCut: 6, blankScreen: 7, playerControls: 8, underCover: 9, clippedText: 10, smallText: 11, graphicProblems: 12,
 };
 
 /**
@@ -125,6 +130,7 @@ export function pictureFindings(
   graphicEnds: readonly GraphicEndBeforeCut[] = [],
   graphicReturnHolds: readonly GraphicHoldsDuringReturn[] = [],
   motions: readonly CameraMotionIssue[] = [],
+  media: readonly Pick<MediaAsset, "id" | "name" | "graphic">[] = [],
 ): PictureFinding[] {
   const mediaClips = tl.tracks.flatMap(t => t.clips.filter((c): c is MediaClip => c.kind === "media").map(c => ({ trackId: t.id, clip: c })));
   const clips = new Map(mediaClips.map(({ clip }) => [clip.id, clip] as const));
@@ -232,6 +238,19 @@ export function pictureFindings(
       moveTo: g.moveTo,
       underClip: g.underClip,
       underMediaId: g.underMediaId,
+    });
+  }
+
+  // Named by the drawing: a graphic drawn again is another recording, so a keep doesn't carry over to it.
+  const drawn = new Map(media.flatMap(m => m.graphic?.readabilityWarnings?.length ? [[m.id, m] as const] : []));
+  for (const track of tl.tracks) if (track.kind === "video" && !track.hidden) for (const c of track.clips) {
+    const graphic = c.kind === "media" && c.enabled !== false && c.opacity !== 0 ? drawn.get(c.mediaId) : undefined;
+    if (!graphic) continue;
+    const problems = graphic.graphic!.readabilityWarnings!;
+    out.push({
+      id: uniqueId(`picture-graphic:${graphic.id}`), kind: "graphicProblems",
+      from: r2(c.timelineIn), to: r2(clipEnd(c)), clip: c.id, mediaId: graphic.id, name: graphic.name,
+      problems: problems.slice(0, 4), ...(problems.length > 4 && { more: problems.length - 4 }),
     });
   }
 

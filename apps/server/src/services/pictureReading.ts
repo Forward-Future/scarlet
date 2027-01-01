@@ -16,6 +16,7 @@ import { clip, throttledPerCtx } from "../logText.js";
 import { editorFirst } from "./editorFirst.js";
 import { pictureLane, readingDecoder } from "./pictureWork.js";
 import { previewCopyByTime } from "./previewPictures.js";
+import { fromSameRecording, namesItsPictures } from "./sameRecording.js";
 import { wantSourceProxy } from "./sourcePreviews.js";
 
 const copyFailures = throttledPerCtx();
@@ -192,7 +193,19 @@ export function pictureReader<W>(spec: PictureReading<W>) {
         }
       }
     } catch { /* Not read yet, or from another reading. */ }
-    return { identity: id, onScreen, chunks: {} };
+    // Read in another project already, whole or in part: its windows are this file's too.
+    const elsewhere = namesItsPictures(media) ? await fromSameRecording(ctx, media, spec.name, async other => {
+      const kept = JSON.parse(await readFile(keptPath(ctx, other), "utf8")) as Kept<W>;
+      return kept.identity === id && kept.onScreen === onScreen && !kept.older?.length && kept.chunks && typeof kept.chunks === "object" &&
+        Object.keys(kept.chunks).length ? kept.chunks : undefined;
+    }) : undefined;
+    const own: Kept<W> = { identity: id, onScreen, chunks: elsewhere ?? {} };
+    if (elsewhere) {
+      const path = keptPath(ctx, media);
+      await atomicWriteFile(path, JSON.stringify(own), `${path}.${randomUUID()}.tmp`)
+        .catch((error: unknown) => ctx.log(`[${spec.name}] ${media.id}: what another project read couldn’t be kept here: ${clip(errorMessage(error))}`));
+    }
+    return own;
   }
 
   /** Saves go one after another, each with all that is kept by then: an earlier one that landed last would leave the file without what was read after it. */

@@ -70,37 +70,44 @@ export function SelectedCutFrame({ url, time, fps }: { url: string; time: number
 }
 
 /** Mount the bounded file only before an audition starts or while its side is parked. Seeking
- * outside it hands the same version clock back to the full segmented player at the editor's point. */
+ * outside it hands the same version clock back to the full segmented player at the editor's point.
+ * So does a file cleared from the disk since it was linked to: the version's sections can still be made. */
 export function CutSide({ project, timeline, url, window, parkedAt, active, fps, label, joins }: {
   project: Project; timeline: Timeline; url?: string; window?: CutPlaybackWindow; parkedAt?: number;
   active: boolean; fps: number; label: string; joins?: JoinClock;
 }) {
   const [outside, setOutside] = useState(false);
+  const [gone, setGone] = useState<string>();
   const handoff = useRef<{ time: number; resume: boolean }>(undefined);
   const displayed = useRef<{ active: boolean; url?: string; file?: CutPlaybackWindow }>(undefined);
   const isActive = parkedAt === undefined;
   const current = isActive && displayed.current?.active ? displayed.current : { url, file: url ? undefined : window };
   const { file } = current;
+  const path = current.url ?? (outside ? undefined : file?.url);
+  const streaming = !path || path === gone;
   const fileDuration = useMemo(() => file ? timelineDuration(timeline) : 0, [file, timeline]);
   useLayoutEffect(() => {
     displayed.current = { active: isActive, url: current.url, file };
     if (!isActive) setOutside(false);
   }, [isActive, current.url, file]);
   useLayoutEffect(() => {
-    if (!outside || !isActive || !handoff.current) return;
+    if (!streaming || !isActive || !handoff.current) return;
     const { time, resume } = handoff.current;
     handoff.current = undefined;
     player.prepare();
     player.seek(time, true);
     if (resume) player.play();
-  }, [outside, isActive, joins]);
-  if (current.url || (file && !outside)) {
-    const path = current.url ?? file!.url;
+  }, [streaming, isActive, joins]);
+  if (!streaming) {
     return <CachedVideo key={path} url={path} label={label} fps={fps} active={active} hidden={false} autoPlay={false} joins={joins} parkedAt={parkedAt}
       windowed={file ? { file, duration: fileDuration, outOfRange(time, resume) {
         handoff.current = { time: joins ? joins.toView(time) : time, resume };
         setOutside(true);
-      } } : undefined} />;
+      } } : undefined}
+      onGone={(time, resume) => {
+        if (isActive) handoff.current = { time, resume };
+        setGone(path);
+      }} />;
   }
   return <CutStream project={project} timeline={timeline} version={timeline.version} joins={joins}
     proposed={label === "Suggested video"} onStart={noop} parkedAt={parkedAt} />;

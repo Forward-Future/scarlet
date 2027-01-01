@@ -1,47 +1,18 @@
 // @vitest-environment happy-dom
 import { act } from "react";
-import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ADD_MESSAGE, fullRenderContext, REJECT_MESSAGE, Task } from "@scarlet/shared";
+import { describe, expect, it, vi } from "vitest";
+import { ADD_MESSAGE, REJECT_MESSAGE, Task } from "@scarlet/shared";
 import { buildDb, PRJ } from "../../lib/mock/fixtures";
 import { buildThreads } from "../../lib/threads";
 import { api } from "../../lib/client";
-import { useProjectStore, type ProjectData } from "../../stores/project";
+import { useProjectStore } from "../../stores/project";
 import { useUiStore } from "../../stores/ui";
 import { SimpleWorkspace } from "../SimpleWorkspace";
-
-function stubMedia() {
-  Object.defineProperty(HTMLMediaElement.prototype, "pause", { configurable: true, value: vi.fn() });
-  Object.defineProperty(HTMLMediaElement.prototype, "play", { configurable: true, value: vi.fn(() => Promise.resolve()) });
-  Object.defineProperty(HTMLMediaElement.prototype, "load", { configurable: true, value: vi.fn() });
-}
+import { createWorkspaceHarness, makeProjectData, readyProjectState, stubWorkspaceApi } from "./simpleWorkspace.testkit";
 
 describe("the × on a queued request", () => {
-  let container: HTMLDivElement;
-  let root: ReturnType<typeof createRoot>;
-  const oldUi = useUiStore.getState();
-  const oldProject = useProjectStore.getState();
-
-  beforeEach(() => {
-    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-    stubMedia();
-    localStorage.clear();
-    useUiStore.setState(oldUi, true);
-    container = document.createElement("div");
-    document.body.append(container);
-    root = createRoot(container);
-  });
-
-  afterEach(async () => {
-    await act(async () => root.unmount());
-    container.remove();
-    localStorage.clear();
-    useUiStore.setState(oldUi, true);
-    useProjectStore.setState(oldProject, true);
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-  });
+  const env = createWorkspaceHarness();
 
   it.each(["same box", "another project", "another conversation", "new words"])("leaves card actions out of chat and restores a removed request only to its own empty draft (%s)", async where => {
     const db = buildDb();
@@ -64,23 +35,10 @@ describe("the × on a queued request", () => {
     const add = waiting("task_add", 1, "Make or find what this to-do says to add, and put it in the video there.", { threadId, changeId: change.id, editIndex: 0, message: ADD_MESSAGE });
     const reject = waiting("task_reject", 2, "Take this edit out of the video and leave the rest as it is.", { threadId, changeId: change.id, editIndex: 1, message: REJECT_MESSAGE });
     const typed = waiting("task_typed", 3, "Lower the music.", { message: "Lower the music." });
-    const data: ProjectData = {
-      id: PRJ, project: { ...project, editingPaused: true }, timeline: db.timelines[project.head!]!, media: project.media, changes: [change], notes: [], renders: db.renders,
-      tasks: [madeIt, add, reject, typed], taskEvents: {}, versions: db.versions[PRJ]!,
-      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
-    };
+    const data = makeProjectData(db, { project: { ...project, editingPaused: true }, changes: [change], notes: [], tasks: [madeIt, add, reject, typed], taskEvents: {} });
     const cancelTask = vi.fn().mockResolvedValue(undefined);
-    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined), cancelTask });
-    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
-    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
-    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
-    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
-    vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
-    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
-    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
-    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
-    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
-    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
+    useProjectStore.setState(readyProjectState(data, { cancelTask }));
+    stubWorkspaceApi(db);
     vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, id) => ({
       version: project.head!,
       edits: id === threadId ? [
@@ -89,17 +47,17 @@ describe("the × on a queued request", () => {
       ] : [],
     }));
 
-    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    await act(async () => env.root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     await act(async () => {});
 
-    const queueRow = (words: string) => [...container.querySelectorAll<HTMLElement>('[aria-label="Queued requests"] .queue-row')]
+    const queueRow = (words: string) => [...env.container.querySelectorAll<HTMLElement>('[aria-label="Queued requests"] .queue-row')]
       .find(r => r.querySelector(".queue-text")?.textContent === words);
     const draft = () => useUiStore.getState().agentDraft;
     expect(draft()).toBe("");
 
     // Working auto-opens for the card actions and lets the editor remove each without touching the draft.
     // The typed request is there too, first, as it is about the whole video.
-    const working = [...container.querySelectorAll<HTMLLIElement>('.review-sec-body[aria-label="Working"] ol > li')];
+    const working = [...env.container.querySelectorAll<HTMLLIElement>('.review-sec-body[aria-label="Working"] ol > li')];
     expect(working[0]!.textContent).toContain("Lower the music.");
     const workingRows = working.slice(1);
     expect(workingRows.map(li => li.querySelector(".simple-edit-words")?.firstChild?.textContent)).toEqual(["B-roll of the launch", "Opening title"]);
@@ -146,36 +104,28 @@ describe("the × on a queued request", () => {
       id, projectId: PRJ, kind: "edit", agent: "claude", instruction: words, state, createdBy: { type: "human", name: "Editor" }, changeIds: [],
       createdAt: "2026-12-03T10:01:00.000Z", context: { message: words }, startedAt: state === "running" ? "2026-12-03T10:01:05.000Z" : undefined,
     });
-    useProjectStore.setState({ current: {
-      id: PRJ, project, timeline: db.timelines[project.head!]!, media: project.media, changes: [], notes: [], renders: db.renders,
+    useProjectStore.setState(readyProjectState(makeProjectData(db, {
+      changes: [], notes: [],
       tasks: [request("task_running", "running", "Add scrolling text"), request("task_typed", "queued", "Lower the music.")],
-      taskEvents: {}, versions: db.versions[PRJ]!,
-      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
-    }, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
+      taskEvents: {},
+    })));
     let land!: () => void;
     const landed = new Promise<void>(resolve => { land = resolve; });
     const becomes = (over: Partial<Task>) => useProjectStore.setState(({ current }) => ({ current: { ...current!,
       tasks: current!.tasks.map(t => t.id === "task_typed" ? { ...t, ...over } : t) } }));
     const cancelTask = vi.fn(async () => { becomes({ state: "cancelled" }); await landed; });
     useProjectStore.setState({ cancelTask });
-    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
-    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
-    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
-    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
-    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
-    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
-    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
-    vi.spyOn(api, "threadEdits").mockResolvedValue({ version: project.head!, edits: [] });
-    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    stubWorkspaceApi(db, { emptyThreadEdits: project.head! });
+    await act(async () => env.root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     await act(async () => {});
-    const row = [...container.querySelectorAll<HTMLLIElement>('.review-sec-body[aria-label="Working"] ol > li')]
+    const row = [...env.container.querySelectorAll<HTMLLIElement>('.review-sec-body[aria-label="Working"] ol > li')]
       .find(li => li.textContent?.includes("Lower the music."))!;
     const press = async (button: string, within: ParentNode = row) => {
       await act(async () => within.querySelector<HTMLButtonElement>(button)!.click());
       await act(async () => {});
     };
     return { press, cancelTask, becomes, answer: () => act(async () => land()),
-      box: () => container.querySelector<HTMLTextAreaElement>(".composer-input textarea")! };
+      box: () => env.container.querySelector<HTMLTextAreaElement>(".composer-input textarea")! };
   }
 
   it.each(["Remove in Working", "the × in its conversation"])("hands a waiting request's words to the box left on the page (%s)", async how => {
@@ -183,11 +133,11 @@ describe("the × on a queued request", () => {
     if (how === "Remove in Working") await press(".simple-stop");
     else {
       await press("button.simple-edit");
-      await press('[data-queued="task_typed"] .queue-remove', container);
+      await press('[data-queued="task_typed"] .queue-remove', env.container);
     }
     expect(cancelTask).toHaveBeenCalledExactlyOnceWith("task_typed", true);
     // The conversation held nothing but this request, so it closes as the request goes.
-    expect(container.querySelector('[data-queued="task_typed"]')).toBeNull();
+    expect(env.container.querySelector('[data-queued="task_typed"]')).toBeNull();
     await answer();
     expect(box().value).toBe("Lower the music.");
     expect(document.activeElement).toBe(box());
@@ -214,32 +164,24 @@ describe("the × on a queued request", () => {
       changeIds, createdAt: `2026-12-03T10:0${minute}:00.000Z`, context: { message: words, ...context },
       startedAt: state === "running" ? `2026-12-03T10:0${minute}:05.000Z` : undefined,
     });
-    const data: ProjectData = {
-      id: PRJ, project: { ...project, editingPaused: false }, timeline: db.timelines[project.head!]!, media: project.media, changes: [], notes: [], renders: db.renders,
+    const data = makeProjectData(db, {
+      project: { ...project, editingPaused: false }, changes: [], notes: [],
       tasks: [
         request("task_second", "queued", 3, "1:27 make the screenshots bigger everywhere"),
         request("task_first", "queued", 2, "Make the slide-outs smoother"),
         request("task_all", "running", 1, "Add scrolling text to every graphic"),
         request("task_saved", "running", 4, "Cut this", { time: 6, version: project.head! }, ["chg_gone"]),
       ],
-      taskEvents: {}, versions: db.versions[PRJ]!,
-      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
-    };
-    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
-    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
-    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
-    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
-    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
-    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
-    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
-    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
-    vi.spyOn(api, "threadEdits").mockResolvedValue({ version: project.head!, edits: [] });
+      taskEvents: {},
+    });
+    useProjectStore.setState(readyProjectState(data));
+    stubWorkspaceApi(db, { emptyThreadEdits: project.head! });
 
-    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    await act(async () => env.root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     await act(async () => {});
 
-    const rows = () => [...container.querySelectorAll<HTMLButtonElement>('.review-sec-body[aria-label="Working"] ol > li > button')];
-    expect([...container.querySelectorAll(".review-sec")].map(b => b.textContent)).toContain("Working4");
+    const rows = () => [...env.container.querySelectorAll<HTMLButtonElement>('.review-sec-body[aria-label="Working"] ol > li > button')];
+    expect([...env.container.querySelectorAll(".review-sec")].map(b => b.textContent)).toContain("Working4");
     expect(rows().map(r => r.querySelector(".simple-edit-words")?.firstChild?.textContent)).toEqual([
       "Add scrolling text to every graphic",
       "Make the slide-outs smoother",
@@ -250,9 +192,9 @@ describe("the × on a queued request", () => {
     expect(rows().map(r => !!r.querySelector(".review-work-elapsed-time")?.textContent)).toEqual([true, false, false, true]);
     // A press opens the request's conversation: its block while Scarlet is on it, its bubble while it waits.
     await act(async () => rows()[0]!.click());
-    expect(container.querySelector('#conversation-panel [data-run="task_all"]')).not.toBeNull();
-    await act(async () => container.querySelector<HTMLButtonElement>(".simple-header .conversation-back")!.click());
+    expect(env.container.querySelector('#conversation-panel [data-run="task_all"]')).not.toBeNull();
+    await act(async () => env.container.querySelector<HTMLButtonElement>(".simple-header .conversation-back")!.click());
     await act(async () => rows()[1]!.click());
-    expect(container.querySelector('#conversation-panel [data-queued="task_first"]')).not.toBeNull();
+    expect(env.container.querySelector('#conversation-panel [data-queued="task_first"]')).not.toBeNull();
   });
 });

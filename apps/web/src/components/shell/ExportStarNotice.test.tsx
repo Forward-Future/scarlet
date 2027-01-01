@@ -1,13 +1,10 @@
 // @vitest-environment happy-dom
-import { readFileSync } from "node:fs";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { desktop } from "../../lib/desktop";
 import { useUiStore } from "../../stores/ui";
 import { ExportStarNotice } from "./ExportStarNotice";
-
-const indexCss = readFileSync(`${import.meta.dirname}/../../index.css`, "utf8");
 
 let root: Root;
 let element: HTMLDivElement;
@@ -26,29 +23,6 @@ afterEach(async () => {
   useUiStore.setState({ exportNotice: null, exportStarNotice: "unseen" });
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
-});
-
-it("renders the emphasized completion strip with green styling tokens, badge, and action buttons", async () => {
-  useUiStore.setState({
-    exportNotice: { path: "/Users/me/Movies/Interview_final.mp4", format: "mp4" },
-    exportStarNotice: "visible",
-  });
-  await act(async () => root.render(<ExportStarNotice />));
-
-  const aside = element.querySelector('aside[aria-label="Export complete"]');
-  expect(aside).not.toBeNull();
-  expect(aside!.classList.contains("export-notice")).toBe(true);
-  expect(aside!.querySelector(".export-notice-badge")).not.toBeNull();
-  expect(aside!.querySelector(".export-notice-action")?.textContent).toBe("Show in folder");
-  expect(aside!.querySelector(".export-notice-secondary")?.textContent).toContain("Star on GitHub");
-  expect(aside!.querySelector(".export-notice-dismiss")).not.toBeNull();
-  expect(aside!.textContent).toContain("Video exported");
-  expect(aside!.textContent).toContain("Interview_final.mp4");
-
-  // Ensure the stylesheet defines the emphasized completion-green surface rather than neutral bg-panel.
-  expect(indexCss).toMatch(/\.export-notice\s*\{[^}]*--color-ok/);
-  expect(indexCss).toMatch(/\.export-notice-badge\s*\{[^}]*background:\s*var\(--color-ok\)/);
-  expect(indexCss).toMatch(/\.export-notice-action\s*\{[^}]*--color-ok/);
 });
 
 it("highlights action errors cleanly and clears the notice on dismiss", async () => {

@@ -96,6 +96,11 @@ interface StartupFailure {
 const TOOL_STARTS = 3;
 const NO_TOOLS = "Scarlet's tools took too long to start, so Gemini had nothing to edit with. A very busy computer can cause this. Try again.";
 
+// Private picture trials use one supplied image and a fresh session, with no tool server or workspace.
+type GeminiOptions = RunAgentOptions | (Omit<RunAgentOptions, "mcp" | "workspace" | "resumeSession"> & {
+  mcp: null; workspace?: never; resumeSession?: never; promptJpeg: string;
+});
+
 interface AttemptOutcome {
   result: RunAgentResult;
   startupFailure?: StartupFailure;
@@ -103,7 +108,7 @@ interface AttemptOutcome {
 }
 
 async function runGeminiAttempt(
-  opts: RunAgentOptions,
+  opts: GeminiOptions,
   env: NodeJS.ProcessEnv,
   bin: string,
   ownDir: string | undefined,
@@ -154,7 +159,7 @@ async function runGeminiAttempt(
   };
 
   // Each start's own: the tools of one that was stopped can come up late, and take up the file as they go.
-  const readyFile = ownDir && opts.mcp.saysReady ? join(ownDir, `scarlet-tools-ready-${randomUUID()}`) : undefined;
+  const readyFile = ownDir && opts.mcp?.saysReady ? join(ownDir, `scarlet-tools-ready-${randomUUID()}`) : undefined;
   let logsBefore: LogSnapshot;
   try {
     if (ownDir) {
@@ -239,7 +244,7 @@ async function runGeminiAttempt(
     stopSession();
   };
 
-  const mcpSpec = ownDir
+  const mcpSpec = ownDir && opts.mcp
     ? { ...opts.mcp, env: { ...opts.mcp.env, SCARLET_GEMINI_DIR: ownDir, ...(readyFile && { SCARLET_READY_FILE: readyFile }) } }
     : opts.mcp;
   const workspaceReadDirs = opts.workspace
@@ -248,7 +253,7 @@ async function runGeminiAttempt(
 
   const sendOpenSession = () => {
     step = "session_open";
-    const mcpServers = [acpMcpServer(mcpSpec)];
+    const mcpServers = mcpSpec ? [acpMcpServer(mcpSpec)] : [];
     const _meta = systemPromptMeta(opts.systemPrompt);
     if (opts.resumeSession) {
       sendRequest("session/resume", { sessionId: opts.resumeSession, cwd: opts.cwd, mcpServers, _meta });
@@ -320,7 +325,7 @@ async function runGeminiAttempt(
       // Every request is answered: agy waits on it, and a check that threw would hang the run until the stall limit.
       let allow = false;
       try {
-        allow = workspaceReadDirs ? workspacePermission(msg.params, [opts.cwd], workspaceReadDirs) : isScarletMcpPermission(msg.params);
+        allow = !!mcpSpec && (workspaceReadDirs ? workspacePermission(msg.params, [opts.cwd], workspaceReadDirs) : isScarletMcpPermission(msg.params));
       } catch (err) {
         runLog(`permission check failed, so the tool was refused: ${clip(errMsg(err))}`);
         opts.onEvent({ type: "log", text: `Scarlet couldn't check a tool's permission, so it was refused: ${err instanceof Error ? err.message : String(err)}` });
@@ -475,6 +480,10 @@ async function runGeminiAttempt(
     switch (step) {
       case "initialize": {
         acceptsImage = asRecord(asRecord(result.agentCapabilities)?.promptCapabilities)?.image === true;
+        if (!opts.mcp && !acceptsImage) {
+          failSession("This session cannot receive the sample frames.");
+          return;
+        }
         if (!takesSystemPrompt(result)) {
           const version = asString(asRecord(result.agentInfo)?.version);
           failSession(`This agy${version ? ` ${version}` : ""} doesn't take Scarlet's instructions (its initialize result lists no systemPrompt.append), so Gemini would edit without them. Update agy.`);
@@ -713,11 +722,11 @@ export async function preserveSignIn(
   return ownContent;
 }
 
-export async function runGemini(opts: RunAgentOptions): Promise<RunAgentResult> {
+export async function runGemini(opts: GeminiOptions): Promise<RunAgentResult> {
   return runGeminiWithRetry(opts, defaultStartupRetryPolicy());
 }
 
-export async function runGeminiWithRetry(opts: RunAgentOptions, policy: StartupRetryPolicy): Promise<RunAgentResult> {
+export async function runGeminiWithRetry(opts: GeminiOptions, policy: StartupRetryPolicy): Promise<RunAgentResult> {
   // Scarlet's own variables stay out of agy, so its terminal never holds the token.
   const env = workspaceEnv(opts.env ?? process.env, opts.workspace);
   // agy lets its sandboxed shell write to the temporary folder and nowhere else, whichever folder the session is on or
@@ -732,6 +741,7 @@ export async function runGeminiWithRetry(opts: RunAgentOptions, policy: StartupR
     opts.onEvent({ type: "log", text: `Gemini runs with the user's own settings: its own folder couldn't be made (${err instanceof Error ? err.message : String(err)}).` });
     return false;
   });
+  if (!madeOwnDir && !opts.mcp) return { ok: false, summary: "", error: "Could not isolate the picture trial." };
   const activeGeminiDir = madeOwnDir ? ownDir : undefined;
 
   const budgetMs = opts.timeoutMs !== undefined ? Math.min(policy.budgetMs, opts.timeoutMs) : policy.budgetMs;

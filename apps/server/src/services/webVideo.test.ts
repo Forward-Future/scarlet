@@ -8,7 +8,7 @@ import { createProject, type Project } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import { DOWNLOADERS } from "./videoDownloader.js";
-import { aboutWebVideo, captionLines, captionTrack, searchWebVideos, webVideoCaptions } from "./webVideo.js";
+import { aboutWebVideo, captionLines, captionTrack, partTimeoutMs, saveWebVideoPart, searchWebVideos, webVideoCaptions } from "./webVideo.js";
 
 let directory: string;
 let workspace: ScarletApp;
@@ -19,7 +19,7 @@ let project: Project;
  * for a part a test picture of the length asked, drawn by ffmpeg. Every call's arguments go to calls.jsonl.
  */
 const STAND_IN = `#!/usr/bin/env node
-const { appendFileSync, chmodSync, writeFileSync, readFileSync } = require("node:fs");
+const { appendFileSync, chmodSync, existsSync, writeFileSync, readFileSync } = require("node:fs");
 const { dirname } = require("node:path");
 const { execFileSync } = require("node:child_process");
 const args = process.argv.slice(2);
@@ -27,7 +27,9 @@ appendFileSync(process.env.CALLS, JSON.stringify(args) + "\\n");
 const after = name => args[args.indexOf(name) + 1];
 const url = args.at(-1);
 if (args.includes("--flat-playlist") && args.includes("-J")) {
+  if (url.includes("badsearch")) { console.log("{}"); process.exit(0); }
   if (url.includes("failsearch")) { console.error("ERROR: search temporarily unavailable"); process.exit(1); }
+  if (url.includes("hung")) return setInterval(() => {}, 1000);
   console.log(JSON.stringify({
     _type: "playlist",
     entries: [
@@ -42,20 +44,58 @@ if (args.includes("--flat-playlist") && args.includes("-J")) {
   if (url.includes("gone")) { console.error("ERROR: [youtube] gone: Video unavailable. This video is private"); process.exit(1); }
   if (url.includes("pyi-full")) { console.error("[PYI-22852:ERROR] Failed to extract entry: Cryptodome\\\\Cipher\\\\_raw_aes.pyd"); process.exit(1); }
   if (url.includes("enospc")) { console.error("ERROR: unable to write data: [Errno 28] No space left on device"); process.exit(1); }
+  if (url.includes("hung-page")) return setInterval(() => {}, 1000);
+  // Read again once its addresses stopped working, the page takes a moment.
+  if (url.includes("expired") && readFileSync(process.env.CALLS, "utf8").split('"-J"').length > 2) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
   if (url.includes("list")) { console.log(JSON.stringify({ _type: "playlist", entries: [] })); process.exit(0); }
   if (url.includes("inside-sub")) { console.log(JSON.stringify({ title: "Inside sub", webpage_url: url, formats: [{ url: "https://example.com/video.mp4" }], subtitles: { en: [{ url: "http://127.0.0.1:4317/sub.vtt" }] } })); process.exit(0); }
   if (url.includes("inside")) { console.log(JSON.stringify({ title: "Inside", webpage_url: url, formats: [{ url: "http://192.168.1.20/video.mp4" }] })); process.exit(0); }
   console.log(JSON.stringify({ title: "Agents at work", channel: "The Ledger", duration: url.includes("long") ? 7200 : 90, upload_date: "20261102", license: "Creative Commons Attribution license (reuse allowed)",
-    webpage_url: url.includes("slow") ? url : "https://example.com/watch?v=agents", width: 1920, height: 1080, language: "en", is_live: url.includes("live"),
+    webpage_url: url.includes("slow") || url.includes("missing-track") ? url : "https://example.com/watch?v=agents", width: 1920, height: 1080, language: "en", is_live: url.includes("live"),
     chapters: [{ start_time: 0, end_time: 30, title: "Intro" }, { start_time: 30, end_time: 90, title: "The demo" }], description: "A demo of agents.",
     subtitles: url.includes("silent") ? {} : { en: [{ ext: "json3", url: "https://example.com/captions" }] }, formats: [{ url: "https://example.com/video.mp4" }] }));
 } else if (args.includes("--skip-download")) {
   const info = JSON.parse(readFileSync(after("--load-info-json"), "utf8"));
+  if (info.webpage_url.includes("missing-track")) process.exit(0);
+  if (info.webpage_url.includes("slow-hung")) return setInterval(() => {}, 1000);
   if (info.webpage_url.includes("slow")) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
   writeFileSync(after("-o") + ".en.json3", JSON.stringify({ events: [{ tStartMs: 1200, segs: [{ utf8: "Here is the agent" }] }, { tStartMs: 1300, segs: [{ utf8: "\\n" }] },
     ...Array.from({ length: 2000 }, (_, i) => ({ tStartMs: 5000 + i * 1000, segs: [{ utf8: "running a task, line " + i }] }))] }));
 } else if (args.includes("--download-sections")) {
   const [, from, to] = /^\\*([\\d.]+)-([\\d.]+)$/.exec(after("--download-sections"));
+  if (from === "75") {
+    execFileSync(process.env.FFMPEG, ["-v", "error", "-f", "lavfi", "-i", "anullsrc", "-t", "1", after("-o").replace("%(ext)s", "wav")]);
+    process.exit(0);
+  }
+  if (from === "70") {
+    const info = JSON.parse(readFileSync(after("--load-info-json"), "utf8"));
+    const prior = readFileSync(process.env.CALLS, "utf8").trim().split("\\n").filter(l => l.includes("\\"*70-")).length;
+    if (prior === 1) {
+      console.error("[https @ 0x1] HTTP error 403 Forbidden\\nError opening input files: Server returned 403 Forbidden (access denied)\\nERROR: ffmpeg exited with code 8");
+      process.exit(1);
+    }
+    execFileSync(process.env.FFMPEG, ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=10", "-t", String(to - from), "-pix_fmt", "yuv420p",
+      after("-o").replace("%(ext)s", "mp4")]);
+    process.exit(0);
+  }
+  if (from === "71") {
+    console.error("Error opening input files: Server returned 403 Forbidden (access denied)\\nERROR: ffmpeg exited with code 8");
+    process.exit(1);
+  }
+  if (from === "72") {
+    setInterval(() => {}, 1000);
+    return;
+  }
+  if (from === "73" || from === "74") {
+    const called = () => readFileSync(process.env.CALLS, "utf8").trim().split("\\n");
+    if (called().filter(l => l.includes('"*' + from + "-")).length === 1) {
+      // The second part's addresses fail while the page is being read again for the first.
+      while (from === "74" && called().filter(l => l.includes('"-J"')).length < 2) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+      console.error("ERROR: ffmpeg exited with code 8");
+      process.exit(1);
+    }
+    if (!existsSync(after("--load-info-json"))) { console.error("ERROR: the page's reading is gone"); process.exit(1); }
+  }
   if (from === "80") {
     writeFileSync(after("-o").replace("%(ext)s", "mp4.part"), "");
     for (const file of [after("-o"), after("--load-info-json")]) chmodSync(dirname(file), 0o555);
@@ -177,6 +217,20 @@ describe("videos from the web", () => {
     expect([silent.video.title, silent.captions]).toEqual(["Agents at work", undefined]);
   });
 
+  it.skipIf(process.platform === "win32" || !!process.env.SCARLET_TEST_WEB_VIDEO)("distinguishes failed web video results from missing captions and empty searches", async () => {
+    const route = `/projects/${project.id}/web-videos`;
+    const url = "https://example.com/watch?v=missing-track";
+    for (let i = 0; i < 2; i++) {
+      const read = await api("POST", route, { url });
+      expect(await read.json()).toMatchObject({ captions: { warning: expect.stringContaining("no readable lines") } });
+    }
+    expect(calls().filter(args => args.includes("--skip-download"))).toHaveLength(2);
+    const audio = await api("POST", route, { url, from: 75, to: 76 });
+    expect(audio.status).toBe(502);
+    expect(await audio.json()).toMatchObject({ error: { message: expect.stringContaining("no readable video track") } });
+    expect((await api("POST", route + "/search", { query: "badsearch" })).status).toBe(502);
+  });
+
   it.skipIf(process.platform === "win32" || !!process.env.SCARLET_TEST_WEB_VIDEO)("saves one part, cut on the seconds asked, and hands it over once", async () => {
     const waiting = () => readdirSync(tmpdir()).filter(name => name.startsWith("scarlet-web-video-part-")).length;
     const before = waiting();
@@ -187,7 +241,7 @@ describe("videos from the web", () => {
     expect([video.title, part.from, part.to, part.duration, part.width, part.height]).toEqual(["Agents at work", 30.5, 33, 2.5, 320, 180]);
     expect(Buffer.from(part.poster!, "base64").subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8]));
     const cut = calls().find(args => args.includes("--download-sections"))!;
-    expect(cut).toEqual(expect.arrayContaining(["--download-sections", "*30.5-33", "--force-keyframes-at-cuts", "--merge-output-format", "mp4", "-S", "res:1080,vcodec:h264,acodec:aac"]));
+    expect(cut).toEqual(expect.arrayContaining(["--socket-timeout", "15", "--downloader-args", "ffmpeg_i:-rw_timeout 20000000 -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5", "--download-sections", "*30.5-33", "--force-keyframes-at-cuts", "--merge-output-format", "mp4", "-S", "res:1080,vcodec:h264,acodec:aac"]));
 
     expect((await api("GET", `/projects/${workspace.ctx.repos.projects.insert(createProject("Other")).id}/web-videos/${part.id}`)).status).toBe(404);
     const file = await api("GET", `/projects/${project.id}/web-videos/${part.id}`);
@@ -202,6 +256,76 @@ describe("videos from the web", () => {
     writeFileSync(poster, Buffer.from(part.poster, "base64"));
     const pixel = [...execFileSync(resolveFfmpeg(), ["-v", "error", "-i", poster, "-vf", "crop=16:16,scale=1:1:flags=area,format=rgb24", "-f", "rawvideo", "-"])];
     expect(Math.max(...[0x45, 0xcc, 0x2b].map((v, i) => Math.abs(v - pixel[i]!))), pixel.join()).toBeLessThanOrEqual(6);
+  });
+
+  it.skipIf(process.platform === "win32" || !!process.env.SCARLET_TEST_WEB_VIDEO)("retries once with a fresh reading after ffmpeg code 8 / 403, reports the underlying cause, and times out stalled downloads", async () => {
+    expect(partTimeoutMs(14)).toBe(60_000);
+    expect(partTimeoutMs(40)).toBe(85_000);
+    expect(partTimeoutMs(600)).toBe(150_000);
+
+    // Transient ffmpeg exit code 8 (403) recovers on a fresh reading.
+    const url = "https://example.com/watch?v=flaky";
+    const ok = await saveWebVideoPart(workspace.ctx, project.id, url, { from: 70, to: 71, height: 720 }, new AbortController().signal);
+    expect([ok.part.width, ok.part.height]).toEqual([320, 180]);
+    expect(calls().filter(args => args.includes("-J"))).toHaveLength(2);
+    expect(calls().filter(args => args.includes("*70-71"))).toHaveLength(2);
+
+    // Persistent ffmpeg exit code 8 includes the underlying 403 reason instead of a bare code.
+    const fail = await api("POST", `/projects/${project.id}/web-videos`, { url: "https://example.com/watch?v=forbidden", from: 71, to: 72 });
+    expect(fail.status).toBe(502);
+    expect((await fail.json() as { error: { message: string } }).error.message).toContain("ffmpeg exited with code 8 (Server returned 403 Forbidden (access denied))");
+
+    // A stalled download is cancelled and returns 504 video_timeout.
+    const before = readdirSync(tmpdir()).filter(name => name.startsWith("scarlet-web-video-part-")).length;
+    await expect(saveWebVideoPart(workspace.ctx, project.id, "https://example.com/watch?v=stalled", { from: 72, to: 73, height: 720 }, new AbortController().signal, { timeoutMs: 250 }))
+      .rejects.toMatchObject({ status: 504, code: "video_timeout" });
+    expect(readdirSync(tmpdir()).filter(name => name.startsWith("scarlet-web-video-part-")).length).toBe(before);
+  });
+
+  it.skipIf(process.platform === "win32" || !!process.env.SCARLET_TEST_WEB_VIDEO)("leaves a part the page it read again when another part of the same video fails on the page before it", async () => {
+    const url = "https://example.com/watch?v=expired", signal = new AbortController().signal;
+    await aboutWebVideo(workspace.ctx, url, signal);
+    const saved = await Promise.allSettled([73, 74].map(from => saveWebVideoPart(workspace.ctx, project.id, url, { from, to: from + 1, height: 720 }, signal)));
+    expect(saved.map(part => part.status === "rejected" ? String(part.reason) : part.value.part.from)).toEqual([73, 74]);
+    // Both use the one new reading.
+    expect(calls().filter(args => args.includes("-J"))).toHaveLength(2);
+  });
+
+  it.skipIf(process.platform === "win32" || !!process.env.SCARLET_TEST_WEB_VIDEO)("stops waiting for a page, captions or a search that never comes, and says so", async () => {
+    const captioned = "https://example.com/watch?v=slow-hung";
+    await aboutWebVideo(workspace.ctx, captioned, new AbortController().signal);
+    const real = AbortSignal.timeout.bind(AbortSignal);
+    const caller = real(6_000);
+    const limits = vi.spyOn(AbortSignal, "timeout").mockImplementation(ms => real(ms / 100));
+    try {
+      const failed = (running: Promise<unknown>) => running.then(() => "answered", (error: Error & { status?: number; code?: string }) => [error.status, error.code, error.message]);
+      const page = "https://example.com/watch?v=hung-page";
+      expect(await Promise.all([
+        failed(aboutWebVideo(workspace.ctx, page, caller)),
+        failed(saveWebVideoPart(workspace.ctx, project.id, page, { from: 1, to: 2, height: 720 }, caller)),
+        failed(webVideoCaptions(workspace.ctx, captioned, 0, caller)),
+        failed(searchWebVideos(workspace.ctx, { query: "hung" }, caller)),
+      ])).toEqual([
+        [504, "video_timeout", "Couldn't read that video: it timed out after 120 s."],
+        [504, "video_timeout", "Couldn't read that video: it timed out after 120 s."],
+        [504, "video_timeout", "Couldn't read that video's captions: it timed out after 120 s."],
+        [504, "video_timeout", "Couldn't search videos: it timed out after 120 s."],
+      ]);
+      // The two that wanted the same page waited for it once.
+      expect(calls().filter(args => args.at(-1) === page)).toHaveLength(1);
+    } finally {
+      limits.mockRestore();
+    }
+  }, 20_000);
+
+  it.skipIf(process.platform === "win32" || !!process.env.SCARLET_TEST_WEB_VIDEO)("takes a caller that went away for a cancellation, not a fault", async () => {
+    const lines = vi.spyOn(workspace.ctx, "log"), caller = new AbortController();
+    const answer = workspace.app.request(`/api/projects/${project.id}/web-videos/search`, { method: "POST", signal: caller.signal,
+      body: JSON.stringify({ query: "hung" }), headers: { ...auth(), "Content-Type": "application/json" } });
+    await vi.waitFor(() => expect(calls()).toHaveLength(1), { timeout: 5_000 });
+    caller.abort();
+    expect((await answer).status).toBe(499);
+    expect(lines.mock.calls.map(([line]) => line).filter(line => line.startsWith("[error]"))).toEqual([]);
   });
 
   it.skipIf(process.platform === "win32" || !!process.env.SCARLET_TEST_WEB_VIDEO)("says why a part failed, and carries on, when its folders can't be removed", async () => {

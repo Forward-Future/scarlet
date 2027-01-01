@@ -5,15 +5,16 @@ import { existsSync } from "node:fs";
 import { lstat, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { basename, extname, isAbsolute, join } from "node:path";
 import { MultipartParseError, parseMultipartRequest } from "@remix-run/multipart-parser/future";
-import { clipLogConversion, embedMediaMeta, openSeekableGraphic, packedGraphicPath, fileInDirectoryAsync, graphicFileStamp, indexedFrameInput, heardAudio, heardAudioKey, isLinkedMedia, isStillAsset, LOG_CONVERSION_REVISION, logConversionFromParams, logConversionOf, lookLutText, lutProblem, renameWithRetry, resolveLutFile, resolveMediaFileAsync } from "@scarlet/render";
+import { clipLogConversion, embedMediaMeta, ffprobeAvailable, openSeekableGraphic, packedGraphicPath, fileInDirectoryAsync, graphicFileStamp, indexedFrameInput, heardAudio, heardAudioKey, isLinkedMedia, isStillAsset, LOG_CONVERSION_REVISION, logConversionFromParams, logConversionOf, lookLutText, lutProblem, missingFfprobeMessage, renameWithRetry, resolveLutFile, resolveMediaFileAsync } from "@scarlet/render";
 import { Hono } from "hono";
 import { z } from "zod/v3";
-import { MediaFolderPath, TranscriptionService, AudioTrackSelection, DialogueVoiceRoles, isPlayableMedia, MediaKind, Provenance, WebSource } from "@scarlet/timeline";
+import { MediaFolderPath, TranscriptionService, AudioTrackSelection, DialogueVoiceRoles, isPlayableMedia, MediaKind, Provenance, SphericalCameraPose, WebSource } from "@scarlet/timeline";
 import { flattenWords, SEARCH_CONTEXT_WORDS_MOST } from "@scarlet/shared";
 import { retakeGroups } from "@scarlet/mcp/media-profile";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
+import { branchForAttempt, resolveBranchHeader } from "../services/branches.js";
 import { requestAttempt, requireProjectEditAttempt, requireProjectLocalPauseTarget } from "../services/taskAttempt.js";
 import { badRequest, conflict, forbidden, HttpError, notFound } from "../errors.js";
 import { clip, logId, throttledLog } from "../logText.js";
@@ -38,6 +39,7 @@ import { withFolderVideo } from "../services/videoFolders.js";
 import { fromLinkedComputer } from "../devices/origin.js";
 import { annotateMissingMedia } from "../services/mediaPath.js";
 import { readStillsWhenSeen } from "../services/mediaStills.js";
+import { refreshMediaProjection } from "../services/mediaProjection.js";
 import { latestTranscription, settleAlignment, startTranscription, transcriptionHeld } from "../services/transcription.js";
 import { waveformPauses } from "../services/waveformPauses.js";
 import { getWaveform, readWaveformCache } from "../services/waveforms.js";
@@ -45,6 +47,7 @@ import { fixTranscriptWords } from "../services/transcriptFix.js";
 import { recordingSpeechActivity } from "../services/recordingAudio.js";
 import { jsonBody, numberParam, optionalNumberParam, requireMedia, requireProjectHeader } from "./util.js";
 import { editorFirst } from "../services/editorFirst.js";
+import { scarletRenderAdapter } from "../render/scarletRender.js";
 
 const ImportRequest = z
   .object({
@@ -201,6 +204,9 @@ export function mediaRoutes(ctx: Ctx) {
       let provenance: Provenance | undefined;
       let source: WebSource | undefined;
       const guarded = await guardMediaUpload(ctx.paths.media(project.id), Number(c.req.header("content-length")), ctx.options.env);
+      if (ctx.render.probeMedia === scarletRenderAdapter.probeMedia && !ffprobeAvailable()) {
+        throw badRequest("probe_failed", missingFfprobeMessage());
+      }
       for await (const part of parseMultipartRequest(c.req.raw, { maxFileSize: Infinity })) {
         if (part.name === "file" && part.isFile) {
           if (name) throw badRequest("duplicate_file", "Send one file per upload");
@@ -255,7 +261,7 @@ export function mediaRoutes(ctx: Ctx) {
         saveTransferredVideo: fromLinkedComputer() && (!provenance || provenance.by === "human") && !source,
         kind: kind ? MediaKind.parse(kind) : undefined,
         // Which run added it is the engine's to say, from the run's own attempt.
-        by: provenance ? { ...provenance, taskId: attempt?.taskId || undefined } : { by: "human", name: c.var.user.name, createdAt: now() },
+        by: { ...(provenance ?? { by: "human", name: c.var.user.name, createdAt: now() }), taskId: attempt?.taskId || undefined },
         source: source && { ...source, ...(capture && { capture }) },
         uploadedBy: c.var.user.id,
       });
@@ -400,7 +406,7 @@ export function mediaRoutes(ctx: Ctx) {
       forceLibraryCopy = found.storage !== "linked";
       hideSourcePath = true;
     }
-    const by = body.provenance ? { ...body.provenance, taskId: attempt?.taskId || undefined } : { by: "human" as const, name: c.var.user.name, createdAt: now() };
+    const by = { ...(body.provenance ?? { by: "human" as const, name: c.var.user.name, createdAt: now() }), taskId: attempt?.taskId || undefined };
     if (body.url && importId && !attempt) {
       const media = await importUrlRequest(ctx, {
         cloudConsent: transcription.cloudConsent,
@@ -774,6 +780,19 @@ export function mediaRoutes(ctx: Ctx) {
     const native = rawW === "source" || c.req.query("native") === "1";
     const w = native ? (media.width || 3840) : Math.min(8192, Math.max(16, numberParam(rawW, "w", 640)));
     const format = c.req.query("format") === "png" ? "png" as const : "jpeg" as const;
+    let sphericalView: { pose: SphericalCameraPose; height: number } | undefined;
+    const camera = c.req.query("sphericalCamera");
+    if (camera !== undefined) {
+      if (native || c.req.query("area") !== undefined || c.req.query("grid") === "1")
+        throw badRequest("bad_camera", "Inspect a spherical view at an output width without area or grid.");
+      const angles = camera.split(",");
+      const [yaw, pitch, roll, fov] = angles.map(value => value.trim() ? Number(value) : NaN);
+      const parsed = SphericalCameraPose.safeParse({ yaw, pitch, roll, fov });
+      if (angles.length !== 4 || !parsed.success)
+        throw badRequest("bad_camera", "sphericalCamera is yaw,pitch,roll,fov in degrees. Yaw and roll range from -180 to 180, pitch from -90 to 90, and field of view from 1 to 170.");
+      const settings = resolveBranchHeader(ctx, media.projectId, branchForAttempt(ctx, media.projectId, requestAttempt(c.req.raw))).settings;
+      sphericalView = { pose: parsed.data, height: w * settings.height / settings.width };
+    }
     const file = await resolveMediaFileAsync(ctx.paths.media(media.projectId), media);
     // A recording moved or deleted outside Scarlet is asked for with every scrub.
     const info = file ? await stat(file).catch(() => undefined) : undefined;
@@ -782,8 +801,12 @@ export function mediaRoutes(ctx: Ctx) {
     if (!still && isLinkedMedia(media) && media.fingerprintStamp && info.size !== media.fingerprintStamp.size) {
       t = Math.min(t, (await ctx.render.probeMedia(file, c.req.raw.signal).catch(() => undefined))?.duration || t);
     }
+    if (sphericalView && (media.projection ?? await refreshMediaProjection(ctx, media.projectId, media.id,
+        AbortSignal.any([c.req.raw.signal, ctx.projectSignal(media.projectId)]))) !== "equirectangular") {
+      throw badRequest("unsupported_projection", "This recording is not a tagged equirectangular 360° video.");
+    }
     const source = media.kind === "graphic" ? graphicFileStamp(file, media, info) ?? info : info;
-    const preview = c.req.query("preview") === "1" && !native && format === "jpeg";
+    const preview = c.req.query("preview") === "1" && !native && format === "jpeg" && !sphericalView;
     // An agent's closer look: one area of the picture, in percent of it, and lines at round percents to name an area by.
     const asked = c.req.query("area")?.split(",").map(Number);
     if (asked && !(asked.length === 4 && asked.every(n => Number.isFinite(n) && n >= 0 && n <= 100) && asked[2]! - asked[0]! >= 1 && asked[3]! - asked[1]! >= 1))
@@ -815,7 +838,7 @@ export function mediaRoutes(ctx: Ctx) {
     // Mirror the clip renderer. A conversion LUT already handles the camera curve.
     const log = still ? undefined : clipLogConversion(color, lutName ? [{ type: "lut", enabled: true, params: { file: lutName, look } }] : []);
     const key = JSON.stringify([file, media.hash, source.size, source.mtimeMs, source.ctimeMs, t, native ? "source" : w, format, preview, area, !!grid, hdr, ...sdrLook ? [sdrLook] : [],
-      ...log ? [log, LOG_CONVERSION_REVISION] : [], ...lut ? [lut] : []]);
+      ...log ? [log, LOG_CONVERSION_REVISION] : [], ...lut ? [lut] : [], ...sphericalView ? [sphericalView] : []]);
     const frame = async (signal: AbortSignal, priority: PicturePriority) => {
       if (preview && !area && !grid && media.fps && media.width && media.height) {
         const minimumHeight = Math.ceil(w * media.height / media.width);
@@ -832,7 +855,7 @@ export function mediaRoutes(ctx: Ctx) {
       const indexedMp4 = await indexedFrameInput(file, media, signal);
       // The original decodes on an NVIDIA GPU when there is one, and an agent's video frame on a Mac's while the editor looks.
       const decoder = await frameDecoder(ctx.settings().render.hwaccel, priority, pictureLane(ctx), cpuOnly);
-      return ctx.render.extractFrame(file, t, { width: w, native, format, signal, indexedMp4, decoder, area, grid, fps: media.fps, hdr, sdrLook, log, lut, still });
+      return ctx.render.extractFrame(file, t, { width: w, native, format, signal, indexedMp4, decoder, area, grid, fps: media.fps, hdr, sdrLook, log, lut, still, ...(sphericalView && { sphericalView }) });
     };
     // Frames share the engine’s picture lane with contact sheets. The editor’s own requests go first, then the timeline’s.
     // The editor is looking at a source's pictures: background work yields meanwhile (editorFirst.ts), as for a cut's.
@@ -844,7 +867,7 @@ export function mediaRoutes(ctx: Ctx) {
     try {
       const raw = await frames.get(ctx, media.projectId, key, priority, c.req.raw.signal,
         (signal, priority) => priority === true ? editorFirst.making(() => frame(signal, priority)) : frame(signal, priority), gpu);
-      const bytes = format === "png" && !grid
+      const bytes = format === "png" && !grid && !sphericalView
         ? embedMediaMeta(Buffer.isBuffer(raw) ? raw : Buffer.from(raw), { mediaId: media.id, t, ...(area && { area }) })
         : raw;
       return new Response(new Uint8Array(bytes), { headers: { "Content-Type": format === "png" ? "image/png" : "image/jpeg", "Cache-Control": "private, max-age=3600" } });

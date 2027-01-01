@@ -5,6 +5,7 @@ import * as client from "../lib/client";
 import { api } from "../lib/client";
 import { buildDb } from "../lib/mock/fixtures";
 import { desktop } from "../lib/desktop";
+import { useModelPreferences } from "./modelPicker";
 import { useHostsStore } from "./hosts";
 
 const host = (id: string, online = true) => ({ id, name: id, online, agents: [] }) as unknown as AgentHost;
@@ -153,4 +154,53 @@ it("waits for refreshed helper choices and ignores older settings that arrive af
   old.resolve({ settings: { ...settings, watching: "codex:missing" } });
   await first;
   expect(useHostsStore.getState().modelSettings?.watching).toBe("auto");
+});
+
+it("keeps local hosts ahead of linked hosts across live updates and overlapping loads", async () => {
+  const local = host("host_local");
+  const linked = host("linked_peer");
+  useHostsStore.setState({ hosts: [local, linked], status: "ready" });
+  const updatedLocal = { ...local, name: "updated" } as AgentHost;
+  useHostsStore.getState().apply(updatedLocal);
+  expect(useHostsStore.getState().hosts.map(h => h.id)).toEqual(["host_local", "linked_peer"]);
+
+  // A live update for the local host arriving while `load()` is in flight must stay in front too.
+  const read = deferred();
+  vi.spyOn(api, "hosts").mockReturnValueOnce(read.promise);
+  const pending = useHostsStore.getState().load();
+  useHostsStore.getState().apply({ ...local, name: "in-flight" } as AgentHost);
+  read.resolve({ hosts: [local, linked] });
+  await pending;
+  expect(useHostsStore.getState().hosts.map(h => [h.id, h.name])).toEqual([
+    ["host_local", "in-flight"],
+    ["linked_peer", "linked_peer"],
+  ]);
+});
+
+it("asks linked computers to refresh their model lists when refreshing on desktop", async () => {
+  vi.stubGlobal("__TAURI_INTERNALS__", {});
+  onTestFinished(() => { vi.unstubAllGlobals(); });
+  vi.spyOn(desktop, "hostRefreshAgents").mockResolvedValue({ agents: [], error: null } as never);
+  vi.spyOn(desktop, "info").mockResolvedValue({ customOpenaiModels: [], customClaudeModels: [], customGeminiModels: [] } as never);
+  vi.spyOn(api, "hosts").mockResolvedValue({ hosts: [] });
+  const refreshPeers = vi.spyOn(client.localApi(), "refreshHosts").mockResolvedValue({ ok: true });
+  await useHostsStore.getState().refreshModels();
+  expect(refreshPeers).toHaveBeenCalledWith({ local: false, peers: true });
+});
+
+it("imports a local default once and reads subsequent synced choices without echoing them", async () => {
+  const before = useModelPreferences.getState();
+  onTestFinished(() => { useModelPreferences.setState(before, true); });
+  const initial = { agent: "claude" as const, model: "sample-model" };
+  const newer = { ...initial, effort: "high" };
+  const settings = buildDb().settings;
+  before.setDefaultProjectModel(initial);
+  vi.spyOn(api, "settings").mockResolvedValueOnce({ settings })
+    .mockResolvedValue({ settings: { ...settings, defaultProjectModel: newer } });
+  const write = vi.spyOn(api, "updateSettings").mockResolvedValue({ settings: { ...settings, defaultProjectModel: initial } });
+  await useHostsStore.getState().loadModelSettings();
+  expect(write).toHaveBeenCalledWith({ initialProjectModel: initial });
+  await useHostsStore.getState().loadModelSettings();
+  expect(useModelPreferences.getState().defaultProjectModel).toEqual(newer);
+  expect(write).toHaveBeenCalledTimes(1);
 });

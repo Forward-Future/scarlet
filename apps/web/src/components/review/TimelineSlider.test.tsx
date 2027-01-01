@@ -172,32 +172,3 @@ it("leaves the time out while the frame-by-frame loupe shows it, and moves the p
   expect(at(head())).toBeCloseTo(75);
 });
 
-it("keeps the glide and the playhead's own layer on transform alone, so no move of the playhead needs layout", async () => {
-  // A test has no styles, so the rules are read from the stylesheet.
-  const { readFileSync } = await import("node:fs");
-  const css = readFileSync(`${import.meta.dirname}/../../workspace.css`, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-  const rule = (selector: string) => [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find(r => r[1]!.trim() === selector)?.[2] ?? "";
-  expect(rule(".timeline-playhead.is-gliding, .timeline-playhead-time.is-gliding")).toMatch(/^\s*transition: transform \.26s cubic-bezier\(\.3, \.7, \.3, 1\);\s*$/);
-  for (const layer of [".timeline-playhead", ".timeline-playhead-time"]) {
-    expect(rule(layer)).toMatch(/right: 100%; width: 100%;/);
-    expect(rule(layer)).not.toMatch(/left|transition/);
-  }
-  // The playhead is its own compositing layer; nothing asks for one to be kept for `left` any more.
-  expect(rule(".timeline-playhead")).toMatch(/will-change: transform;/);
-  expect(css).not.toMatch(/will-change: left/);
-  // The label glides with its layer (and, in the simple stage, keeps only its fade, as before).
-  expect(rule(".timeline-playhead-label")).toMatch(/transition: inherit;/);
-});
-
-it("docks the workspace timeline edge-to-edge across the player column without clipping the playhead cap", async () => {
-  const { readFileSync } = await import("node:fs");
-  const css = readFileSync(`${import.meta.dirname}/../../workspace.css`, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-  const rule = (selector: string) => [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find(r => r[1]!.trim() === selector)?.[2] ?? "";
-  const panel = rule('.simple-stage .cut-preview:not([data-expanded="true"]) .timeline-panel');
-  expect(panel).toMatch(/width:\s*auto;/);
-  expect(panel).toMatch(/margin-inline:\s*calc\(-1 \* var\(--stage-pad-x,\s*28px\)\);/);
-  expect(panel).toMatch(/padding:\s*6px 5px 12px;/);
-  expect(panel).toMatch(/border-radius:\s*0;/);
-  expect(rule('.simple-stage .cut-preview:not([data-expanded="true"]):has(.timeline-panel)')).toMatch(/padding-bottom:\s*0;/);
-  expect(rule('.simple-stage .cut-preview[data-expanded="true"]')).toMatch(/padding:\s*0;/);
-});

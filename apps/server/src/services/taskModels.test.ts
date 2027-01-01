@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createProject, type Change } from "@scarlet/timeline";
 import { ATTEMPT_HEADER, DEFAULT_TASK_MODELS, REVIEW_TASK_ID, TASK_HEADER, type AgentAvailability, type AgentHost, type Task } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
@@ -29,6 +29,7 @@ beforeEach(async () => {
   ({ ctx } = workspace);
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   await ctx.close();
   await rm(dataDir, { recursive: true, force: true });
 });
@@ -234,7 +235,9 @@ it("applies the saved check-in choice to the request and its graphics work", asy
   const { run } = await handOffWithLook();
   const parent = ctx.repos.tasks.get(run.context.checksTaskId!)!;
   for (const task of [parent, run]) {
-    expect(taskPrompt(ctx, task).instruction).toContain("A verified web visual or routine layout choice needs no flag");
+    const { instruction } = taskPrompt(ctx, task);
+    expect(instruction).toContain("A specific clip, image or post found to fill a request still goes to Needs review");
+    expect(instruction).toContain("Other verified web visuals and routine layouts need no flag");
   }
 });
 
@@ -617,6 +620,32 @@ it("defers only incidental stock workflows on a specialist hand-off and keeps th
   expect(taskSkillContext(ctx, handoff)).toEqual(original);
 });
 
+it.each([true, false])("includes guides named outside the workflow and their dependencies, pinned=%s", pinned => {
+  const add = (name: string, content: string, enabled = true) => ctx.repos.skills.put({
+    id: "skl_" + name, name, description: name, scope: "team", ownerId: null, projectId: null,
+    content, enabled, version: 1, source: "bundled",
+  });
+  const parent = add("show", "---\non-request: labels\n---\nOnly when asked, /labels.");
+  const specialist = add("draw", "---\nruns: pictures\nextends: base\n---\nDraw.");
+  const base = add("base", "Use the grid.");
+  const labels = add("labels", "Labels use /type.");
+  const type = add("type", "Plain text.");
+  const named = add("extra", "Follow @another-style.");
+  add("off", "Disabled.", false);
+  const task = request();
+  const handoff: Task = { ...task, kind: "hand_off", context: {
+    ...task.context, skillIds: pinned ? [parent.id] : undefined,
+    handOff: { typeId: "pictures", name: "Pictures", brief: "Use /labels and /extra, skip /off." },
+  } };
+  const result = taskSkillContext(ctx, handoff);
+  for (const guide of [specialist, base, labels, type, named]) expect(result.skills).toContainEqual(guide);
+  expect(result.skills.map(s => s.name)).not.toContain("off");
+  expect(result.skills.filter(s => s.id === labels.id)).toHaveLength(1);
+  expect(result.styleSkills.map(s => s.id)).not.toContain(named.id);
+  handoff.context.handOff!.typeId = "unlinked";
+  expect(taskSkillContext(ctx, handoff).skills).toContainEqual(named);
+});
+
 it("includes the matching enabled motion-graphics skill in full on motion-graphics hand-offs", async () => {
   ctx.repos.settings.update({ taskModels: graphics("gemini:gemini-3-pro") });
   const host = hostWith([
@@ -702,4 +731,111 @@ it("releases a finished request and its queued follow-up if its unclaimed specia
   expect(ctx.repos.tasks.get(child.id)?.state).toBe("cancelled");
   expect(ctx.repos.tasks.get(parent.id)).toMatchObject({ state: "failed", interrupted: true, error: expect.stringContaining("delegated edit") });
   expect(next()?.id).toBe(follow.id);
+});
+
+/** A request at work in its own CLI session whose hand-off is still waiting to start when its model signs out. */
+async function signedOutBeforeStart(whileWaiting: (claude: Task) => void) {
+  ctx.repos.settings.update({ taskModels: graphics("gemini:gemini-3-pro"), learningChecks: false });
+  const agents = (loggedIn: boolean) => hostWith([{ id: "claude", installed: true }, { id: "gemini", installed: true, loggedIn, models: ["gemini-3-pro"] }]);
+  const claude = claimTask(ctx, agents(true), request("claude").id)!;
+  ctx.repos.tasks.put({ ...ctx.repos.tasks.get(claude.id)!, session: { agent: "claude", id: "lead" } });
+  const { handoffId } = await handOff(ctx, claude.id, { type: "Motion graphics", brief: "Add a title" }, 0) as { handoffId: string };
+  whileWaiting(ctx.repos.tasks.get(claude.id)!);
+  let wakes = 0;
+  ctx.bus.on("ws", e => { if (e.type === "task.updated" && e.task.id === claude.id && e.task.state === "queued") wakes++; });
+  return { host: agents(false), claude, handoffId, wakes: () => wakes,
+    notices: () => ctx.repos.taskEvents.list(claude.id, "conversation").filter(e => e.data?.warning === "model_unavailable").map(e => e.text) };
+}
+const SIGNED_OUT = { state: "unavailable", reason: "gemini-3-pro, the model the editor chose for Motion graphics, isn't signed in on this computer. " +
+  "Tell the editor it isn't available instead of silently doing Motion graphics yourself." };
+
+it("wakes a request once with why its hand-off never started when the model signed out meanwhile", async () => {
+  const { host, claude, handoffId, wakes, notices } = await signedOutBeforeStart(run => finishRun(ctx, run, { state: "done", summary: "Titles are under way.", sessionId: "lead" }));
+  recoverTasks(ctx);
+  expect(ctx.repos.tasks.get(claude.id)).toMatchObject({ state: "queued", endedHandOffs: [handoffId] });
+  expect(notices()).toEqual(["gemini-3-pro (Motion graphics) isn’t signed in on this computer."]);
+  recoverTasks(ctx);
+  expect(taskPrompt(ctx, claimTask(ctx, host, claude.id)!)).toMatchObject({ resumeSession: "lead", instruction: expect.stringContaining(`handoffId ${handoffId}`) });
+  for (let i = 0; i < 2; i++) expect(await handOff(ctx, claude.id, { handoffId }, 0)).toEqual(SIGNED_OUT);
+  expect(finishRun(ctx, ctx.repos.tasks.get(claude.id)!, { state: "done", summary: "The titles need Gemini." })).toMatchObject({ state: "done", summary: "The titles need Gemini." });
+  recoverTasks(ctx);
+  expect(ctx.repos.tasks.get(claude.id)?.state).toBe("done");
+  expect(wakes()).toBe(1);
+  expect(notices()).toHaveLength(1);
+});
+
+it("doesn't wake a request for a hand-off it was already told couldn't start", async () => {
+  const { claude, handoffId, wakes, notices } = await signedOutBeforeStart(() => {});
+  expect(await handOff(ctx, claude.id, { handoffId }, 0)).toEqual(SIGNED_OUT);
+  expect(finishRun(ctx, ctx.repos.tasks.get(claude.id)!, { state: "done", summary: "The titles need Gemini.", sessionId: "lead" })).toMatchObject({ state: "done" });
+  recoverTasks(ctx);
+  expect(ctx.repos.tasks.get(claude.id)?.state).toBe("done");
+  expect(wakes()).toBe(0);
+  expect(notices()).toEqual(["gemini-3-pro (Motion graphics) isn’t signed in on this computer."]);
+});
+
+it("avoids host reads when all task models are 'same' and shares one read across handOffTypes and GET /tasks/:taskId", async () => {
+  const options = {
+    efforts: [{ id: "low" }, { id: "medium" }, { id: "high" }],
+    speeds: [{ id: "standard" }],
+    defaultEffort: "medium",
+    defaultSpeed: "standard",
+  };
+  hostWith([
+    { id: "claude", installed: true, loggedIn: true, models: ["sample-claude"], modelLabels: { "sample-claude": "Sample Claude" }, modelOptions: { "sample-claude": options } },
+    { id: "gemini", installed: true, loggedIn: true, models: ["sample-gemini"], modelLabels: { "sample-gemini": "Sample Gemini" }, modelOptions: { "sample-gemini": { ...options, inputModalities: ["text", "audio", "video", "image"] } } },
+    { id: "codex", installed: true, loggedIn: true, models: ["sample-codex"], modelLabels: { "sample-codex": "Sample Codex" }, modelOptions: { "sample-codex": options } },
+  ]);
+  const task = request("claude", "sample-claude", { effort: "medium" });
+  const selectSpy = vi.spyOn(ctx.repos.hosts, "select");
+
+  // Default "same" entries never inspect hosts.
+  expect(handOffTypes(ctx, task)).toEqual([]);
+  expect(selectSpy).toHaveBeenCalledTimes(0);
+
+  // Non-edit tasks also never inspect hosts even on GET /tasks/:taskId.
+  const transcribe = createTask(ctx, { projectId: task.projectId, kind: "transcribe", agent: "claude", instruction: "Transcribe", context: {}, createdBy: by });
+  const headers = { Authorization: `Bearer ${accessToken(ctx)}` };
+  expect((await workspace.app.request(`/api/tasks/${transcribe.id}?events=none`, { headers })).status).toBe(200);
+  expect(selectSpy).toHaveBeenCalledTimes(0);
+
+  // Multiple non-"same" entries (including same model with different effort) read hosts once.
+  ctx.repos.settings.update({
+    listening: "gemini:sample-gemini",
+    watching: "gemini:sample-gemini",
+    imageGeneration: "gemini:sample-gemini",
+    taskModels: [
+      { id: "titles", name: "Titles", description: "Titles", model: "gemini:sample-gemini", effort: "high" },
+      { id: "graphics", name: "Graphics", description: "Graphics", model: "codex:sample-codex", effort: "high" },
+      { id: "deep-pass", name: "Deep pass", description: "Deep", model: "claude:sample-claude", effort: "high" },
+      { id: "same-pass", name: "Same pass", description: "Same", model: "claude:sample-claude", effort: "medium" },
+      { id: "default-pass", name: "Default", description: "Default", model: "same" },
+    ],
+  });
+  const offered = handOffTypes(ctx, task);
+  expect(offered.map(t => t.id)).toEqual(["titles", "graphics", "deep-pass"]);
+  expect(selectSpy).toHaveBeenCalledTimes(1);
+
+  // GET /tasks/:taskId shares one read across listenerFor, watcherFor, imageGeneratorFor, and handOffTypes.
+  selectSpy.mockClear();
+  const res = await workspace.app.request(`/api/tasks/${task.id}?events=none`, { headers });
+  expect(res.status).toBe(200);
+  const body = await res.json() as { listener?: unknown; watcher?: unknown; imageGenerator?: unknown; taskModels?: Array<{ id: string }> };
+  expect(body.listener).toBeTruthy();
+  expect(body.watcher).toBeTruthy();
+  expect(body.imageGenerator).toBeTruthy();
+  expect(body.taskModels?.map(t => t.id)).toEqual(["titles", "graphics", "deep-pass"]);
+  expect(selectSpy).toHaveBeenCalledTimes(1);
+
+  // Subsequent request observes updated offline status instead of caching across requests.
+  hostWith([], 120_000);
+  selectSpy.mockClear();
+  const res2 = await workspace.app.request(`/api/tasks/${task.id}?events=none`, { headers });
+  expect(res2.status).toBe(200);
+  const body2 = await res2.json() as { listener?: unknown; watcher?: unknown; imageGenerator?: unknown; taskModels?: unknown[] };
+  expect(body2.listener).toBeUndefined();
+  expect(body2.watcher).toBeUndefined();
+  expect(body2.imageGenerator).toBeUndefined();
+  expect(body2.taskModels).toBeUndefined();
+  expect(selectSpy).toHaveBeenCalledTimes(1);
 });

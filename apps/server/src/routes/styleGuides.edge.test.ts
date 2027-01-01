@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createProject, type Project } from "@scarlet/timeline";
-import { ATTEMPT_HEADER, STYLE_GUIDE_LIMITS, TASK_HEADER, type StyleGuideAsset, type StyleGuideRecord, type Task } from "@scarlet/shared";
+import { ATTEMPT_HEADER, LIBRARY_PROJECT_ID, STYLE_GUIDE_LIMITS, TASK_HEADER, type StyleGuideAsset, type StyleGuideRecord, type Task } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken, editorToken, publishDesktopSession } from "../auth.js";
 import { MAX_ATTACHMENT_BYTES } from "../services/graphics.js";
@@ -179,18 +179,19 @@ describe("guides that aren't there", () => {
 });
 
 describe("asking Scarlet to edit a style guide", () => {
-  it("runs on the library's default agent when none is chosen, and needs a project to run from", async () => {
+  it("runs on the library's default agent when none is chosen, even with no local projects", async () => {
     const guide = await createGuide({ name: "agentless" });
     const res = await api("POST", `/style-guides/${guide.id}/edit`, { prompt: "Make it calmer." });
     expect(res.status).toBe(201);
     const { task } = await res.json() as { task: Task };
     expect(task.agent).toBe(workspace.ctx.settings().defaultAgent);
+    expect(task.projectId).toBe(LIBRARY_PROJECT_ID);
 
     const other = await createGuide({ name: "homeless" });
     expect((await api("DELETE", `/projects/${project.id}`)).status).toBeLessThan(300);
     const noHome = await api("POST", `/style-guides/${other.id}/edit`, { prompt: "Make it calmer.", agent: "claude" });
-    expect(noHome.status).toBe(409);
-    expect(await errorCode(noHome)).toBe("no_project");
+    expect(noHome.status).toBe(201);
+    expect(((await noHome.json()) as { task: Task }).task.projectId).toBe(LIBRARY_PROJECT_ID);
   });
 });
 
@@ -200,7 +201,7 @@ describe("a style_guide_edit task saving its guide", () => {
     const { task } = await (await api("POST", `/style-guides/${guide.id}/edit`, { prompt: "Add sounds", agent: "claude" })).json() as { task: Task };
     const startedAt = "2026-11-26T09:00:00.000Z";
     saveTask(workspace.ctx, { ...task, state: "running", hostId: "host_1", startedAt });
-    const save = (body: Record<string, unknown>, taskId = task.id, projectId = project.id) =>
+    const save = (body: Record<string, unknown>, taskId = task.id, projectId = task.projectId) =>
       api("POST", `/projects/${projectId}/tasks/${taskId}/style-guide-edit`, { styleGuideId: guide.id, hostId: "host_1", ...body }, { [TASK_HEADER]: task.id, [ATTEMPT_HEADER]: startedAt });
     return { guide, task, save };
   }

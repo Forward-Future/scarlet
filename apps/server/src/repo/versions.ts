@@ -1,4 +1,4 @@
-import { Author, readBeside, settle, shareUnchanged, Timeline, timelineDuration } from "@scarlet/timeline";
+import { Author, readBeside, settle, shareUnchanged, Timeline, timelineDuration, type Clip } from "@scarlet/timeline";
 import type { VersionSummary } from "@scarlet/shared";
 import type { Db } from "../db.js";
 
@@ -227,31 +227,93 @@ export class VersionsRepo {
 // After every save the edits list, the library's count, a prompt and each check read a project's history again. Its
 // versions stay decoded between them on one budget, so what one reader worked out about a version (`reading`) serves
 // the others. Only a committed version is kept, so a rollback never leaves one behind, and each reader looks up which
-// are still in the library, so a purge or another engine's restore takes one away. The readers walk a history in the
-// same order each time, so one that doesn't fit whole is decoded whole again by each of them. A 23-minute edit's 162
-// versions took 15 MiB, and grew by a third with 60 more cuts.
+// are still in the library, so a purge or another engine's restore takes one away. A 23-minute edit's 162 versions took
+// 15 MiB, and grew by a third with 60 more cuts.
 const SHARED_BYTES = 64 * 1024 * 1024;
 /** A version whose text is longer than this is decoded for each reader. */
 const LARGEST_SHARED = 8 * 1024 * 1024;
 const SHARED_VERSIONS = 1024;
 /** What a version holds for each of its clips besides the clip: its place in the lists, and in what was read of it. */
 const SLOT = 64;
-type Shared = { bytes: number; entries: Map<string, { timeline: Timeline; bytes: number }>; latest: Map<string, string> };
+/** The versions read last stay whatever goes: a reader comes back to the few around the one it is on. */
+const AT_HAND = 8;
+/** How many versions no longer kept have their last read remembered. */
+const GONE_KEPT = 8192;
+type Entry = { projectId: string; timeline: Timeline; bytes: number; used: number };
+/**
+ * `entries` is in the order they were last read. `held` counts the kept versions each clip is in: whichever of them goes,
+ * the clip takes up its room until the last one has. `gone` has when a version no longer kept was last read.
+ */
+type Shared = { bytes: number; reads: number; entries: Map<string, Entry>; held: Map<Clip, { versions: number; bytes: number }>; gone: Map<string, number>; latest: Map<string, string> };
 const pools = new WeakMap<object, Shared>();
+
+function drop(pool: Shared, key: string) {
+  const entry = pool.entries.get(key);
+  if (!entry) return;
+  pool.entries.delete(key);
+  pool.bytes -= entry.bytes;
+  for (const track of entry.timeline.tracks) for (const clip of track.clips) {
+    const held = pool.held.get(clip)!;
+    if (--held.versions) continue;
+    pool.held.delete(clip);
+    pool.bytes -= held.bytes;
+  }
+}
+
+function keep(pool: Shared, key: string, projectId: string, timeline: Timeline, size: number) {
+  const clips = timeline.tracks.reduce((n, track) => n + track.clips.length, 0);
+  const bytes = SLOT * (clips + 64) + (clips ? 0 : size);
+  pool.entries.set(key, { projectId, timeline, bytes, used: ++pool.reads });
+  pool.bytes += bytes;
+  for (const track of timeline.tracks) for (const clip of track.clips) {
+    const held = pool.held.get(clip);
+    if (held) held.versions++;
+    else {
+      pool.held.set(clip, { versions: 1, bytes: size / clips });
+      pool.bytes += size / clips;
+    }
+  }
+}
+
+/**
+ * Make room for `key`, just read. Another project's versions go first, the one read longest ago before the others.
+ * Readers walk a history in the same order each time, so in one that doesn't fit whole, the version read longest ago is
+ * the next to be read: letting that one go would have every reader decode the whole history. One that comes back after
+ * longer than any kept has waited is part of such a walk, and takes the place of one the walk has just passed. One
+ * that is new, or was read more recently than that, is what readers are on now, and takes the oldest's.
+ */
+function makeRoom(pool: Shared, key: string, projectId: string) {
+  const { entries, gone } = pool, before = gone.get(key);
+  gone.delete(key);
+  while (pool.bytes > SHARED_BYTES || entries.size > SHARED_VERSIONS) {
+    let out: string | undefined;
+    for (const [other, entry] of entries) if (entry.projectId !== projectId) {
+      out = other;
+      break;
+    }
+    if (out === undefined) {
+      const [oldest, entry] = entries.entries().next().value!;
+      const walking = before !== undefined && before < entry.used;
+      out = walking ? [...entries.keys()].at(-1 - AT_HAND) ?? oldest : oldest;
+    }
+    gone.set(out, entries.get(out)!.used);
+    drop(pool, out);
+  }
+  for (const oldest of gone.keys()) {
+    if (gone.size <= GONE_KEPT) break;
+    gone.delete(oldest);
+  }
+}
 
 /** Reads a project's versions, each the one every such reader shares: never change one. `get` gives a copy to change. */
 export function sharedVersions(versions: Pick<VersionsRepo, "get" | "cachedSize" | "ids" | "exists">, projectId: string): (version: string) => Timeline | undefined {
   let pool = pools.get(versions);
-  if (!pool) pools.set(versions, pool = { bytes: 0, entries: new Map(), latest: new Map() });
+  if (!pool) pools.set(versions, pool = { bytes: 0, reads: 0, entries: new Map(), held: new Map(), gone: new Map(), latest: new Map() });
   const { entries, latest } = pool;
   let present: ReadonlySet<string> | undefined;
   const keyOf = (version: string) => JSON.stringify([projectId, version]);
   // Most clips are written as in the version before, or in the last one read, which is counted with them.
   const priorOf = (parent: string | null) => ((parent ? entries.get(keyOf(parent)) : undefined) ?? entries.get(latest.get(projectId) ?? ""))?.timeline;
-  const drop = (key: string) => {
-    pool.bytes -= entries.get(key)?.bytes ?? 0;
-    entries.delete(key);
-  };
   return version => {
     const key = keyOf(version);
     const hit = entries.get(key);
@@ -260,10 +322,11 @@ export function sharedVersions(versions: Pick<VersionsRepo, "get" | "cachedSize"
       // One saved since this reader began isn't in that list yet.
       if (present.has(version) || versions.exists(projectId, version)) {
         entries.delete(key);
+        hit.used = ++pool.reads;
         entries.set(key, hit);
         return hit.timeline;
       }
-      drop(key);
+      drop(pool, key);
     }
     const row = versions.get(projectId, version, priorOf);
     if (!row) return undefined;
@@ -271,16 +334,10 @@ export function sharedVersions(versions: Pick<VersionsRepo, "get" | "cachedSize"
     // versions. Bound tiny entries too, since each has object overhead outside the JSON.
     const size = versions.cachedSize(projectId, version);
     if (!size || size > LARGEST_SHARED) return row.timeline;
-    const { timeline, own } = shareUnchanged(priorOf(row.parent), row.timeline);
-    const clips = timeline.tracks.reduce((n, track) => n + track.clips.length, 0);
-    const bytes = SLOT * (clips + 64) + (clips ? size * own / clips : size);
-    entries.set(key, { timeline: settle(timeline), bytes });
+    const { timeline } = shareUnchanged(priorOf(row.parent), row.timeline);
+    keep(pool, key, projectId, settle(timeline), size);
     latest.set(projectId, key);
-    pool.bytes += bytes;
-    for (const oldest of entries.keys()) {
-      if (pool.bytes <= SHARED_BYTES && entries.size <= SHARED_VERSIONS) break;
-      drop(oldest);
-    }
+    makeRoom(pool, key, projectId);
     return timeline;
   };
 }

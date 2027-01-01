@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { join } from "node:path";
+import { measureLayoutBinary } from "./measureLayout";
 import { expect } from "vitest";
 import baseCss from "../src/index.css?inline";
 import simpleCss from "../src/simple.css?inline";
@@ -142,7 +142,7 @@ export function checkEditCardLayout(card: string, fullNote: string, player?: str
     const notes = [...document.querySelectorAll('.edit-card-full-cue')].map(note => note.getBoundingClientRect());
     return { failures, separated: notes.length > 1 && notes.every((box, i) => !i || box.top >= notes[i - 1].bottom) };
   })()`;
-  const output = execFileSync("xcrun", ["swift", join(import.meta.dirname, "measureLayout.swift")], {
+  const output = execFileSync(measureLayoutBinary(), [], {
     input: JSON.stringify({ html, waitFor, measure }), encoding: "utf8", timeout: 60_000,
   });
   expect(JSON.parse(output)).toEqual({ failures: [], separated: true });

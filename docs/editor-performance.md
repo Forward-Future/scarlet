@@ -766,16 +766,128 @@ Tried and left out:
 - A second lane of the media engine for preview copies made one about 1.35 times as fast, for more memory, and what the chip encodes can't be shown to be the same.
 - The closing check's joins read before it is asked for would be grouped otherwise, and Whisper can then hear other words.
 - Shorter slices when a project's edits are first listed, with the files a window waits for ahead of them, gained nothing measurable once each clip is checked once.
-- The last sound encode of a finished preview started early: 1.08 times. It is one stream whose every frame depends on the one before.
+- The last sound encode of a finished preview started early: 1.08 times. It is one stream whose every frame depends on the one before. Encoded in parts side by side since (`soundParts.ts`, below).
 
 Seen and left:
 
 - The program that fetches web video unpacks itself at every start, 8 s each time. Kept unpacked it starts in 0.3 s. Scarlet would have to fetch its other package.
 - **Restart to update** unpacks 487 MB while the editor waits: 390 s over 47 presses, up to 102 s. It could be done in the background, with the files checked again before the swap.
-- A finished preview's sound is encoded to AAC after its exact mix is ready, most of a 46 s median wait on long edits. Carrying the exact mix instead would change what the preview file holds.
+- A finished preview's sound is encoded to AAC after its exact mix is ready, most of a 46 s median wait on long edits. Carrying the exact mix instead would change what the preview file holds. It is encoded in parts since.
 - The first picture of a video on another computer: a prototype that read the file's index in fewer trips took 517 ms instead of 808 on a fast network, and was slower in one round on a slow one.
 - Codex and the other harnesses with a single tool call run even reads one at a time, so briefs handed off in one message still start one after another there.
 
 ```sh
 MODELS="/path/to/local/models" SCARLET_BIN_DIR="/Applications/Scarlet.app/Contents/MacOS" node apps/server/scripts/bench-pass-prep.mjs <recording>...
 ```
+
+## The sound of a speed ramp
+
+A ramp is stretched in steps of up to 0.08 s, about 13 for each second it lasts, and all of them play in one FFmpeg. They were joined one after another, so the first step went through every later join, and each was handed the whole recording to take its own part from. Twice as long a ramp took five or six times as long to play.
+
+Neighbouring steps are now joined first, then those pairs, and so on. A long ramp's recording is first cut into stretches of 16 steps (`joinStretches` and `stretchSlices` in `packages/render/src/graph.ts`). Every sample is the same as before, so sound that is finished keeps its name. That was checked byte for byte on 600 random clips: ramps, steady speeds, backwards, with fades and effects, in mono and stereo, from WAV, FLAC, AAC and AC-3, whole and in the parts that playback joins. Cleaning up a voice can't be compared so, since its model gives slightly different sound each time it runs, before and after. It was checked with that model taken out.
+
+What is left grows with the number of filters: FFmpeg looks through all of them for each step of its work. Mixing long ramps in the 10-second sections of a busy edit would avoid that too, but its joins are not the same samples.
+
+## The sound of a long edit, encoded side by side
+
+The app's log of 2026-12-17 to 12-25 held 39 finished previews of 238–561 sections. In 19 of them the last thing the preview waited for was one FFmpeg encoding the whole soundtrack to AAC on one core. Now a soundtrack of two minutes or more is encoded in parts of 30 s, on up to a quarter of the cores and at most eight (two on a computer with twice as much work as cores), and the parts are written as one file (`packages/render/src/soundParts.ts`).
+
+Each part starts four to six seconds before the one ahead of it ends. It takes over right after a packet that both encoders made alike, byte for byte, so every packet is still decoded after the one its encoder made before it. Where two parts have no such packet they are encoded again as one. Where too many joins are like that, one encoder does the whole, as it does whenever anything fails (“When the parts have little in common”, below).
+
+Measured on December 25, 2026 (M3 Ultra, 28 cores, shared with other work at a load of 19–49), main `597e88c9` and this branch in turn, with the sections already mixed:
+
+| The finished soundtrack | Before | After |
+| --- | ---: | ---: |
+| 23 min, 250 clips, median of 5 | 41.7 s (39.3–48.9) | 10.3 s (7.4–13.0) |
+| The same once at a load over 56, with two encoders | 62.6 s | 35.7 s |
+| 23 min with loudness and a true-peak limiter on the whole mix, median of 3 | 44.9 s (43.3–49.2) | 27.3 s (23.3–27.3) |
+
+With such a limiter, the limiter itself is what takes the time: it hears all that came before and runs on one core. The parts are encoded while it plays, from a temporary file of 1.4 GB an hour. An edit under two minutes is encoded as before.
+
+At 252 joins, in speech, music, percussion, clipped and mastered sound, a sweep and speech with silences, the error at a join and in the two seconds after it was like that of another ordinary encode at the same moments. Against the single encode it was 2.2 dB larger at worst at a join and 4.0 dB in the two seconds after one, and the other ordinary encodes' 3.3 and 4.3 dB. Packet counts, times, priming and length were the same as the single encode's. These are measurements: nobody had listened to it when this was written.
+
+A soundtrack keeps its name in the cache, so none that is finished is made again. The 128k sound of the smaller export and the 320k of the best one are still encoded in one go. An edit of 16 clips or fewer, whose sound one FFmpeg mixed and encoded, was at first left as it was; it follows below.
+
+### With two encoders
+
+With two encoders, on a computer with 8 to 11 cores or a busy one, trying parts of 30 s and giving up cost up to 1.9 times what one encoder takes, since two make up for little that is done twice. They now share an edit of more than 16 clips differently (`encodeInTwo`). One encodes from the start and the other from the middle. The first goes on past the middle until it makes a packet that the second made too, byte for byte, once the second has had 6 s to settle, the most a part has at any other join. The first then stops. If there is no such packet, it has encoded the whole by itself.
+
+Measured on December 26, 2026 on the same Mac, encoding alone with two encoders. The shorter lengths were timed twice at a load of 11–13 (the slower is given; the two were within 0.1 s), 12 minutes once at a load of 26–29. Each cell has one encoder, parts of 30 s, and this:
+
+| Sound, seconds | 2½ min | 5 min | 12 min |
+| --- | ---: | ---: | ---: |
+| Speech | 2.5 / 1.8 / 1.6 | 5.1 / 3.2 / 2.8 | 13.2 / 8.4 / 8.2 |
+| Music | 2.1 / 2.5 / 1.3 | 4.1 / 3.6 / 2.4 | 10.1 / 8.0 / 5.2 |
+| Speech over music | 2.2 / 2.5 / 1.3 | 4.2 / 3.7 / 2.4 | 11.8 / 10.1 / 7.3 |
+| Speech over dense music | 2.2 / 1.5 / 1.4 | 4.1 / 3.5 / 2.3 | 11.2 / 16.9 / 9.3 |
+| Noise like rain | 1.5 / 2.3 / 1.5 | 3.0 / 3.8 / 3.1 | 9.6 / 9.6 / 4.1 |
+| A tone | 1.8 / 2.0 / 1.8 | 3.5 / 6.5 / 2.0 | 11.4 / 12.7 / 4.5 |
+
+Where the two have nothing in common, it takes up to 4% longer than one encoder. At 12 of these joins the error against the source was at most 0.1 dB larger than the single encode's in the 0.1 s around the join, 1.9 dB in the two seconds after it, and 0.3 dB over the rest of the file. An edit of 16 clips or fewer, or with effects on the whole mix, keeps to parts of 30 s here: its mix is encoded while it plays, and the middle would come late. With two encoders the finished file is no longer the same to the byte as with more.
+
+### Edits of a few clips
+
+One FFmpeg still mixes such an edit from start to end. From two minutes on, it now writes the mix uncompressed to a temporary file, and the parts are encoded from that file while it grows. The file takes 1.4 GB for an hour of stereo at 48 kHz and is removed at the end. It isn't made when it would take more than a quarter of the free space, or when all such files together would pass 4 GB, about three hours. One FFmpeg then does it all, as before, and as it does when anything fails.
+
+The mix is kept in floating point, the encoder's own format. A 24-bit file would cut off peaks over full scale. The graph also has to end in that format by name: a speed change otherwise works in other numbers for a file than for the encoder. Kept so, the mix encoded in one go is the earlier soundtrack to the byte.
+
+Measured on December 25, 2026 on the same Mac at a load of 5–16 (25 in the hour made from nothing), old and new in turn:
+
+| Export | Before | After |
+| --- | ---: | ---: |
+| 26 min, 10 clips, pictures already made, median of 5 | 30.0 s (29.7–30.1) | 6.2 s (6.2–6.3) |
+| 60 min uncut, pictures already made, median of 3 | 91.6 s | 17.4 s |
+| 60 min uncut, 640×360, nothing made yet, once | 98.3 s | 39.3 s |
+| 3 min of 4K, nothing made yet, median of 3 | 25.3 s | 25.4 s |
+| 1 min, sound alone, median of 5 | 1.06 s | 1.04 s |
+
+In an hour of computer speech over a soft tone, the parts were as close to the mix as one encoder: 41.2 dB against 41.0, and 30.5 against 29.3 in the worst second. Three other ordinary encodes had 40.8–40.9 and 28.3–30.3. Any encode misses a moment now and then, for some 10 ms: four single encodes had 6–13 such spots in the hour and the parts 16, none of them within 0.1 s of a join and three in the two seconds after one, where chance would put one. Apple's decoder gave the same picture.
+
+Measuring the loudness of an edit of a few clips still takes one FFmpeg, with no encoder in it.
+
+### When the parts have little in common
+
+At first one encoder did the whole as soon as more than one join in eight had no packet in common. Dense stereo sound misses more than that, so much music was encoded in parts for a while and then all over again, which took longer than before there were parts. Missing one is no reason to stop, since the two parts are encoded again as one. What counts is how much would be done twice.
+
+It now goes by the share of joins missing so far, counted from the start of the sound: at one more than half, one encoder takes over. A long soundtrack is allowed one more for every 20 joins, to get past a hard stretch, unless there are only two encoders, which make up for little that is done twice (`tooFewJoins`). Two now do that only for a mix that is still played (“With two encoders”, above). A higher limit on the whole count was worse: with half of all joins allowed, sound that never matches was only given up near the end.
+
+Measured on December 26, 2026 on the same Mac at a load of 4–19, medians of three, encoding alone:
+
+| Sound, encoders | One encoder | One in eight | Now |
+| --- | ---: | ---: | ---: |
+| 46 min of music, three | 35.7 s | 48.1 s | 19.5 s |
+| 12 min of music, three | 9.4 s | 11.2 s | 6.2 s |
+| 12 min of music, eight | 9.7 s | 10.1 s | 3.9 s |
+| 12 min of music, two (n=2) | 9.3 s | 11.4 s | 8.1 s |
+| 5 min of music, two | 3.9 s | 6.0 s | 4.5 s |
+| 12 min of speech, three | 8.4 s | 4.0 s | 4.1 s |
+| 12 min of noise like rain, which never matches, three | 6.5 s | 7.2 s | 7.2 s |
+| 2½ min of it, two | 1.4 s | 2.2 s | 2.2 s |
+| 5 min of speech over dense music, two (n=2) | 5.0 s | 6.9 s | 8.4 s |
+
+So sound that never matches still pays for the try, 0.4 to 0.8 s here at any length up to 12 minutes, and with two encoders sound that matches at about half of its joins can lose more than before.
+
+### The parts of the last soundtrack
+
+A change to one clip's volume still encoded the whole soundtrack again. Each part is now kept in the project's render cache, under a name made of everything that decides its bytes: the mixed sections it is cut from, with their sizes and times, where it starts and ends in them, the bit rate, sample rate and channels, and all that FFmpeg says of its build (`keptParts`, `keptMovie`). It ends with a hash of its name and contents. One that is missing, short or damaged is encoded again. The finished file is the same to the byte with and without kept parts.
+
+Measured on December 26, 2026 (M3 Ultra, 28 cores, load 13–56), both builds in turn, medians of five, first encodes of 45 and 90 minutes of three. Computer speech, and Apple's ringtones as music, in clips of 14 s:
+
+| The finished soundtrack, seconds | Speech, before | After | Music, before | After |
+| --- | ---: | ---: | ---: | ---: |
+| 10 min, one clip's volume | 7.7 | 1.4 | 3.1 | 0.7 |
+| 45 min, one clip's volume | 12.1 | 1.1 | 12.1 | 1.7 |
+| 90 min, one clip's volume | 23.0 | 1.3 | 20.7 | 2.0 |
+| 10 min, a trim in the middle | 2.5 | 1.7 | 3.2 | 2.5 |
+| 45 min, a trim in the middle | 12.7 | 6.5 | 11.8 | 7.4 |
+| 90 min, a trim in the middle | 22.5 | 12.2 | 20.4 | 11.5 |
+| 45 min, first encode | 12.2 | 12.2 | 11.6 | 11.5 |
+| 90 min, first encode | 23.1 | 23.0 | 20.9 | 21.1 |
+
+The runs of 10 minutes of speech were the noisiest (6.6–9.1 s before, 1.3–2.3 after). The whole finished preview of a 9.5-minute edit went from 2.2 to 0.9 s after a volume change (eight changes each), and FFmpeg's processor time from 15.1 s to 0.9–1.7. A change to captions alone encoded nothing before either.
+
+The parts of a first encode add 27 MB for 10 minutes of speech or music, 110–150 MB for 45 and 216–307 MB for 90. A volume change adds 2–4 MB, and a trim in the middle about half as much as the first encode. Clear cache, the size limit and the clean-up count them like other sections.
+
+What comes after a trim is encoded again, so one near the start gains nothing. A packet is 1,024 samples, and a trim seldom moves the later sound by a whole number of them: of trims by 1 to 3,000 frames at 48 kHz, 0.1% at 29.97 frames a second, 6% at 30 and 12.5% at 25. The packets after any other are different ones in a fresh encode too.
+
+There is no gain with two encoders (8 to 11 cores, or a busy computer): their soundtrack is cut in two, not in parts of 30 s, and is another file. It took the same time before and after with 8 cores, which was set in the code on the same Mac; with 12 set so, a volume change went from 7.1 to 1.0 s for 10 minutes of speech. Nor is there any for 16 clips or fewer, for effects on the whole mix, or for sound with too little in common (8.1 and 7.7 s for 10 minutes that never matches at its start).

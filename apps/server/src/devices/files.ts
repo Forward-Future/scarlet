@@ -4,7 +4,7 @@ import { mkdir, readdir, rm, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { renameWithRetry } from "@scarlet/render";
+import { hashFile, renameWithRetry } from "@scarlet/render";
 import { z } from "zod/v3";
 import { badRequest, HttpError } from "../errors.js";
 
@@ -52,13 +52,10 @@ export async function listFiles(root: string, skip = new Set<string>()): Promise
 }
 
 export async function hashFileOnDisk(file: string, signal?: AbortSignal): Promise<string> {
-  const hash = createHash("sha256");
-  const source = createReadStream(file, { flags: (constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)) as unknown as string });
-  for await (const chunk of source) {
+  return hashFile(file, undefined, signal, { noFollow: true }).catch(error => {
     signal?.throwIfAborted();
-    hash.update(chunk as Buffer);
-  }
-  return hash.digest("hex");
+    throw error;
+  });
 }
 
 /** `failed` hears of a file that can't be read, or isn't as long as promised, before the request sending it does. */

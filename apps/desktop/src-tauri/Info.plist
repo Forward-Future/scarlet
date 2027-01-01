@@ -6,6 +6,16 @@
   <string>Scarlet connects to your other computers to open and move your projects.</string>
   <key>NSMicrophoneUsageDescription</key>
   <string>Scarlet uses the microphone to record voice notes for your AI editing agent.</string>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>Scarlet reads your Desktop folder so you can browse and import videos, including from your other computers.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>Scarlet reads your Downloads folder so you can browse and import videos, including from your other computers.</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>Scarlet reads your Documents folder so you can browse and import videos, including from your other computers.</string>
+  <key>NSRemovableVolumesUsageDescription</key>
+  <string>Scarlet reads removable drives so you can browse and import videos, including from your other computers.</string>
+  <key>NSNetworkVolumesUsageDescription</key>
+  <string>Scarlet reads network folders so you can browse and import videos, including from your other computers.</string>
   <key>NSAppTransportSecurity</key>
   <dict>
     <key>NSAllowsLocalNetworking</key>

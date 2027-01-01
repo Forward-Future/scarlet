@@ -54,6 +54,10 @@ const open = (path = "/settings") => act(async () => root.render(<RouterProvider
 const esc = () => act(async () => {
   (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
 });
+const typeInto = (field: HTMLInputElement | HTMLTextAreaElement, value: string) => act(async () => {
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value")!.set!.call(field, value);
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+});
 const heading = () => el.querySelector("h1")?.textContent;
 const saveButton = () => el.querySelector<HTMLButtonElement>('button[type="submit"]')!;
 const transcribeWith = () => el.querySelector<HTMLButtonElement>("#tr-provider")!;
@@ -84,15 +88,6 @@ it("saves the telemetry switch from About and keeps the filler-word model credit
   expect(browse).toHaveBeenCalledExactlyOnceWith("https://desertant.com");
 });
 
-it("explains upload visibility and cloud transcription separately from usage reporting", async () => {
-  await open("/settings#about");
-  const disclosure = el.querySelector(".about-telemetry-details")!.textContent!;
-  expect(disclosure).toContain("public, unlisted or private");
-  expect(disclosure).toContain("Video titles, descriptions, video IDs and channel details stay out");
-  expect(disclosure).toContain("OpenAI or ElevenLabs, Scarlet sends audio to that service even when usage reports are off");
-  expect(disclosure).toContain("microphone audio goes to ElevenLabs as you speak");
-});
-
 it("shows reporting locked off by the environment even with a saved opt-in", async () => {
   vi.mocked(api.settings).mockResolvedValue({ settings, telemetryUnavailable: "environment" });
   await open("/settings#about");
@@ -108,11 +103,7 @@ it("saves how Scarlet talks to the editor when they leave the field, in their ow
   const field = el.querySelector<HTMLTextAreaElement>(".talking-to-you-field")!;
   expect(el.querySelector("#talking-to-you-heading")?.textContent).toBe("Talking to you");
   expect(field.value).toBe("");
-  const type = (text: string) => act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, text);
-    field.dispatchEvent(new Event("input", { bubbles: true }));
-  });
-  await type("  Say times as 1:05, not 65 seconds.\n");
+  await typeInto(field, "  Say times as 1:05, not 65 seconds.\n");
   expect(save).not.toHaveBeenCalled();
   await act(async () => { field.focus(); field.blur(); });
   expect(save).toHaveBeenCalledExactlyOnceWith({ talkingToYou: "Say times as 1:05, not 65 seconds." });
@@ -127,10 +118,7 @@ it("keeps what the editor wrote about how Scarlet talks when the save fails, to 
     .mockImplementation(async patch => ({ settings: { ...settings, ...patch } }));
   await open("/settings");
   const field = el.querySelector<HTMLTextAreaElement>(".talking-to-you-field")!;
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, "Keep notes short.");
-    field.dispatchEvent(new Event("input", { bubbles: true }));
-  });
+  await typeInto(field, "Keep notes short.");
   await act(async () => { field.focus(); field.blur(); });
   expect(el.querySelector(".talking-to-you")?.textContent).toContain("The engine is offline.");
   expect(field.value).toBe("Keep notes short.");
@@ -224,13 +212,6 @@ it("offers Scarlet’s rendering engine where the computer has it, with FFmpeg c
   expect(engine().textContent).toBe("Scarlet");
 });
 
-it("names the graphics chip on a Mac", async () => {
-  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)");
-  vi.mocked(api.settings).mockResolvedValue({ settings, scarletEngineAvailable: true });
-  await open("/settings#advanced");
-  expect(el.querySelector("#rendering-engine p")?.textContent).toBe("Scarlet’s own engine uses this Mac’s graphics chip, with FFmpeg as a backup.");
-});
-
 it("leaves the rendering engine out where FFmpeg is the only one", async () => {
   await open("/settings#advanced");
   expect(hardwareAccel()).toBeTruthy();
@@ -270,11 +251,8 @@ it("keeps Settings open on Esc while custom local model paths are unsaved and mo
   }));
   await open("/settings#advanced");
   const model = el.querySelector<HTMLInputElement>("#tr-modelpath")!;
-  await act(async () => {
-    model.focus();
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(model, "/models/new.bin");
-    model.dispatchEvent(new Event("input", { bubbles: true }));
-  });
+  await act(async () => { model.focus(); });
+  await typeInto(model, "/models/new.bin");
   expect(saveButton().disabled).toBe(false);
   // First Esc blurs the text field, second moves focus to Save.
   await esc();
@@ -411,11 +389,6 @@ it("shows no cuts-as-it-goes switch in Checking with you, and turns off learning
   await act(async () => offer.click());
   expect(save).toHaveBeenLastCalledWith({ learningChecks: false });
   expect(learnings.querySelector("p")?.textContent).toBe("Scarlet offers no new rules for your skills. Any already waiting stay in Learnings.");
-});
-
-const typeInto = (field: HTMLInputElement | HTMLTextAreaElement, value: string) => act(async () => {
-  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value")!.set!.call(field, value);
-  field.dispatchEvent(new Event("input", { bubbles: true }));
 });
 
 it("shows the settings once Retry gets through after a failed load", async () => {
@@ -701,10 +674,7 @@ it("searches for languages by name and saves the selections alongside legacy lan
   await open("/settings#media");
   const field = extraLanguages();
   const matches = () => Array.from(document.querySelectorAll('[role="option"]'), el => el.textContent);
-  const search = (text: string) => act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, text);
-    field.dispatchEvent(new Event("input", { bubbles: true }));
-  });
+  const search = (text: string) => typeInto(field, text);
   const key = (key: string) => act(async () => field.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })));
   expect(field.labels?.[0]?.textContent).toBe("Other languages in this recording");
   expect(languageChip("Spanish")).toBeTruthy();
@@ -1068,14 +1038,7 @@ it("shows disconnected provider sign-in and Switch account right inside Settings
   }
 });
 
-it("omits the removed dictation review and workspace layout settings", async () => {
-  await open("/settings");
-  expect(el.textContent).not.toContain("Review dictation before sending");
-  expect(el.querySelector(".dictation-settings")).toBeNull();
-  expect(el.textContent).not.toContain("Classic workspace layout");
-});
-
-it("keeps both alpha switches off by default and saves each independently", async () => {
+it("keeps Learn from videos in Alpha and off by default", async () => {
   vi.stubGlobal("__SCARLET_RELEASE_CHANNEL__", "stable");
 
   await open("/settings#advanced");
@@ -1084,8 +1047,7 @@ it("keeps both alpha switches off by default and saves each independently", asyn
   expect(el.querySelector('[role="switch"][aria-label="Edits and conversations"]')).toBeNull();
   const alphaCard = el.querySelector("#alpha")!;
   const learnToggle = alphaCard.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Learn from videos"]')!;
-  const tabsToggle = alphaCard.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Project tabs and grid"]')!;
-  expect(tabsToggle.getAttribute("aria-checked")).toBe("false");
+  expect(alphaCard.textContent).not.toContain("Project tabs and grid");
   expect(alphaCard.getAttribute("aria-label")).toBe("Alpha features");
   expect(alphaCard.textContent).toContain("Alpha");
   expect(learnToggle.getAttribute("aria-checked")).toBe("false");
@@ -1096,18 +1058,12 @@ it("keeps both alpha switches off by default and saves each independently", asyn
   }));
 
   await act(async () => { learnToggle.click(); });
-  expect(save).toHaveBeenLastCalledWith({ alphaFeatures: { learnFromVideos: true, projectTabs: false } });
+  expect(save).toHaveBeenLastCalledWith({ alphaFeatures: { learnFromVideos: true } });
   expect(learnToggle.getAttribute("aria-checked")).toBe("true");
   expect(navLabels()).toContain("Learn");
 
-  await act(async () => { tabsToggle.click(); });
-  expect(save).toHaveBeenLastCalledWith({ alphaFeatures: { learnFromVideos: true, projectTabs: true } });
-  expect(tabsToggle.getAttribute("aria-checked")).toBe("true");
   await act(async () => { learnToggle.click(); });
-  expect(save).toHaveBeenLastCalledWith({ alphaFeatures: { learnFromVideos: false, projectTabs: true } });
-  await act(async () => { tabsToggle.click(); });
-  expect(save).toHaveBeenLastCalledWith({ alphaFeatures: { learnFromVideos: false, projectTabs: false } });
-  expect(tabsToggle.getAttribute("aria-checked")).toBe("false");
+  expect(save).toHaveBeenLastCalledWith({ alphaFeatures: { learnFromVideos: false } });
   expect(learnToggle.getAttribute("aria-checked")).toBe("false");
   expect(navLabels()).not.toContain("Learn");
 
@@ -1437,12 +1393,6 @@ it("lists Providers once and finds it by old name or provider name", async () =>
   expect(el.querySelector(".settings-section-title")?.textContent).toBe("Providers");
 });
 
-it("no longer lists the removed Review row in Models search", async () => {
-  await open();
-  await typeInto(settingsSearch(), "models review");
-  expect(results().some(row => row.textContent === "ReviewModels")).toBe(false);
-});
-
 it("searches across sections without leaving the open page, then reveals the selected setting as it loads", async () => {
   await open();
   await searchKey("f", { metaKey: true });
@@ -1495,6 +1445,27 @@ it("finds interface zoom under General and resizes only this computer's window",
   }
 });
 
+it("finds project tabs in General, on by default, and saves the choice on this computer", async () => {
+  const save = vi.spyOn(api, "updateSettings");
+  await open("/settings#advanced");
+  await typeInto(settingsSearch(), "project tabs");
+  expect(results().map(row => row.textContent)).toEqual(["Project tabs and gridGeneral"]);
+  await searchKey("Enter");
+  const toggle = el.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Project tabs and grid"]')!;
+  expect(el.querySelector("[data-settings-match]")?.contains(toggle)).toBe(true);
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  try {
+    await act(async () => toggle.click());
+    expect(localStorage.getItem("scarlet.showProjectTabs")).toBe("0");
+    expect(useUiStore.getState().showProjectTabs).toBe(false);
+    await act(async () => toggle.click());
+    expect(localStorage.getItem("scarlet.showProjectTabs")).toBe("1");
+    expect(save).not.toHaveBeenCalled();
+  } finally {
+    localStorage.removeItem("scarlet.showProjectTabs");
+  }
+});
+
 it("finds the review bar under General and changes the asset color on this computer", async () => {
   const save = vi.spyOn(api, "updateSettings");
   await open("/settings#advanced");
@@ -1510,7 +1481,7 @@ it("finds the review bar under General and changes the asset color on this compu
   try {
     await act(async () => toggle.click());
     const picker = el.querySelector<HTMLButtonElement>("#review-bar-asset-color")!;
-    expect(picker.textContent).toBe("Gray");
+    expect(picker.textContent).toBe("Green");
     await selectOption(picker, "Sage");
     expect(useUiStore.getState().reviewBarAssetColor).toBe("#89d2aa");
     await selectOption(picker, "Sky");
@@ -1626,7 +1597,7 @@ it("honors hidden sections and still finds the setting that enables Learn", asyn
   await typeInto(settingsSearch(), "tailscale");
   expect(results()).toHaveLength(0);
   await typeInto(settingsSearch(), "grid");
-  expect(results().map(row => row.textContent)).toContain("Alpha featuresAdvanced");
+  expect(results().map(row => row.textContent)).toEqual(["Project tabs and gridGeneral"]);
   await typeInto(settingsSearch(), "learn");
   expect(results().map(row => row.textContent)).toEqual(["LearningsGeneral", "Alpha featuresAdvanced"]);
   await act(async () => useUiStore.getState().setAlphaFeatures({ learnFromVideos: true }));

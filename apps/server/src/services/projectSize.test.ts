@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createProject } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
-import { invalidateProjectSize, measureProjectSize, withProjectSizes } from "./projectSize.js";
+import { ACTIVE_TTL_MS, IDLE_TTL_MS, invalidateProjectSize, measureProjectSize, withProjectSizes } from "./projectSize.js";
 import { clearClaimedCache, claimProjectCache } from "./storage.js";
 
 const reads = vi.hoisted(() => ({ active: 0, peak: 0 }));
@@ -197,7 +197,7 @@ it("returns expired totals immediately, shares one refresh and never revives a c
     writeFileSync(file, Buffer.alloc(50));
     expect(await library()).toBe(50);
     writeFileSync(file, Buffer.alloc(80));
-    now.mockReturnValue(Date.now() + 31_000);
+    now.mockReturnValue(Date.now() + IDLE_TTL_MS + 1_000);
     const before = new Set(ctx.pending);
     expect(await Promise.all([library(), library()])).toEqual([50, 50]);
     const work = [...ctx.pending].filter(job => !before.has(job));
@@ -205,7 +205,7 @@ it("returns expired totals immediately, shares one refresh and never revives a c
     await Promise.all(work);
     expect(await library()).toBe(80);
 
-    now.mockReturnValue(Date.now() + 31_000);
+    now.mockReturnValue(Date.now() + IDLE_TTL_MS + 1_000);
     expect(await library()).toBe(80);
     invalidateProjectSize(ctx, projectId);
     writeFileSync(file, Buffer.alloc(100));
@@ -221,7 +221,7 @@ it("measures newly linked media even while a library refresh is scanning the pre
   const now = vi.spyOn(Date, "now").mockReturnValue(Date.now());
   try {
     expect((await withProjectSizes(ctx, summaries, "library"))[0]?.sizeBytes).toBe(0);
-    now.mockReturnValue(Date.now() + 31_000);
+    now.mockReturnValue(Date.now() + IDLE_TTL_MS + 1_000);
     await withProjectSizes(ctx, summaries, "library");
     // The refresh has read linked media and yielded for its first filesystem operation.
     await new Promise<void>(resolve => setImmediate(resolve));
@@ -236,5 +236,96 @@ it("measures newly linked media even while a library refresh is scanning the pre
     const updated = ctx.repos.projects.summaries();
     expect((await withProjectSizes(ctx, updated))[0]).toMatchObject({ mediaCount: 1, sizeBytes: 20_000 });
     expect((await withProjectSizes(ctx, updated, "library"))[0]?.sizeBytes).toBe(20_000);
+  } finally { now.mockRestore(); }
+});
+
+it("filters linked-media lookups to stale projects while still counting soft-removed linked files", async () => {
+  const { ctx } = workspace;
+  const staleB = ctx.repos.projects.insert(createProject("Stale B")).id;
+  const freshC = ctx.repos.projects.insert(createProject("Fresh C")).id;
+  ctx.paths.ensureProject(staleB);
+  ctx.paths.ensureProject(freshC);
+
+  ctx.repos.projects.putMedia(projectId, {
+    id: "med_a_active", name: "A.mov", kind: "video", path: join(root, "offline", "A.mov"),
+    storage: "linked", fingerprintStamp: { size: 1_000, mtimeMs: 1, ctimeMs: 1 },
+  }, "ready");
+  ctx.repos.projects.putMedia(projectId, {
+    id: "med_a_removed", name: "A-removed.mov", kind: "video", path: join(root, "offline", "A-removed.mov"),
+    storage: "linked", fingerprintStamp: { size: 2_500, mtimeMs: 1, ctimeMs: 1 },
+  }, "ready");
+  ctx.db.prepare("UPDATE media SET removed_at = ? WHERE id = 'med_a_removed'").run(new Date().toISOString());
+  ctx.repos.projects.putMedia(staleB, {
+    id: "med_b", name: "B.mov", kind: "video", path: join(root, "offline", "B.mov"),
+    storage: "linked", fingerprintStamp: { size: 4_000, mtimeMs: 1, ctimeMs: 1 },
+  }, "ready");
+  ctx.repos.projects.putMedia(freshC, {
+    id: "med_c", name: "C.mov", kind: "video", path: join(root, "offline", "C.mov"),
+    storage: "linked", fingerprintStamp: { size: 9_000, mtimeMs: 1, ctimeMs: 1 },
+  }, "ready");
+
+  const summaries = ctx.repos.projects.summaries();
+  await withProjectSizes(ctx, summaries);
+  invalidateProjectSize(ctx, projectId);
+  invalidateProjectSize(ctx, staleB);
+
+  const origPrepare = ctx.db.prepare.bind(ctx.db);
+  const queries: Array<{ sql: string; params: unknown[] }> = [];
+  const prepareSpy = vi.spyOn(ctx.db, "prepare").mockImplementation((sql: string) => {
+    const stmt = origPrepare(sql);
+    if (!sql.includes("fingerprintStamp.size")) return stmt;
+    const origAll = stmt.all.bind(stmt);
+    return Object.assign(Object.create(Object.getPrototypeOf(stmt)), stmt, {
+      all: (...params: unknown[]) => { queries.push({ sql, params }); return origAll(...params); },
+    });
+  });
+
+  const measured = await (async () => {
+    try { return await withProjectSizes(ctx, summaries); }
+    finally { prepareSpy.mockRestore(); }
+  })();
+  const byId = new Map(measured.map(p => [p.id, p.sizeBytes]));
+  expect(byId.get(projectId)).toBe(3_500);
+  expect(byId.get(staleB)).toBe(4_000);
+  expect(byId.get(freshC)).toBe(9_000);
+
+  expect(queries).toHaveLength(1);
+  expect(queries[0]!.sql).toContain("project_id IN (SELECT value FROM json_each(?))");
+  expect(queries[0]!.sql).not.toContain("removed_at");
+  const queriedIds = JSON.parse(String(queries[0]!.params[0])) as string[];
+  expect(queriedIds.sort()).toEqual([projectId, staleB].sort());
+  const plan = origPrepare(`EXPLAIN QUERY PLAN ${queries[0]!.sql}`).all(queries[0]!.params[0]) as Array<{ detail: string }>;
+  expect(plan.some(row => row.detail.includes("SEARCH media USING INDEX media_project"))).toBe(true);
+});
+
+it("keeps idle project sizes cached for 5 minutes while refreshing active projects after 5 seconds", async () => {
+  const { ctx } = workspace;
+  expect(IDLE_TTL_MS).toBe(5 * 60_000);
+  expect(ACTIVE_TTL_MS).toBe(5_000);
+  const file = join(ctx.paths.media(projectId), "clip.mp4");
+  const [base] = ctx.repos.projects.summaries();
+  let clock = Date.now();
+  const now = vi.spyOn(Date, "now").mockImplementation(() => clock);
+  try {
+    writeFileSync(file, Buffer.alloc(100));
+    expect((await withProjectSizes(ctx, [base!]))[0]?.sizeBytes).toBe(100);
+
+    writeFileSync(file, Buffer.alloc(250));
+    clock += 31_000;
+    expect((await withProjectSizes(ctx, [base!]))[0]?.sizeBytes).toBe(100);
+
+    clock += IDLE_TTL_MS - 32_000;
+    expect((await withProjectSizes(ctx, [base!]))[0]?.sizeBytes).toBe(100);
+
+    clock += 2_000;
+    expect((await withProjectSizes(ctx, [base!]))[0]?.sizeBytes).toBe(250);
+
+    const active = { ...base!, activity: [{ kind: "importing" as const, count: 1 }] };
+    writeFileSync(file, Buffer.alloc(400));
+    clock += ACTIVE_TTL_MS - 1_000;
+    expect((await withProjectSizes(ctx, [active]))[0]?.sizeBytes).toBe(250);
+
+    clock += 2_000;
+    expect((await withProjectSizes(ctx, [active]))[0]?.sizeBytes).toBe(400);
   } finally { now.mockRestore(); }
 });

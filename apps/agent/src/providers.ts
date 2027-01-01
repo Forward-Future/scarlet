@@ -17,7 +17,7 @@ export type FetchFn = typeof fetch;
 export const PROBE_TIMEOUT_MS = 2500;
 
 /** Attribution headers sent on OpenRouter requests so OpenRouter can track usage for Scarlet. */
-const OPENROUTER_HEADERS = {
+export const OPENROUTER_HEADERS = {
   "HTTP-Referer": "https://github.com/Forward-Future/scarlet",
   "X-Title": "Scarlet",
 } as const;
@@ -138,6 +138,14 @@ interface ProviderEntry {
   id: string;
   label?: string;
   inputModalities?: string[];
+  outputModalities?: string[];
+  imageOnly?: boolean;
+}
+
+function imageOutputs(item: unknown): string[] | undefined {
+  const row = item as { outputModalities?: unknown; output_modalities?: unknown; architecture?: { output_modalities?: unknown } };
+  const outputs = inputModalities(row?.output_modalities ?? row?.outputModalities) ?? inputModalities(row?.architecture?.output_modalities);
+  return outputs?.includes("image") ? outputs : undefined;
 }
 
 function listedInputs(item: unknown): string[] | undefined {
@@ -154,10 +162,10 @@ function ready(id: ExtraProvider, models: ProviderEntry[], extra: Partial<AgentA
     installed: true,
     loggedIn: true,
     ...extra,
-    models: usable.map((m) => m.id),
+    models: usable.filter(m => !m.imageOnly && (!m.outputModalities || m.outputModalities.includes("text"))).map(m => m.id),
     modelLabels: Object.fromEntries(usable.map((m) => [m.id, m.label ?? m.id])),
     modelOptions: Object.fromEntries(usable.map((m) => [m.id, {
-      efforts: [], speeds: [], ...(m.inputModalities && { inputModalities: m.inputModalities }),
+      efforts: [], speeds: [], ...(m.outputModalities && { outputModalities: m.outputModalities }), ...(m.inputModalities && { inputModalities: m.inputModalities }),
     }])),
   };
 }
@@ -205,26 +213,30 @@ export async function detectLmStudio(url: string, fetchFn: FetchFn): Promise<Age
     return ready("lmstudio", list(own.body, "data").flatMap(m => {
       const id = field(m, "id");
       const type = field(m, "type");
-      if (!id || (type !== "llm" && type !== "vlm")) return [];
-      return [{ id, inputModalities: listedInputs(m) ?? (type === "vlm" ? ["text", "image"] : ["text"]) }];
+      if (!id || (!imageOutputs(m) && type !== "llm" && type !== "vlm")) return [];
+      return [{ id, outputModalities: imageOutputs(m), inputModalities: listedInputs(m) ?? (type === "vlm" ? ["text", "image"] : ["text"]) }];
     }));
   }
   const openai = await request(fetchFn, `${url}/v1/models`);
   if (!openai?.ok) return { id: "lmstudio", installed: false };
-  return ready("lmstudio", modelEntries(openai.body).map(({ id, inputModalities }) => ({ id, inputModalities })));
+  return ready("lmstudio", modelEntries(openai.body));
 }
 
 /** OpenRouter's models that can call tools, and whether it takes the key. The key goes only in the header. */
 export async function detectOpenRouter(apiKey: string, fetchFn: FetchFn): Promise<AgentAvailability> {
-  const [models, key] = await Promise.all([
+  const [models, key, images] = await Promise.all([
     request(fetchFn, "https://openrouter.ai/api/v1/models?supported_parameters=tools", { headers: { ...OPENROUTER_HEADERS } }),
     request(fetchFn, "https://openrouter.ai/api/v1/key", { headers: { authorization: `Bearer ${apiKey}`, ...OPENROUTER_HEADERS } }),
+    request(fetchFn, "https://openrouter.ai/api/v1/models?output_modalities=image", { headers: { ...OPENROUTER_HEADERS } }),
   ]);
-  if (!models?.ok) return { id: "openrouter", installed: false };
-  const entries = list(models.body, "data").flatMap((m) => {
-    const id = field(m, "id");
-    return id ? [{ id, label: field(m, "name"), inputModalities: listedInputs(m) }] : [];
-  });
+  if (!models?.ok && !images?.ok) return { id: "openrouter", installed: false };
+  const entries = modelEntries(models?.ok ? models.body : undefined);
+  for (const item of modelEntries(images?.ok ? images.body : undefined)) {
+    if (!item.outputModalities || item.id.endsWith(":batch")) continue;
+    const existing = entries.find(m => m.id === item.id);
+    if (existing) existing.outputModalities = item.outputModalities;
+    else entries.push({ ...item, imageOnly: true });
+  }
   const refused = key?.status === 401 || key?.status === 403;
   return ready("openrouter", entries, { auth: "api_key", ...(refused ? { loggedIn: false } : {}) });
 }
@@ -235,7 +247,7 @@ function modelEntries(body: unknown): ProviderEntry[] {
     const id = field(m, "id");
     if (!id || /embed/i.test(id)) return [];
     const label = field(m, "display_name") ?? field(m, "name");
-    return [{ id, label, inputModalities: listedInputs(m) }];
+    return [{ id, label, inputModalities: listedInputs(m), outputModalities: imageOutputs(m) }];
   });
 }
 
@@ -250,13 +262,20 @@ export async function detectCustom(url: string, apiKey: string | undefined, fetc
   const auth = apiKey ? { auth: "api_key" as const } : {};
   if (reply?.status === 401 || reply?.status === 403) return ready("custom", [], { ...auth, loggedIn: false });
   if (!reply?.ok) return { id: "custom", installed: false };
-  return ready("custom", modelEntries(reply.body), auth);
+  const entries = modelEntries(reply.body);
+  // OpenAI's own model list supplies IDs without modalities. Never infer a third party's abilities by name.
+  if (url === "https://api.openai.com") {
+    for (const entry of entries) {
+      if (entry.id.startsWith("gpt-image-")) entry.outputModalities ??= ["image"];
+    }
+  }
+  return ready("custom", entries, auth);
 }
 
 /**
  * One entry per provider, in order ollama, lmstudio, openrouter, custom, probed together. A provider switched off,
  * out of reach, (OpenRouter) without a key or (a custom endpoint) without an address is not installed; so is each
- * when Claude Code, which runs them, is missing.
+ * when Claude Code is missing unless it can directly generate images.
  */
 export async function detectProviders(providers: ResolvedProviders, fetchFn: FetchFn, claudeInstalled: boolean | Promise<boolean>): Promise<AgentAvailability[]> {
   const off = (id: ExtraProvider): AgentAvailability => ({ id, installed: false });
@@ -267,7 +286,9 @@ export async function detectProviders(providers: ResolvedProviders, fetchFn: Fet
     openrouter.disabled || !openrouter.apiKey ? off("openrouter") : detectOpenRouter(openrouter.apiKey, fetchFn).catch(() => off("openrouter")),
     custom.disabled || !custom.url ? off("custom") : detectCustom(custom.url, custom.apiKey, fetchFn).catch(() => off("custom")),
   ]);
-  return (await claudeInstalled) ? probes : probes.map((p) => off(p.id as ExtraProvider));
+  return (await claudeInstalled) ? probes : probes.map(p =>
+    Object.values(p.modelOptions ?? {}).some(o => o.outputModalities?.includes("image"))
+      ? { ...p, models: [], model: undefined } : off(p.id as ExtraProvider));
 }
 
 // -- claiming ---------------------------------------------------------------

@@ -14,7 +14,7 @@ async function fixture(name: string, change: boolean) {
   const filter = "color=c=red@0.5:s=96x64:r=30000/1001,format=yuva444p10le" +
     (change ? ",drawbox=x=6:y=12:w=21:h=7:color=blue:t=fill:enable='between(n,3,7)'" : "");
   await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", filter, "-frames:v", "12",
-    "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", "-alpha_bits", "16", "-threads:v", "1", path]);
+    "-c:v", "prores_ks", "-profile:v", "4444", "-q:v", "1", "-pix_fmt", "yuva444p10le", "-alpha_bits", "16", "-threads:v", "1", path]);
   return path;
 }
 

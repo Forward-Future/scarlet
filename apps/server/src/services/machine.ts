@@ -11,7 +11,7 @@ import { readFileSync, statfsSync } from "node:fs";
 import type { Socket } from "node:net";
 import { arch, availableParallelism, cpus, freemem, platform, release, totalmem } from "node:os";
 import { ffmpegEncoders, ffmpegVersion, resolveFfmpeg, runCapture } from "@scarlet/render";
-import { selectedLocalModel, type ServerSettings } from "@scarlet/shared";
+import { selectedLocalModel, type LocalTranscriptionModel, type ServerSettings } from "@scarlet/shared";
 
 /**
  * Every line here is `event key=value …` with the keys the log export lets through (`support_field` in
@@ -63,10 +63,10 @@ export async function mediaToolsLine(bin = resolveFfmpeg()): Promise<string> {
  * The settings that change how the engine draws, decodes, encodes and transcribes, as log fields: logged when the engine is
  * ready and again when one of them changes, so a slow stretch can be read against what was chosen at the time.
  */
-export function settingsLine(settings: Pick<ServerSettings, "render" | "transcription" | "mediaStorage" | "checkIn">): string {
+export function settingsLine(settings: Pick<ServerSettings, "render" | "transcription" | "mediaStorage" | "checkIn">, localModel: LocalTranscriptionModel = selectedLocalModel(settings.transcription)): string {
   const { render, transcription } = settings;
   return `render_engine=${render.engine} hwaccel=${render.hwaccel} preview_height=${render.previewHeight} render_concurrency=${renderConcurrency(settings)} ` +
-    `transcription=${transcription.provider} local_model=${selectedLocalModel(transcription)} media_storage=${settings.mediaStorage} check_in=${settings.checkIn}`;
+    `transcription=${transcription.provider} local_model=${localModel} media_storage=${settings.mediaStorage} check_in=${settings.checkIn}`;
 }
 
 /**

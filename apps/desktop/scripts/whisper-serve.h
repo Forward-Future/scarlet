@@ -23,7 +23,7 @@
 struct whisper_context;
 
 // Added to src/whisper.cpp by build-whisper.mjs: replaces the context's state with a newly initialized one.
-extern "C" int whisper_scarlet_reset_state(struct whisper_context * ctx);
+extern "C" int whisper_scarlet_reset_state(struct whisper_context * ctx, bool dictation);
 
 struct scarlet_request {
     long long   id          = -1;
@@ -33,6 +33,7 @@ struct scarlet_request {
     std::string prompt;
     int         max_context = -1;
     bool        progress    = false;
+    bool        dictation   = false;
 };
 
 // The next request on stdin. False at the end of stdin, or on a line that isn't a request (which says so on stderr).
@@ -55,6 +56,7 @@ static bool scarlet_next_request(scarlet_request & request) {
             next.prompt      = json.value("prompt", std::string());
             next.max_context = json.value("max_context", -1);
             next.progress    = json.value("progress", false);
+            next.dictation   = json.value("dictation", false);
             request = next;
             return true;
         } catch (const std::exception & e) {

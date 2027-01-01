@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { findBuiltInStyleSound, synthesizeBuiltInSfxWav, type StyleGuideRecord } from "@scarlet/shared";
 import { computerApi } from "../../lib/computerApi";
+import { audioContextCtor, decodeAudioBytes, globalAudioCtor } from "./stageAudio";
 
 /** Number of bars rendered in each Styles sound preview row. */
 export const SOUND_WAVEFORM_BARS = 40;
@@ -10,7 +11,6 @@ const builtInCache = new Map<string, readonly number[]>();
 const assetCache = new Map<string, readonly number[]>();
 
 type OfflineAudioCtor = new (numberOfChannels: number, length: number, sampleRate: number) => BaseAudioContext;
-type WebAudioCtor = new () => AudioContext;
 
 function normalizePeaks(peaks: Float32Array): number[] {
   let maxPeak = 0;
@@ -142,54 +142,24 @@ export function getBuiltInSoundWaveform(builtInId: string): readonly number[] | 
   return bars;
 }
 
-function decodeAudioData(ctx: BaseAudioContext, raw: ArrayBuffer): Promise<AudioBuffer> {
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const ok = (buf: AudioBuffer) => { if (!settled) { settled = true; resolve(buf); } };
-    const fail = (err: unknown) => { if (!settled) { settled = true; reject(err); } };
-    try {
-      const result = ctx.decodeAudioData(raw, ok, fail);
-      if (result && typeof result.then === "function") result.then(ok, fail);
-    } catch (err) {
-      fail(err);
-    }
-  });
-}
-
-function offlineAudioCtor(): OfflineAudioCtor | undefined {
-  if (typeof window !== "undefined") {
-    const w = window as unknown as { OfflineAudioContext?: OfflineAudioCtor; webkitOfflineAudioContext?: OfflineAudioCtor };
-    return w.OfflineAudioContext ?? w.webkitOfflineAudioContext;
-  }
-  return typeof OfflineAudioContext !== "undefined" ? OfflineAudioContext : undefined;
-}
-
-function liveAudioCtor(): WebAudioCtor | undefined {
-  if (typeof window !== "undefined") {
-    const w = window as unknown as { AudioContext?: WebAudioCtor; webkitAudioContext?: WebAudioCtor };
-    return w.AudioContext ?? w.webkitAudioContext;
-  }
-  return typeof AudioContext !== "undefined" ? AudioContext : undefined;
-}
-
 async function decodeBarsFromBytes(raw: ArrayBuffer): Promise<number[] | null> {
   const wavBars = extractWavWaveformBars(new Uint8Array(raw), SOUND_WAVEFORM_BARS);
   if (wavBars) return wavBars;
 
-  const OfflineCtor = offlineAudioCtor();
+  const OfflineCtor = globalAudioCtor<OfflineAudioCtor>("OfflineAudioContext", "webkitOfflineAudioContext", typeof OfflineAudioContext !== "undefined" ? OfflineAudioContext : undefined);
   if (OfflineCtor) {
     // 128-frame offline context decodes MP3/M4A/OGG without touching macOS CoreAudio output hardware.
     const ctx = new OfflineCtor(1, 128, 48000);
-    const buffer = await decodeAudioData(ctx, raw);
+    const buffer = await decodeAudioBytes(ctx, raw);
     const channels = Array.from({ length: buffer.numberOfChannels }, (_, c) => buffer.getChannelData(c));
     return extractWaveformBars(channels, SOUND_WAVEFORM_BARS);
   }
 
-  const LiveCtor = liveAudioCtor();
+  const LiveCtor = audioContextCtor();
   if (LiveCtor) {
     const ctx = new LiveCtor();
     try {
-      const buffer = await decodeAudioData(ctx, raw);
+      const buffer = await decodeAudioBytes(ctx, raw);
       const channels = Array.from({ length: buffer.numberOfChannels }, (_, c) => buffer.getChannelData(c));
       return extractWaveformBars(channels, SOUND_WAVEFORM_BARS);
     } finally {

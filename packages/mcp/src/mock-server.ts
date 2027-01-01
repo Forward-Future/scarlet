@@ -42,6 +42,7 @@ export interface MockServer {
   state: MockState;
   requests: RecordedRequest[];
   diagnostics: RecordedRequest[];
+  reset(next?: MockState): void;
   close(): Promise<void>;
 }
 
@@ -279,6 +280,14 @@ export async function startMockServer(state: MockState = makeState()): Promise<M
     state,
     requests,
     diagnostics,
+    reset(next: MockState = makeState()) {
+      for (const key of Object.keys(state)) delete (state as unknown as Record<string, unknown>)[key];
+      Object.assign(state, next);
+      requests.length = 0;
+      diagnostics.length = 0;
+      changeSeq = 0;
+      versionSeq = 0;
+    },
     close: () => new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve()))),
   };
 }

@@ -178,11 +178,20 @@ function* branchSteps(
   ctx: Ctx,
   snap: ProjectSnapshot,
   branchInfo: ReturnType<typeof listBranches>[number],
-  opts: { resolveLabels: boolean; countsOnly?: boolean },
+  opts: {
+    resolveLabels: boolean;
+    countsOnly?: boolean;
+    /** Leave each cut on the version it was saved on, for a caller that reads no Before: laying one on the latest video saves a version. */
+    skipBefore?: boolean;
+    /** Read only the requests that hold one of these changes. */
+    changeIds?: ReadonlySet<string>;
+  },
 ): Generator<void, BranchContext> {
   const { project, allTasks, allChanges, allNotes, media, links, readVersion } = snap;
   const scoped = filterBranchReview({ changes: allChanges, tasks: allTasks, notes: allNotes }, branchInfo.name);
-  const threads = buildThreads(scoped);
+  const { changeIds } = opts;
+  const threads = buildThreads(scoped)
+    .filter(t => !changeIds || [...t.changes, ...(t.flagged ?? [])].some(c => changeIds.has(c.id)));
   const headTl = branchInfo.head ? readVersion(branchInfo.head) : undefined;
   const fps = branchInfo.settings?.fps ?? project.settings.fps;
   const projectedRows = opts.countsOnly && headTl && scoped.changes.length
@@ -284,30 +293,14 @@ function* branchSteps(
     }
 
     // 2. Non-pass ready suggestions / alternatives waiting for approval
-    const readyNonPass = !pass
+    const canShowPending = !pass && !thread.active && !isThreadDone(thread, project.completedThreads);
+    const readyNonPass = canShowPending
       ? thread.changes.filter(c => c.state === "ready" && (c.intent === "suggestion" || c.intent === "alternative") && !c.cutReasons?.length)
       : [];
-    const showReady = readyNonPass.length > 0 && !thread.active && !isThreadDone(thread, project.completedThreads);
-    if (showReady) {
-      for (const change of readyNonPass) {
-        emit({
-          section: "needs_review",
-          itemType: "pending_change",
-          branch: branchInfo.name,
-          threadId: thread.id,
-          threadTitle: thread.title,
-          changeId: change.id,
-          label: change.description,
-          kind: change.intent ?? "suggestion",
-          ...(change.ranges[0] && { range: change.ranges[0], at: change.ranges[0].start }),
-          ...(change.reason && { reason: change.reason }),
-          status: "pending_approval",
-          createdAt: change.createdAt,
-          updatedAt: change.updatedAt,
-        });
-      }
-    } else if (!pass && !thread.active && thread.needs === "decision" && thread.latest?.state === "ready" && !isThreadDone(thread, project.completedThreads)) {
-      const change = thread.latest;
+    const pendingChanges = readyNonPass.length > 0
+      ? readyNonPass
+      : canShowPending && thread.needs === "decision" && thread.latest?.state === "ready" ? [thread.latest] : [];
+    for (const change of pendingChanges) {
       emit({
         section: "needs_review",
         itemType: "pending_change",
@@ -331,9 +324,8 @@ function* branchSteps(
       let edits: ThreadEdit[];
       if (headTl) {
         const projected = projectedRows?.get(thread.id) ?? (yield* threadTimelineSteps(thread, headTl, links, readVersion, fps, media, scoped.changes));
-        edits = opts.resolveLabels
-          ? yield* reviewOnLatestSteps(ctx, project.id, headTl, fps, nameCutRowsByWords(ctx, project.id, projected, readVersion, media), readVersion)
-          : projected;
+        edits = opts.resolveLabels ? nameCutRowsByWords(ctx, project.id, projected, readVersion, media) : projected;
+        if (opts.resolveLabels && !opts.skipBefore) edits = yield* reviewOnLatestSteps(ctx, project.id, headTl, fps, edits, readVersion);
       } else {
         edits = threadEditList(thread, media, scoped.changes);
       }
@@ -394,7 +386,7 @@ function* branchSteps(
           }
         } else if (edit.check && !isKept) {
           section = "needs_review";
-          status = edit.marker ? "todo" : "flagged";
+          status = edit.marker && !edit.onlyCheck ? "todo" : "flagged";
         } else {
           section = "done";
           status = isKept && (edit.check || edit.marker || decidedChanges.has(edit.changeId)) ? "kept" : "applied";
@@ -417,7 +409,7 @@ function* branchSteps(
 
         emit({
           section,
-          itemType: edit.marker ? "todo_marker" : "applied_edit",
+          itemType: edit.marker && !edit.onlyCheck ? "todo_marker" : "applied_edit",
           branch: branchInfo.name,
           threadId: thread.id,
           threadTitle: thread.title,
@@ -829,12 +821,16 @@ export function* workspaceStateSteps(
   };
 }
 
-/** Locate live ThreadEdit records on `branch` matching the given `(changeId, spot, threadId?)` targets. */
+/**
+ * Locate live ThreadEdit records on `branch` matching the given `(changeId, spot, threadId?)` targets. With `skipBefore`,
+ * a cut's `beforeCut` is the version it was saved on, not the latest video with its footage put back.
+ */
 function resolveLiveEdits(
   ctx: Ctx,
   projectId: string,
   branchName: string,
   refs: readonly { changeId: string; spot: number; threadId?: string }[],
+  opts: { skipBefore?: boolean } = {},
 ): {
   branch: string;
   head: string | null;
@@ -843,22 +839,23 @@ function resolveLiveEdits(
   const snap = loadProjectSnapshot(ctx, projectId);
   const branchInfo = snap.branches.find(b => b.name === branchName);
   if (!branchInfo) throw notFound(`mix "${branchName}"`);
-  const analysis = analyzeBranch(ctx, snap, branchInfo, { resolveLabels: true });
-  const allEntries = [...analysis.editMap.values()];
-  const matched: Array<{ thread: Thread; edit: ThreadEdit }> = [];
-
-  for (const ref of refs) {
-    const candidates = allEntries.filter(
-      e => (!ref.threadId || e.thread.id === ref.threadId) && matchesEdit(e.edit, { changeId: ref.changeId, spot: ref.spot }),
-    );
-    const exact = candidates.find(e => e.edit.changeId === ref.changeId && e.edit.spot === ref.spot && Boolean(e.edit.check))
-      ?? candidates.find(e => e.edit.changeId === ref.changeId && e.edit.spot === ref.spot)
-      ?? candidates[0];
-    if (!exact) {
-      throw notFound(`edit ${ref.spot} of change ${ref.changeId} on mix "${branchName}"`);
-    }
-    matched.push({ thread: exact.thread, edit: exact.edit });
-  }
+  const find = (changeIds?: ReadonlySet<string>) => {
+    const entries = [...analyzeBranch(ctx, snap, branchInfo, { resolveLabels: true, ...opts, changeIds }).editMap.values()];
+    return refs.map(ref => {
+      const candidates = entries.filter(e => (!ref.threadId || e.thread.id === ref.threadId) && matchesEdit(e.edit, ref));
+      const own = candidates.filter(e => e.edit.changeId === ref.changeId && e.edit.spot === ref.spot);
+      return { own: own.find(e => Boolean(e.edit.check)) ?? own[0], other: candidates[0] };
+    });
+  };
+  // An edit listed under its own change is in a request that holds that change, so only those are read. One listed under
+  // another change now (a later request revised it, or its cut joined another) can be in any request, so all are.
+  let found = find(new Set(refs.map(ref => ref.changeId)));
+  if (found.some(f => !f.own)) found = find();
+  const matched = found.map(({ own, other }, i) => {
+    const entry = own ?? other;
+    if (!entry) throw notFound(`edit ${refs[i]!.spot} of change ${refs[i]!.changeId} on mix "${branchName}"`);
+    return { thread: entry.thread, edit: entry.edit };
+  });
   return { branch: branchInfo.name, head: branchInfo.head, matched };
 }
 
@@ -916,7 +913,7 @@ function applyEditAction(ctx: Ctx, user: User, projectId: string, body: EditActi
           byThread.set(item.threadId, list);
         }
       } else {
-        const { matched } = resolveLiveEdits(ctx, projectId, targetBranch, body.edits!);
+        const { matched } = resolveLiveEdits(ctx, projectId, targetBranch, body.edits!, { skipBefore: true });
         for (const { thread, edit } of matched) {
           if (edit.rejected) continue;
           const target = edit.reviewRef ?? { changeId: edit.changeId, spot: edit.spot };
@@ -950,7 +947,7 @@ function applyEditAction(ctx: Ctx, user: User, projectId: string, body: EditActi
 
     case "unkeep": {
       const targetBranch = body.branch ?? defaultBranch;
-      const { head, matched } = resolveLiveEdits(ctx, projectId, targetBranch, body.edits);
+      const { head, matched } = resolveLiveEdits(ctx, projectId, targetBranch, body.edits, { skipBefore: true });
       const byThread = new Map<string, Array<{ changeId: string; spot: number; recheck?: string }>>();
       for (const { thread, edit } of matched) {
         const target = edit.reviewRef ?? { changeId: edit.changeId, spot: edit.spot };
@@ -1047,7 +1044,7 @@ function applyEditAction(ctx: Ctx, user: User, projectId: string, body: EditActi
 
     case "adjust_edit": {
       const targetBranch = body.branch ?? defaultBranch;
-      const { head, matched } = resolveLiveEdits(ctx, projectId, targetBranch, [{ changeId: body.changeId, spot: body.spot, threadId: body.threadId }]);
+      const { head, matched } = resolveLiveEdits(ctx, projectId, targetBranch, [{ changeId: body.changeId, spot: body.spot, threadId: body.threadId }], { skipBefore: true });
       const { thread, edit } = matched[0]!;
       if (!head) throw conflict("no_timeline", "This mix has no timeline yet.");
       if (edit.beforeCut || edit.range.end <= edit.range.start) {

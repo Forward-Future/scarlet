@@ -175,6 +175,107 @@ export interface ComputerUpdate extends DeviceIdentity {
   restarting?: boolean;
 }
 
+/** Model provider CLIs that Scarlet desktop can check and update in place. */
+export const UPDATABLE_PROVIDERS = ["claude", "codex", "gemini"] as const;
+export type UpdatableProvider = (typeof UPDATABLE_PROVIDERS)[number];
+export type ProviderUpdateOutcome = "updated" | "current" | "not_installed" | "failed";
+
+/** One provider CLI's update state on a desktop computer, reported alongside `AppUpdateState`. */
+export interface ProviderUpdateState {
+  installed: boolean;
+  version?: string;
+  /** Newer published version that this computer's Scarlet can install in place. */
+  latestVersion?: string;
+  /** Whether Scarlet knows how to update this installed copy in place. */
+  updatable: boolean;
+  /** True while this computer is currently updating this provider. */
+  updating?: boolean;
+  /** Identifier of the active or most recently completed remote update request. */
+  requestId?: string;
+  /** Outcome once `requestId` finishes. */
+  outcome?: ProviderUpdateOutcome;
+  /** Plain-language reason when `outcome === "failed"`. */
+  error?: string;
+}
+
+/** A same-account linked computer's live provider update status. */
+export interface ComputerProviderUpdates extends DeviceIdentity {
+  unavailable?: "offline" | "reconnecting" | "unsupported" | "unreported";
+  managedServer?: boolean;
+  providers: Partial<Record<UpdatableProvider, ProviderUpdateState>>;
+}
+
+/** Per-computer response when asking linked computers to update a provider CLI. */
+export interface ProviderUpdateStartResult {
+  id: string;
+  name: string;
+  status: "started" | "offline" | "unsupported" | "failed";
+  requestId?: string;
+  error?: string;
+}
+
+const SEMVER = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
+const DIGITS = /^\d+$/;
+
+function parseSemver(value: string) {
+  const match = SEMVER.exec(value);
+  if (!match) return null;
+  const core = [match[1]!, match[2]!, match[3]!];
+  if (core.some(part => part.length > 1 && part.startsWith("0"))) return null;
+  const prerelease = match[4] ? match[4].split(".") : [];
+  if (prerelease.some(part => !part || (DIGITS.test(part) && part.length > 1 && part.startsWith("0")))) return null;
+  return { major: Number(core[0]), minor: Number(core[1]), patch: Number(core[2]), prerelease };
+}
+
+/** Compare two strict semver strings, or return null if either cannot be parsed. */
+export function compareVersions(a: string, b: string): -1 | 0 | 1 | null {
+  const left = parseSemver(a);
+  const right = parseSemver(b);
+  if (!left || !right) return null;
+  for (const [l, r] of [[left.major, right.major], [left.minor, right.minor], [left.patch, right.patch]] as const) {
+    if (l !== r) return l < r ? -1 : 1;
+  }
+  if (!left.prerelease.length && !right.prerelease.length) return 0;
+  if (!left.prerelease.length) return 1;
+  if (!right.prerelease.length) return -1;
+  const len = Math.max(left.prerelease.length, right.prerelease.length);
+  for (let i = 0; i < len; i++) {
+    const l = left.prerelease[i];
+    const r = right.prerelease[i];
+    if (l === undefined) return -1;
+    if (r === undefined) return 1;
+    if (l === r) continue;
+    const lNum = DIGITS.test(l);
+    const rNum = DIGITS.test(r);
+    if (lNum && rNum) return Number(l) < Number(r) ? -1 : 1;
+    if (lNum !== rNum) return lNum ? -1 : 1;
+    return l < r ? -1 : 1;
+  }
+  return 0;
+}
+
+/** Whether `installed` is at least `target`. Unparseable versions match only when identical. */
+export function isVersionAtLeast(installed: string, target: string): boolean {
+  if (installed === target) return true;
+  const cmp = compareVersions(installed, target);
+  return cmp !== null && cmp >= 0;
+}
+
+/** Highest version in a non-empty list, falling back to the first entry when unparseable. */
+export function highestVersion(versions: readonly string[]): string | undefined {
+  let best = versions[0];
+  for (let i = 1; i < versions.length; i++) {
+    const candidate = versions[i]!;
+    if (!best) {
+      best = candidate;
+      continue;
+    }
+    const cmp = compareVersions(candidate, best);
+    if (cmp !== null && cmp > 0) best = candidate;
+  }
+  return best;
+}
+
 /** What step the active file in a FileSend is on while sending. */
 export type FileSendPhase = "connecting" | "checking" | "sending" | "finishing" | "downloading" | "stalled";
 

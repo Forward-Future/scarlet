@@ -10,7 +10,23 @@ export function changedDuringLoad<T extends { id: string }>() {
       const changed = new Map<string, T | null>();
       open.add(changed);
       return {
-        merge: (read: T[]) => [...read.filter(item => !changed.has(item.id)), ...[...changed.values()].filter((item): item is T => !!item)],
+        merge: (read: T[]) => {
+          const seen = new Set<string>();
+          const out: T[] = [];
+          for (const item of read) {
+            if (changed.has(item.id)) {
+              seen.add(item.id);
+              const next = changed.get(item.id);
+              if (next) out.push(next);
+            } else {
+              out.push(item);
+            }
+          }
+          for (const [id, item] of changed) {
+            if (!seen.has(id) && item) out.push(item);
+          }
+          return out;
+        },
         end: () => { open.delete(changed); },
       };
     },

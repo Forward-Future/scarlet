@@ -13,7 +13,8 @@ import { ensureColumn } from "../db.js";
 import { badRequest, conflict, forbidden, HttpError, notFound } from "../errors.js";
 import { throttledLog } from "../logText.js";
 import { detectComputerKind } from "./computerKind.js";
-import { DeviceId, EarlierRun, Hello, PeerAgent, forwardHeaders, isClientAbort, readBoundedJson, readReply, send, sendOverAgent, UPTIME_HEADER } from "./transport.js";
+import { HeldAnswers } from "./heldAnswers.js";
+import { DeviceId, EarlierRun, Hello, PeerAgent, forwardHeaders, isClientAbort, packAnswer, readBoundedJson, readReply, send, sendOverAgent, UPTIME_HEADER } from "./transport.js";
 import { linkedConnectorRoute, markConnectorPeer } from "./connectorAccess.js";
 import { EXTERNAL_PEER_HEADER, PEER_HEADER, peerJson } from "./origin.js";
 import { computerName, netBinary, netHostname, TailnetNet, type LinkNet, type NetFactory, type NetPeer, type NetStatus } from "./net.js";
@@ -29,6 +30,7 @@ import { downloadHostExport, saveOnDevice } from "./export.js";
 import { SharedLibrary } from "./library.js";
 import { serverControl, ServerAction } from "./scarletServer.js";
 import { AppUpdates, RestartAsk } from "./appUpdates.js";
+import { ProviderUpdates, ProviderUpdateStartAsk } from "./providerUpdates.js";
 
 // Why a computer met before isn't linked now (`removed` in device_peers, 0 while it is). Its Scarlet ID stays reserved.
 /** The editor removed it here. It stays out, over signing out here too, until somebody signs in to the account there again. */
@@ -195,11 +197,14 @@ export class DeviceLinks {
   readonly handoffs: DeviceHandoffs;
   /** Scarlet's own update here, and restarting the editor's other computers into theirs. */
   readonly updates: AppUpdates;
+  /** Provider CLI updates here, and coordinating them across the editor's same-account computers. */
+  readonly providerUpdates: ProviderUpdates;
   private readonly factory?: NetFactory;
   private readonly token = randomBytes(32).toString("hex");
   private net?: LinkNet;
   private server?: Server;
   private opening?: Promise<void>;
+  private lifecycle = 0;
   private refreshing?: Promise<NetStatus>;
   private changingApproval = false;
   private timer?: NodeJS.Timeout;
@@ -213,6 +218,8 @@ export class DeviceLinks {
   /** When each connection from here to another computer was made. */
   private readonly dialed = new WeakMap<Duplex, number>();
   private agents = new Map<string, PeerAgent>();
+  /** Outlives a dropped connection, which is when a window reads its project again. */
+  private held = new HeldAnswers();
   private health = new Map<string, PeerHealth>();
   private probing = new Map<string, Promise<boolean>>();
   private polling = new Map<string, Promise<DeviceProjects>>();
@@ -246,6 +253,7 @@ export class DeviceLinks {
     ensureColumn(db, "device_peers", "kind", "ALTER TABLE device_peers ADD COLUMN kind TEXT");
     ensureColumn(db, "device_peers", "installed_version", "ALTER TABLE device_peers ADD COLUMN installed_version TEXT");
     ensureColumn(db, "device_peers", "update_request", "ALTER TABLE device_peers ADD COLUMN update_request TEXT");
+    ensureColumn(db, "device_peers", "installed_providers", "ALTER TABLE device_peers ADD COLUMN installed_providers TEXT");
     ensureColumn(db, "device_peers", "node_key", "ALTER TABLE device_peers ADD COLUMN node_key TEXT");
     db.prepare("INSERT OR IGNORE INTO device_link(singleton,id) VALUES(1,?)").run(randomUUID());
     const saved = db.prepare("SELECT id, kind FROM device_link").get() as { id: string; kind: string | null };
@@ -268,6 +276,7 @@ export class DeviceLinks {
     this.arrivals = new FileArrivals(this);
     this.library = new SharedLibrary(this);
     this.updates = new AppUpdates(this);
+    this.providerUpdates = new ProviderUpdates(this);
     this.models = new SharedModels(this);
     instances.set(ctx, this);
     // An earlier version left these behind, and so does one stopped halfway.
@@ -554,7 +563,7 @@ export class DeviceLinks {
   /** Linked, also while it can't be reached or its approval can't be read. Only Remove, losing the approval and signing out end that. */
   stillLinked(id: string) { return this.signedIn() && this.row(id)?.removed === 0; }
 
-  /** Project access granted to another owner never grants access to change our model preferences. */
+  /** Project access granted to another owner never grants access to change our model preferences, or to update or restart this computer. */
   sameAccount(id: string) {
     const row = this.row(id);
     if (!this.signedIn() || !row || row.removed || row.requires_approval) return false;
@@ -669,22 +678,38 @@ export class DeviceLinks {
       h.reconnecting = true;
     }
     this.notifyChanged();
+    const gen = this.lifecycle;
+    let net: LinkNet | undefined;
+    const stillActive = () => this.lifecycle === gen && !this.ctx.shutdown.aborted && this.signedIn() && (!net || this.net === net);
     try {
       this.startedAt = Date.now();
       this.netStatusFailures = 0;
       this.lastError = "";
       await this.start();
+      net = this.net;
+      if (!net || !stillActive()) return this.view();
       await this.refresh();
+      if (!stillActive()) return this.view();
       if (this.last.state === "NeedsLogin" || this.last.state === "NeedsMachineAuth") {
-        try { this.installStatus(await this.net!.login()); this.lastError = ""; }
-        catch (e) { this.lastError = (e as Error).message; }
+        try {
+          const status = await net.login();
+          if (!stillActive()) return this.view();
+          this.installStatus(status);
+          this.lastError = "";
+        } catch (e) {
+          if (stillActive()) this.lastError = (e as Error).message;
+        }
       }
-      if (this.last.state === "Running") {
+      if (stillActive() && this.last.state === "Running") {
         // Clear any stale unreachable flags and probe each requested computer directly right now.
         for (const r of rows) {
+          if (!stillActive()) return this.view();
+          const current = this.row(r!.id);
+          if (!current || current.removed) continue;
           this.unreachable.delete(r!.node);
           await this.verifyPeer(r!.node, r!.id, { showReconnecting: true });
         }
+        if (!stillActive()) return this.view();
         // Ask each online one for its latest project list and shared library state now.
         this.listed = Date.now();
         await this.catalogs().catch(() => {});
@@ -716,10 +741,12 @@ export class DeviceLinks {
   private async start() {
     if (this.net) return;
     if (this.opening) return this.opening;
+    const gen = this.lifecycle;
     this.startedAt = Date.now();
-    this.opening = (async () => {
+    const run = (async () => {
       if (!this.factory) throw new HttpError(503, "devices_unavailable", "This build of Scarlet can’t link computers.");
-      const port = await this.listen();
+      const port = await this.listen(gen);
+      if (port === undefined || this.lifecycle !== gen || this.ctx.shutdown.aborted || !this.signedIn()) return;
       this.net = this.factory({ dir: join(this.ctx.paths.root, "linked-computers"), hostname: netHostname(this.name), token: this.token,
         forward: "127.0.0.1:" + port, log: line => this.ctx.log(line) });
       this.timer = setInterval(() => this.recheck(), 10_000);
@@ -729,19 +756,26 @@ export class DeviceLinks {
       this.probeKind();
       // Start scarlet-net immediately in the background so connections are warm before the Projects page opens.
       this.recheck();
-    })().finally(() => { this.opening = undefined; });
-    return this.opening;
+    })().finally(() => { if (this.opening === run) this.opening = undefined; });
+    this.opening = run;
+    return run;
   }
 
   private stop() {
+    this.lifecycle++;
     clearInterval(this.timer);
     this.timer = undefined;
     clearInterval(this.fastStartupTimer);
     this.fastStartupTimer = undefined;
+    this.opening = undefined;
     this.net?.stop();
     this.net = undefined;
     this.refreshing = undefined;
     this.last = { state: "NoState", peers: [] };
+    this.lastError = "";
+    this.netStatusFailures = 0;
+    this.startedAt = 0;
+    this.listed = 0;
     for (const agent of this.agents.values()) agent.destroy();
     this.agents.clear();
     for (const socket of this.sockets.keys()) socket.destroy();
@@ -752,6 +786,7 @@ export class DeviceLinks {
     this.probing.clear();
     this.polling.clear();
     this.greeting.clear();
+    this.held.clear();
     this.server?.close();
     this.server = undefined;
     this.library.stop();
@@ -761,19 +796,23 @@ export class DeviceLinks {
     if (!this.factory) throw new HttpError(503, "devices_unavailable", "This build of Scarlet can’t link computers.");
     const before = this.signedIn();
     this.ctx.db.prepare("UPDATE device_link SET signed_in=1").run();
+    const gen = this.lifecycle;
     let net: LinkNet | undefined;
     try {
       await this.start();
       net = this.net;
-      this.installStatus(await net!.login());
+      if (this.lifecycle !== gen || this.ctx.shutdown.aborted || !net || !this.signedIn()) return this.view();
+      const status = await net.login();
+      if (this.lifecycle !== gen || this.ctx.shutdown.aborted || this.net !== net || !this.signedIn()) return this.view();
+      this.installStatus(status);
       this.lastError = "";
     } catch (e) {
+      if (this.lifecycle !== gen || this.ctx.shutdown.aborted || this.net !== net || !this.signedIn()) return this.view();
       if (before) this.lastError = (e as Error).message;
       // There is no page to finish signing in on, so Sign in is offered again, unless the editor has cancelled or pressed it since.
-      else if (this.net === net) {
+      else {
         this.ctx.db.prepare("UPDATE device_link SET signed_in=0").run();
         this.stop();
-        this.lastError = "";
         this.notifyChanged(true);
       }
       throw e;
@@ -783,7 +822,8 @@ export class DeviceLinks {
   }
 
   async signOut() {
-    try { await this.net?.logout(); } catch (e) { this.ctx.log("[devices] sign-out: " + (e as Error).message); }
+    const net = this.net;
+    this.net = undefined;
     const nextId = randomUUID();
     this.ctx.db.transaction(() => {
       this.ctx.db.prepare("UPDATE device_link SET signed_in=0, id=?").run(nextId);
@@ -795,9 +835,12 @@ export class DeviceLinks {
     })();
     this.deviceId = nextId;
     this.letGo();
-    await this.incomingSends.dropAll().catch(() => {});
+    const dropSends = this.incomingSends.dropAll().catch(() => {});
     this.stop();
     this.notifyChanged(true);
+    try { await net?.logout(); } catch (e) { this.ctx.log("[devices] sign-out: " + (e as Error).message); }
+    finally { net?.stop(); }
+    await dropSends;
     return this.view();
   }
 
@@ -823,6 +866,7 @@ export class DeviceLinks {
     this.health.delete(node);
     this.unreachable.delete(node);
     this.dropPeerConnections(node);
+    this.held.drop(node);
     if (peer) void this.incomingSends.dropForPeer(peer.id).catch(() => {});
     this.letGo();
     this.notifyChanged(true);
@@ -993,7 +1037,7 @@ export class DeviceLinks {
     if (existing) return existing;
     const job = (async () => {
       if (peer.ips.length) this.healthFor(peer.id).ips = peer.ips;
-      const socket = await this.dialDirect(peer.id, peer.ips, AbortSignal.timeout(8000), { skipOfflineMark: true });
+      const socket = await this.dialDirect(peer.id, peer.ips, AbortSignal.timeout(8000), { skipOfflineMark: true, allowRemoved: true });
       try {
         const reply = Hello.parse(await readReply(await send(socket, "/hello", jsonRequest(await this.identity()))));
         this.remember(reply, peer.id);
@@ -1046,20 +1090,25 @@ export class DeviceLinks {
     return this.health.get(node)?.ips ?? [];
   }
 
-  private async dialDirect(node: string, ips: string[], signal?: AbortSignal, options?: { skipOfflineMark?: boolean }) {
-    if (!this.net) throw conflict("devices_off", "Sign in to reach your other computers.");
-    if (!this.allowed(node)) throw forbidden();
+  private async dialDirect(node: string, ips: string[], signal?: AbortSignal, options?: { skipOfflineMark?: boolean; allowRemoved?: boolean }) {
+    const net = this.net;
+    const gen = this.lifecycle;
+    if (!net) throw conflict("devices_off", "Sign in to reach your other computers.");
+    if (!this.allowed(node) || (!options?.allowRemoved && this.rowByNode(node)?.removed)) throw forbidden();
     const ip = ips.find(a => !a.includes(":")) ?? ips[0];
     if (!ip) throw new HttpError(503, "device_offline", "That computer isn’t reachable right now.");
     let socket: Duplex;
-    try { socket = await this.net.dial(ip, signal, node); }
+    try { socket = await net.dial(ip, signal, node); }
     catch (e) {
-      if (!isClientAbort(signal) && !options?.skipOfflineMark) {
+      if (!isClientAbort(signal) && !options?.skipOfflineMark && this.lifecycle === gen && this.net === net && !this.ctx.shutdown.aborted && this.signedIn() && !this.rowByNode(node)?.removed) {
         this.noteConfirmedOffline(node);
       }
       throw new HttpError(503, "device_offline", "That computer isn’t reachable right now.");
     }
-    if (!this.allowed(node)) { socket.destroy(); throw forbidden(); }
+    if (this.lifecycle !== gen || this.net !== net || this.ctx.shutdown.aborted || !this.signedIn() || !this.allowed(node) || (!options?.allowRemoved && this.rowByNode(node)?.removed)) {
+      socket.destroy();
+      throw forbidden();
+    }
     const tcp = socket as Socket;
     tcp.setKeepAlive?.(true, 15_000);
     tcp.setNoDelay?.(true);
@@ -1168,12 +1217,15 @@ export class DeviceLinks {
     if (!this.signedIn()) throw conflict("devices_off", "Sign in to reach your other computers.");
     if (!this.net) await this.start();
     if (!this.net) throw conflict("devices_off", "Sign in to reach your other computers.");
-    const row = this.row(id);
+    let row = this.row(id);
     if (!row || row.removed) throw notFound("Linked computer");
     let status = this.peerStatus(row);
     if (status !== "online") {
       if (!this.unreachable.has(row.node)) {
         await this.refresh();
+        if (!this.signedIn() || !this.net) throw conflict("devices_off", "Sign in to reach your other computers.");
+        row = this.row(id);
+        if (!row || row.removed) throw notFound("Linked computer");
         status = this.peerStatus(row);
       }
     }
@@ -1189,7 +1241,7 @@ export class DeviceLinks {
   async request(id: string, path: string, init: RequestInit = {}, options?: { skipOfflineMark?: boolean }): Promise<Response> {
     const row = await this.ensurePeerReady(id);
     try {
-      const response = await this.ask(row.node, () => sendOverAgent(this.agentFor(row.node), path, init));
+      const response = await this.ask(row.node, () => sendOverAgent(this.agentFor(row.node), path, init, this.held.for(row.node)));
       if (response.status === 410) void this.verifyPeer(row.node, row.id, { showReconnecting: false });
       else if (response.status !== 502 && response.status !== 503 && response.status !== 504) {
         this.noteAlive(row.node);
@@ -1209,10 +1261,19 @@ export class DeviceLinks {
       const token = url.searchParams.get("token");
       if (!id || !token || !resolveToken(this.ctx, token)) { socket.destroy(); return; }
       const peer = await this.connection(id);
-      if (socket.destroyed) { peer.destroy(); return; }
       const row = this.row(id);
-      if (row) this.noteAlive(row.node);
-      bridge(socket, head, httpRequest({ createConnection: () => peer, path: "/ws", headers: upgradeHeaders(req) }));
+      if (socket.destroyed || !row || row.removed || !this.signedIn() || !this.allowed(row.node)) {
+        peer.destroy();
+        socket.destroy();
+        return;
+      }
+      const upstream = httpRequest({ createConnection: () => peer, path: "/ws", headers: upgradeHeaders(req) });
+      upstream.once("upgrade", () => {
+        const current = this.row(id);
+        if (current && !current.removed && this.signedIn() && this.allowed(current.node)) this.noteAlive(current.node);
+        else { socket.destroy(); peer.destroy(); }
+      });
+      bridge(socket, head, upstream);
     } catch { socket.destroy(); }
   }
 
@@ -1300,7 +1361,7 @@ export class DeviceLinks {
   }
 
   /** The link server on loopback. scarlet-net forwards the editor's other computers here, each request tagged. */
-  private async listen(): Promise<number> {
+  private async listen(gen: number): Promise<number | undefined> {
     if (this.server?.listening) return (this.server.address() as AddressInfo).port;
     const server = createServer();
     server.requestTimeout = 6 * 60 * 60 * 1000;
@@ -1316,7 +1377,7 @@ export class DeviceLinks {
         // scarlet-net keeps a connection open and gives it to whichever computer asks next, so it belongs to the latest.
         if (!this.sockets.has(incoming.socket)) incoming.socket.once("close", () => this.sockets.delete(incoming.socket));
         this.sockets.set(incoming.socket, node);
-        return await this.receive(req, node);
+        return await packAnswer(req, await this.receive(req, node));
       } catch (error) { return errorResponse(error); }
       finally {
         const started = this.net?.startedAt;
@@ -1343,6 +1404,10 @@ export class DeviceLinks {
       server.once("error", reject);
       server.listen(0, "127.0.0.1", () => { server.removeListener("error", reject); resolve(); });
     });
+    if (this.lifecycle !== gen || this.ctx.shutdown.aborted) {
+      server.close();
+      return undefined;
+    }
     this.server = server;
     return (server.address() as AddressInfo).port;
   }
@@ -1455,10 +1520,8 @@ export class DeviceLinks {
     if (download && (req.method === "GET" || req.method === "HEAD")) return downloadHostExport(this.ctx, peerId, download[1]!, req);
     if (url.pathname === "/api/exports" && req.method === "GET") return peerJson({ renders: this.ctx.renders.exports().filter(r => r.export?.deviceId === peerId) });
     if (url.pathname.startsWith("/library/")) return this.library.receive(url.pathname, req, !row.requires_approval);
-    // Updating this computer from another of the editor's: how its update stands, and restarting into it.
-    const managingServer = url.pathname === "/server" ||
-      (this.ctx.options.managedServer && url.pathname.startsWith("/app-update"));
-    if (managingServer && (row.requires_approval || this.last.peers.find(p => p.id === node)?.requiresApproval)) throw forbidden();
+    // Running this computer from another of the editor's: how its updates stand, installing them and restarting.
+    if (/^\/(?:server|app-update|provider-updates)(?:\/|$)/.test(url.pathname) && !this.sameAccount(peerId)) throw forbidden();
     if (url.pathname === "/server" && (req.method === "GET" || req.method === "POST")) {
       const action = req.method === "POST" ? ServerAction.parse(await smallJson(req)) : undefined;
       return Response.json(await serverControl(this.ctx, action));
@@ -1467,6 +1530,12 @@ export class DeviceLinks {
     if (url.pathname === "/app-update/check" && req.method === "POST") return peerJson({ update: this.updates.askCheck() });
     if (url.pathname === "/app-update/restart" && req.method === "POST") {
       return Response.json(this.updates.ask(RestartAsk.parse(await smallJson(req)).ready), { status: 202 });
+    }
+    if (url.pathname === "/provider-updates" && req.method === "GET") return peerJson(this.providerUpdates.peerView());
+    if (url.pathname === "/provider-updates/start" && req.method === "POST") {
+      const ask = ProviderUpdateStartAsk.parse(await smallJson(req));
+      const result = this.providerUpdates.ask(ask.provider, ask.requestId, ask.targetVersion);
+      return Response.json(result, { status: result.accepted ? 202 : 200 });
     }
     const connector = linkedConnectorRoute(url.pathname, req.method) && !row.requires_approval;
     if (!connector && !workspaceRoute(url.pathname, req.method)) throw forbidden(`Do this on ${this.name}.`);

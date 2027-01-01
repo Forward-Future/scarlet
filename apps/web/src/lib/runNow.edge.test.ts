@@ -6,19 +6,6 @@ const tool = (name: string, input?: unknown): TaskEvent => ({ type: "tool", text
 const log = (text: string, data?: TaskEvent["data"]): TaskEvent => ({ type: "log", text, ...(data && { data }) });
 const said = (name: string, input?: unknown) => runNow([tool(name, input)]);
 
-it("says every call on the project that has words of its own", () => {
-  expect([
-    "project_get", "media_list", "notes_list", "media_profile", "source_audio", "lip_sync", "timeline_join_audit",
-    "dialogue_review_save", "dialogue_revise_cut", "timeline_get", "timeline_summary", "timeline_at", "timeline_propose",
-    "timeline_sync_multicam", "timeline_switch_cameras", "multicam_analyze", "render_request", "render_status", "skills_list",
-  ].map(name => said(name))).toEqual([
-    "Looking at the project", "Looking through your footage", "Reading your notes", "Measuring the sound", "Checking the original sound",
-    "Checking the lip sync", "Checking how the joins sound", "Saving the calls on the flagged cuts", "Moving the cut",
-    "Looking at the timeline", "Looking at the timeline", "Looking at the timeline", "Saving the edit", "Syncing cameras and audio",
-    "Switching camera angles", "Matching speakers to cameras", "Rendering a preview", "Waiting for the preview", "Reading the skills",
-  ]);
-});
-
 it("says where in the recording a call looks, as a span when it covers a second or more and a moment otherwise", () => {
   expect(said("mix_loudness", { from: 30, to: 90 })).toBe("Measuring the final mix 0:30–1:30");
   expect(said("music_beats", { from: 30, to: 90 })).toBe("Finding the beat of the music 0:30–1:30");

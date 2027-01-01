@@ -22,7 +22,7 @@ export type OtherUsage = UsageSummary & { items: OtherUsageItem[] };
 const OTHER_LABELS: Record<OtherCategoryKey, { label: string; description: string }> = {
   hearing: { label: "Hearing", description: "Audio helper listening to clips" },
   vision: { label: "Vision", description: "Video helper watching clips" },
-  final_review: { label: "Final review", description: "Automatic review after an edit" },
+  final_review: { label: "Final review", description: "Independent review requested by you or the editing model" },
   instruction_check: { label: "Direction checks", description: "Checking spoken directions against the edit" },
   learning_check: { label: "Learnings", description: "Checking requests for standing rules" },
   area_check: { label: "Framing checks", description: "Checking which part of a frame is visible" },

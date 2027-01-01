@@ -11,18 +11,65 @@ import { findLocalMatches } from "../devices/existingMedia.js";
 import { quickFingerprint } from "../devices/fileFingerprints.js";
 import { PEER_HEADER } from "../devices/origin.js";
 import { defaultVideoFolder, withFolderVideo } from "./videoFolders.js";
+import { browseVideos, isMacProtectedFolder } from "./videoBrowser.js";
+import { boundedVideoAccess } from "./videoFolderAccess.js";
 
 // macOS lists the names on an exFAT or FAT drive, such as a camera card, with their accents apart. The real path has them joined.
-const card = vi.hoisted(() => ({ path: "" }));
+type FakeDirent = { name: string; isDirectory(): boolean; isSymbolicLink(): boolean; isFile(): boolean };
+const card = vi.hoisted(() => ({
+  path: "", stalledDir: "", gate: Promise.withResolvers<void>(),
+  entered: Promise.withResolvers<void>(), exited: Promise.withResolvers<void>(),
+}));
+const fakeFs = vi.hoisted(() => ({
+  dirs: null as Record<string, FakeDirent[]> | null,
+  links: null as Record<string, string> | null,
+  stats: null as Record<string, { dir: boolean } | NodeJS.ErrnoException> | null,
+}));
+const fakeDir = (name: string): FakeDirent => ({ name, isDirectory: () => true, isSymbolicLink: () => false, isFile: () => false });
+const fakeLink = (name: string): FakeDirent => ({ name, isDirectory: () => false, isSymbolicLink: () => true, isFile: () => false });
+const lookupFake = <T,>(map: Record<string, T> | null, key: string): [boolean, T | undefined] => {
+  if (!map) return [false, undefined];
+  if (key in map) return [true, map[key]];
+  const slash = key.replaceAll("\\", "/");
+  return slash in map ? [true, map[slash]] : [false, undefined];
+};
 vi.mock("node:fs/promises", async real => {
   const fs = await real<typeof import("node:fs/promises")>();
-  return { ...fs, async readdir(...args: Parameters<typeof fs.readdir>) {
-    const entries = await fs.readdir(...args);
-    if (card.path && String(args[0]).startsWith(card.path)) {
-      for (const entry of entries as unknown as { name: string }[]) entry.name = entry.name.normalize("NFD");
-    }
-    return entries;
-  } };
+  return {
+    ...fs,
+    async readdir(...args: Parameters<typeof fs.readdir>) {
+      const key = String(args[0]);
+      const stalled = Boolean(card.stalledDir && key === card.stalledDir);
+      if (stalled) {
+        card.entered.resolve();
+        await card.gate.promise;
+      }
+      try {
+        const [hit, mocked] = lookupFake(fakeFs.dirs, key);
+        if (hit) return mocked!.slice() as unknown as Awaited<ReturnType<typeof fs.readdir>>;
+        const entries = await fs.readdir(...args);
+        if (card.path && key.startsWith(card.path)) {
+          for (const entry of entries as unknown as { name: string }[]) entry.name = entry.name.normalize("NFD");
+        }
+        return entries;
+      } finally {
+        if (stalled) card.exited.resolve();
+      }
+    },
+    async readlink(...args: Parameters<typeof fs.readlink>) {
+      const [hit, mocked] = lookupFake(fakeFs.links, String(args[0]));
+      if (hit) return mocked!;
+      return fs.readlink(...args);
+    },
+    async stat(...args: Parameters<typeof fs.stat>) {
+      const [hit, entry] = lookupFake(fakeFs.stats, String(args[0]));
+      if (hit) {
+        if (entry instanceof Error) throw entry;
+        return { isDirectory: () => entry!.dir, isFile: () => !entry!.dir } as Awaited<ReturnType<typeof fs.stat>>;
+      }
+      return fs.stat(...args);
+    },
+  };
 });
 
 let root: string, home: string, workspace: ScarletApp;
@@ -32,7 +79,18 @@ beforeEach(() => {
   workspace = createApp({ dataDir: join(root, "Médiathèque"), env: { HOME: home }, log() {} });
 });
 afterEach(async () => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
   card.path = "";
+  fakeFs.dirs = null;
+  fakeFs.links = null;
+  fakeFs.stats = null;
+  card.stalledDir = "";
+  card.gate.resolve();
+  card.gate = Promise.withResolvers<void>();
+  card.entered = Promise.withResolvers<void>();
+  card.exited = Promise.withResolvers<void>();
+  vi.restoreAllMocks();
   await workspace.ctx.close();
   rmSync(root, { recursive: true, force: true });
 });
@@ -187,4 +245,189 @@ it("carries on with a copy an earlier Scarlet queued, whose id also held the cha
   expect(await resume()).toMatchObject({ id, path: take });
   writeFileSync(take, "Another take");
   await expect(resume()).rejects.toMatchObject({ status: 404 });
+});
+
+it("lists Mac standard places, connected drives by name and the startup disk under more locations", async () => {
+  accessToken(workspace.ctx);
+  vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+  mkdirSync(join(home, "Movies"), { recursive: true });
+  mkdirSync(join(home, "Desktop"), { recursive: true });
+  video("home", "Movies", "Intro.mp4");
+  fakeFs.stats = { [join(home, "Downloads")]: Object.assign(new Error("denied"), { code: "EACCES" }) };
+  fakeFs.dirs = {
+    "/Volumes": [
+      fakeDir("Samsung T7"),
+      fakeDir(".timemachine"),
+      fakeLink("Studio SSD"),
+      fakeLink("Alias"),
+      fakeDir("EOS_DIGITAL"),
+    ],
+  };
+  fakeFs.links = { "/Volumes/Studio SSD": "/", "/Volumes/Alias": "/tmp" };
+  share("computer");
+
+  const listed = await open("root");
+  expect(JSON.stringify(listed)).not.toContain(home);
+  expect(listed.directories?.map(({ name, icon, group, detail }) => ({ name, icon, group, detail }))).toEqual([
+    { name: "Movies", icon: "film", group: undefined, detail: undefined },
+    { name: "Downloads", icon: "download", group: undefined, detail: undefined },
+    { name: "Desktop", icon: "monitor", group: undefined, detail: undefined },
+    { name: "Home", icon: "home", group: undefined, detail: undefined },
+    { name: "EOS_DIGITAL", icon: "drive", group: "drives", detail: undefined },
+    { name: "Samsung T7", icon: "drive", group: "drives", detail: undefined },
+    { name: "Studio SSD", icon: "drive", group: "more", detail: "Entire drive" },
+  ]);
+  expect(names((await openIn(listed, "Movies")).folderVideos)).toEqual(["Intro.mp4"]);
+
+  // Omit the Drives group when only the startup disk is present, and fall back to Macintosh HD if no link points to /.
+  fakeFs.dirs = { "/Volumes": [] };
+  fakeFs.links = {};
+  const withoutDrives = await open("root");
+  expect(withoutDrives.directories?.some(d => d.group === "drives")).toBe(false);
+  expect(withoutDrives.directories?.filter(d => d.group === "more").map(d => d.name)).toEqual(["Macintosh HD"]);
+});
+
+it("lists only existing Linux standard folders, mounted drives and the file system under more locations", async () => {
+  accessToken(workspace.ctx);
+  vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+  workspace.ctx.options.env = { HOME: home, USER: "alex" };
+  mkdirSync(join(home, "Videos"), { recursive: true });
+  mkdirSync(join(workspace.ctx.paths.root, "Inside"), { recursive: true });
+  workspace.ctx.options.env.SCARLET_FOLDER_DOWNLOADS = join(workspace.ctx.paths.root, "Inside");
+  fakeFs.dirs = {
+    "/media/alex": [fakeDir("USB Drive"), fakeLink("Link")],
+    "/run/media/alex": [fakeDir("Camera Card")],
+    "/mnt": [fakeDir("NAS"), fakeDir(".hidden")],
+  };
+  share("computer");
+
+  const listed = await open("root");
+  expect(listed.directories?.map(({ name, icon, group, detail }) => ({ name, icon, group, detail }))).toEqual([
+    { name: "Videos", icon: "film", group: undefined, detail: undefined },
+    { name: "Home", icon: "home", group: undefined, detail: undefined },
+    { name: "Camera Card", icon: "drive", group: "drives", detail: undefined },
+    { name: "NAS", icon: "drive", group: "drives", detail: undefined },
+    { name: "USB Drive", icon: "drive", group: "drives", detail: undefined },
+    { name: "File system", icon: "drive", group: "more", detail: "Entire drive" },
+  ]);
+});
+
+it("groups extra Windows drives separately from the system drive", async () => {
+  accessToken(workspace.ctx);
+  vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+  workspace.ctx.options.env = { HOME: home, SystemDrive: "C:" };
+  mkdirSync(join(home, "Videos"), { recursive: true });
+  const stats: Record<string, { dir: boolean } | NodeJS.ErrnoException> = {};
+  for (const letter of "ABCDEFGHIJKLMNOPQRSTUVWXYZ") {
+    stats[letter + ":\\"] = letter === "C" || letter === "D"
+      ? { dir: true }
+      : Object.assign(new Error("missing"), { code: "ENOENT" });
+  }
+  fakeFs.stats = stats;
+  share("computer");
+
+  const listed = await open("root");
+  expect(listed.directories?.map(({ name, icon, group, detail }) => ({ name, icon, group, detail }))).toEqual([
+    { name: "Videos", icon: "film", group: undefined, detail: undefined },
+    { name: "Home", icon: "home", group: undefined, detail: undefined },
+    { name: "D:", icon: "drive", group: "drives", detail: undefined },
+    { name: "C:", icon: "drive", group: "more", detail: "Entire drive" },
+  ]);
+});
+
+it("identifies macOS TCC-protected folders and mounted volumes", () => {
+  expect(isMacProtectedFolder("/Users/alex/Desktop", "/Users/alex", "darwin")).toBe(true);
+  expect(isMacProtectedFolder("/Users/alex/downloads/Clips", "/Users/alex", "darwin")).toBe(true);
+  expect(isMacProtectedFolder("/Users/alex/Documents", "/Users/alex", "darwin")).toBe(true);
+  expect(isMacProtectedFolder("/Volumes/CameraCard", "/Users/alex", "darwin")).toBe(true);
+  expect(isMacProtectedFolder("/Volumes/CameraCard/DCIM", "/Users/alex", "darwin")).toBe(true);
+  expect(isMacProtectedFolder("/Volumes", "/Users/alex", "darwin")).toBe(false);
+  expect(isMacProtectedFolder("/", "/Users/alex", "darwin")).toBe(false);
+  expect(isMacProtectedFolder("/Users/alex", "/Users/alex", "darwin")).toBe(false);
+  expect(isMacProtectedFolder("/Users/alex/DesktopBackup", "/Users/alex", "darwin")).toBe(false);
+  expect(isMacProtectedFolder("/Users/alex/Projects", "/Users/alex", "darwin")).toBe(false);
+  expect(isMacProtectedFolder("/Users/alex/Desktop", "/Users/alex", "linux")).toBe(false);
+  expect(isMacProtectedFolder("C:\\Users\\alex\\Desktop", "C:\\Users\\alex", "win32")).toBe(false);
+});
+
+it("keeps starting places and video browsing available when read slots are stalled, and preserves sorted clip order", async () => {
+  vi.stubEnv("UV_THREADPOOL_SIZE", "16");
+  const { ctx } = workspace;
+  const gate = Promise.withResolvers<void>();
+  try {
+    for (const name of ["Clip 10.mp4", "Clip 2.mp4", "Clip 1.mp4", "Clip 3.mp4", "Clip 4.mp4", "Clip 5.mp4"]) {
+      video("home", "Projects", name);
+    }
+    share("computer");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    const blocked = Array.from({ length: 4 }, (_, i) => boundedVideoAccess(ctx, "stuck-read:" + i, () => gate.promise, { timeoutMs: 10 }));
+    await vi.advanceTimersByTimeAsync(10);
+    await Promise.all(blocked);
+    vi.useRealTimers();
+
+    const places = await open("root");
+    expect(places.status).toBe(200);
+    const inHome = await openIn(places, "Home");
+    const inProjects = await openIn(inHome, "Projects");
+    expect(inProjects.status).toBe(200);
+    expect(names(inProjects.folderVideos)).toEqual(["Clip 1.mp4", "Clip 2.mp4", "Clip 3.mp4", "Clip 4.mp4", "Clip 5.mp4", "Clip 10.mp4"]);
+
+    // Even when all browse slots are stalled, the root listing still runs on the metadata pool.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    const blockedBrowse = Array.from({ length: 6 }, (_, i) =>
+      boundedVideoAccess(ctx, "stuck-browse:" + i, () => gate.promise, { pool: "browse", timeoutMs: 10 }));
+    await vi.advanceTimersByTimeAsync(10);
+    await Promise.all(blockedBrowse);
+    vi.useRealTimers();
+    expect((await browseVideos(ctx, home, [defaultVideoFolder(ctx)], "root", 0, new AbortController().signal)).directories?.length).toBeGreaterThan(0);
+  } finally {
+    gate.resolve();
+  }
+});
+
+it.skipIf(process.platform !== "darwin")("flags a stalled macOS-protected folder as possibly waiting on permission until it unwinds", async () => {
+  video("home", "Desktop", "Take 1.mp4");
+  video("home", "Projects", "Take 2.mp4");
+  share("computer");
+  const inHome = await openIn(await open("root"), "Home");
+  const desktop = named(inHome.directories, "Desktop");
+  const projects = named(inHome.directories, "Projects");
+  const logs: string[] = [];
+  workspace.ctx.log = line => logs.push(line);
+
+  card.stalledDir = realpathSync.native(join(home, "Desktop"));
+  card.gate = Promise.withResolvers<void>();
+  card.entered = Promise.withResolvers<void>();
+  card.exited = Promise.withResolvers<void>();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+  const first = open(desktop.id);
+  await card.entered.promise;
+  await vi.advanceTimersByTimeAsync(4_000);
+  expect(await first).toMatchObject({ status: 503, error: { code: "video_folder_unavailable", details: { reason: "timeout", mayNeedPermission: true } } });
+  // A repeat request while the original readdir is still blocked fails immediately and keeps the same hint.
+  const second = await open(desktop.id);
+  expect(second).toMatchObject({ status: 503, error: { code: "video_folder_unavailable", details: { reason: "timeout", mayNeedPermission: true } } });
+  expect(logs.some(line => line.includes("macOS may be waiting for permission"))).toBe(true);
+  // Once macOS releases the directory read, the next request succeeds.
+  card.stalledDir = "";
+  card.gate.resolve();
+  await card.exited.promise;
+  await vi.advanceTimersByTimeAsync(0);
+  vi.useRealTimers();
+  const recovered = await open(desktop.id);
+  expect(recovered.status).toBe(200);
+  expect(names(recovered.folderVideos)).toEqual(["Take 1.mp4"]);
+
+  // An unprotected folder that stalls reports a plain timeout with no permission hint.
+  card.stalledDir = realpathSync.native(join(home, "Projects"));
+  card.gate = Promise.withResolvers<void>();
+  card.entered = Promise.withResolvers<void>();
+  card.exited = Promise.withResolvers<void>();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+  const stalledProject = open(projects.id);
+  await card.entered.promise;
+  await vi.advanceTimersByTimeAsync(4_000);
+  const projectBody = await stalledProject as { status: number; error: { details?: Record<string, unknown> } };
+  expect(projectBody.status).toBe(503);
+  expect(projectBody.error.details).toEqual({ reason: "timeout" });
 });

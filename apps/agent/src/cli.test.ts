@@ -78,6 +78,7 @@ async function pathWith(cli?: string): Promise<void> {
     await chmod(join(dir, "claude"), 0o755);
   }
   vi.stubEnv("PATH", `${dir}:/usr/bin:/bin`);
+  vi.stubEnv("SCARLET_APPLICATIONS_DIR", "");
 }
 
 describe("scarlet-agent", { timeout: 30_000 }, () => {

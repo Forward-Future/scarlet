@@ -416,6 +416,74 @@ it("opens folders on the linked computer, previews a frame and keeps the selecti
   expect(firstVideo().checked).toBe(true);
 });
 
+it("groups Finder-style places with connected drives and folds the entire drive under More locations", async () => {
+  const setInput = (input: HTMLInputElement, value: string) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  let rootDirs = [
+    { id: "movies", name: "Movies", icon: "film" as const },
+    { id: "downloads", name: "Downloads", icon: "download" as const },
+    { id: "desktop", name: "Desktop", icon: "monitor" as const },
+    { id: "home", name: "Home", icon: "home" as const },
+    { id: "t7", name: "Samsung T7", icon: "drive" as const, group: "drives" as const },
+    { id: "disk", name: "Macintosh HD", icon: "drive" as const, group: "more" as const, detail: "Entire drive" },
+  ];
+  const peer = mockPeerClient({ libraryMedia: vi.fn(async (id?: string) => ({
+    projects: [], canBrowseFolders: true, canSendVideos: true,
+    directories: id === "root" ? rootDirs : id === "disk" ? [{ id: "users", name: "Users" }] : [],
+    folderVideos: [],
+  })) });
+  vi.spyOn(client, "clientForDevice").mockReturnValue(peer);
+  await showLocalProject();
+  await act(async () => localButton("From another computer").click());
+  await act(async () => localButton("Folders").click());
+
+  expect(container.textContent).toContain("Movies");
+  expect(container.textContent).toContain("Drives");
+  expect(container.textContent).toContain("Samsung T7");
+  expect(container.textContent).not.toContain("Macintosh HD");
+  // Five visible places plus one folded location stay uncluttered without a filter bar.
+  expect(container.querySelector('input[type="search"]')).toBeNull();
+
+  const toggle = localButton("More locations");
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  await act(async () => toggle.click());
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  expect(container.textContent).toContain("Macintosh HD");
+  expect(container.textContent).toContain("Entire drive");
+
+  const diskButton = [...container.querySelectorAll<HTMLButtonElement>(".remote-folder")]
+    .find(button => button.textContent?.includes("Macintosh HD"))!;
+  await act(async () => diskButton.click());
+  expect(container.textContent).toContain("Users");
+
+  // Returning to Folders resets More locations to collapsed, and hiding drives removes the heading.
+  rootDirs = [
+    { id: "home", name: "Home", icon: "home" as const },
+    { id: "disk", name: "Macintosh HD", icon: "drive" as const, group: "more" as const, detail: "Entire drive" },
+  ];
+  await act(async () => localButton("Folders").click());
+  expect(container.textContent).not.toContain("Drives");
+  expect(container.textContent).not.toContain("Macintosh HD");
+
+  // When enough places exist to show the filter, typing finds folded locations directly.
+  rootDirs = [
+    { id: "movies", name: "Movies", icon: "film" as const },
+    { id: "downloads", name: "Downloads", icon: "download" as const },
+    { id: "desktop", name: "Desktop", icon: "monitor" as const },
+    { id: "home", name: "Home", icon: "home" as const },
+    { id: "t7", name: "Samsung T7", icon: "drive" as const, group: "drives" as const },
+    { id: "card", name: "EOS_DIGITAL", icon: "drive" as const, group: "drives" as const },
+    { id: "disk", name: "Macintosh HD", icon: "drive" as const, group: "more" as const, detail: "Entire drive" },
+  ];
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Refresh videos on Mac Studio"]')!.click());
+  const search = container.querySelector<HTMLInputElement>('input[type="search"]')!;
+  await act(async () => setInput(search, "macintosh"));
+  expect(container.textContent).toContain("Macintosh HD");
+  expect(localButton("More locations")).toBeUndefined();
+});
+
 it("retries failed previews without disturbing the other pictures, the selection or the suggested project name", async () => {
   const peer = mockPeerClient({ libraryMedia: vi.fn().mockResolvedValue(studioFolder) });
   vi.spyOn(client, "clientForDevice").mockReturnValue(peer);

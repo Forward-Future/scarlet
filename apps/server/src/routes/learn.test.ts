@@ -1,14 +1,15 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { findChrome, hasChrome, resolveFfmpeg } from "@scarlet/render";
 import { createProject, type Project } from "@scarlet/timeline";
 import { ATTEMPT_HEADER, TASK_HEADER, TaskLearnDraft, type LearnSession, type Skill, type StyleGuideRecord, type Task, type TaskPrompt } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
-import { accessToken } from "../auth.js";
+import { accessToken, editorToken } from "../auth.js";
 import { run } from "../render/ffmpeg.js";
 import { applyLearnTaskDraft, waitForLearnPrep } from "../services/learn.js";
+import * as transcription from "../transcribe/index.js";
 import { saveTask } from "../services/tasks.js";
 
 let directory: string;
@@ -29,6 +30,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   if (!workspace.ctx.shutdown.aborted) await workspace.ctx.close();
   rmSync(directory, { recursive: true, force: true });
 });
@@ -63,6 +65,133 @@ async function makeSyntheticVideo(filePath: string) {
 }
 
 describe("Learn mode server routes", () => {
+  it("pairs an original with just its finished video and validates the evidence behind the review", async () => {
+    const { learnSession: { id } } = await (await api("POST", "/learn", {})).json() as { learnSession: LearnSession };
+    const sample = join(directory, "example.mp4");
+    await makeSyntheticVideo(sample);
+    const add = (originalFor?: string) => api("POST", `/learn/${id}/videos`, { path: sample, originalFor }, { Authorization: "Bearer " + editorToken(workspace.ctx) });
+    const upload = async (originalFor?: string) => {
+      const res = await add(originalFor);
+      expect(res.status).toBe(201);
+      return (await res.json() as { video: { id: string } }).video.id;
+    };
+    const first = await upload();
+    const second = await upload();
+    const original = await upload(second);
+    expect((await add(second)).status).toBe(409);
+    expect((await add(original)).status).toBe(409);
+    await waitForLearnPrep(workspace.ctx, id);
+    const submit = (videoIds: string[], fromOriginal = false, selected?: string[]) => applyLearnTaskDraft(workspace.ctx, id, {
+      skill: { instructions: "Start with the speaker." },
+      review: { choices: [{ rule: "Start with the speaker.", videoIds, fromOriginal }] },
+    }, selected);
+    expect(() => submit([first, first])).toThrow(/Cite/);
+    expect(() => submit([original])).toThrow(/Cite/);
+    expect(() => submit([first], true)).toThrow(/Cite/);
+    expect(() => submit([second], true, [second])).toThrow(/Cite/);
+    expect(() => submit([first], false, [second])).toThrow(/Cite/);
+    expect(submit([first, second]).review?.finishedCount).toBe(2);
+    expect(submit([first], false, [first]).review?.finishedCount).toBe(1);
+    expect(submit([first, second]).needsStudy).toBe(false);
+    expect(submit([second], true).review?.choices[0]?.fromOriginal).toBe(true);
+    const start = await api("POST", `/learn/${id}/run`, { agent: "gemini" });
+    const { task } = await start.json() as { task: Task };
+    const prompt = await (await api("GET", `/tasks/${task.id}/prompt`)).json() as TaskPrompt;
+    expect(prompt.instruction).toContain(`original recording for ${second}`);
+    expect((await api("DELETE", `/learn/${id}/videos/${original}`)).status).toBe(409);
+    saveTask(workspace.ctx, { ...task, state: "done" });
+    const remove = await api("DELETE", `/learn/${id}/videos/${second}`);
+    const { learnSession } = await remove.json() as { learnSession: LearnSession };
+    expect(learnSession.videos.map(v => v.id)).toEqual([first]);
+    expect(learnSession.review).toBeUndefined();
+    expect(learnSession.needsStudy).toBe(true);
+  });
+
+  it("finds gaps between embedded cues over continuous audio and supplies the motion between closing stills", async () => {
+    const { learnSession: { id } } = await (await api("POST", "/learn", {})).json() as { learnSession: LearnSession };
+    const reader = vi.spyOn(transcription, "getReadBackProvider");
+    const path = join(directory, "continuous.mp4");
+    const captions = join(directory, "captions.srt");
+    writeFileSync(captions, [
+      "1", "00:00:00,100 --> 00:00:01,200", "Sample words", "",
+      "2", "00:00:03,800 --> 00:00:04,500", "More words", "",
+    ].join("\n"));
+    await run(resolveFfmpeg(), [
+      "-v", "error", "-nostdin", "-f", "lavfi", "-i", "testsrc2=s=160x90:d=5:r=15",
+      "-f", "lavfi", "-i", "sine=frequency=640:duration=5", "-i", captions,
+      "-map", "0:v", "-map", "1:a", "-map", "2:s", "-c:v", "libx264", "-preset", "ultrafast",
+      "-c:a", "aac", "-c:s", "mov_text", path,
+    ]);
+    const added = await api("POST", `/learn/${id}/videos`, { path }, { Authorization: "Bearer " + editorToken(workspace.ctx) });
+    expect(added.status).toBe(201);
+    await waitForLearnPrep(workspace.ctx, id);
+    const video = workspace.ctx.repos.learnSessions.get(id)!.videos[0]!;
+    expect(video.measurements?.speechGaps).toMatchObject({ source: "captions", windows: [{ start: 1.2, end: 3.8 }] });
+    expect(reader).not.toHaveBeenCalled();
+    expect(JSON.stringify(video)).not.toContain("Sample words");
+    const transcript = await api("GET", `/learn/${id}/videos/${video.id}/transcript`);
+    expect(await transcript.json()).toMatchObject({ source: "captions", transcript: "[0.1–1.2] Sample words\n[3.8–4.5] More words" });
+    const sheet = video.closingSheet!;
+    expect(sheet.timestamps.length).toBeGreaterThan(12);
+    expect(sheet.timestamps.at(-1)).toBeGreaterThan(4.8);
+    expect(video.keyFrames.map(f => f.id)).not.toContain(sheet.frameId);
+    const image = await api("GET", `/learn/${id}/videos/${video.id}/frames/${sheet.frameId}`);
+    expect(image.status).toBe(200);
+    expect(image.headers.get("content-type")).toBe("image/jpeg");
+    expect((await image.arrayBuffer()).byteLength).toBeGreaterThan(1000);
+  });
+
+  it("reads uncaptioned speech locally once and gives the model timed evidence on request", async () => {
+    const { learnSession: { id } } = await (await api("POST", "/learn", {})).json() as { learnSession: LearnSession };
+    const path = join(directory, "uncaptioned.mp4");
+    await makeSyntheticVideo(path);
+    const transcribe = vi.fn(async ({ path: wav }: transcription.TranscribeInput) => {
+      expect(readFileSync(wav).subarray(0, 4).toString()).toBe("RIFF");
+      return { segments: [
+        { id: "a", start: 0, end: 1.8, text: "First second", words: [
+          { text: "First", start: 0.1, end: 0.4 }, { text: "second", start: 1.5, end: 1.8 },
+        ] },
+        { id: "b", start: 0.6, end: 1.1, text: "[Music]", words: [] },
+        { id: "c", start: 2, end: 2.1, text: "Third", words: [] },
+        { id: "d", start: 2.1, end: 2.6, text: "Last", words: [{ text: "Last", start: 2.2, end: 2.6 }] },
+      ] };
+    });
+    vi.spyOn(transcription, "getReadBackProvider").mockResolvedValue({ provider: { name: "whispercpp", transcribe } });
+    await api("POST", `/learn/${id}/videos`, { path }, { Authorization: "Bearer " + editorToken(workspace.ctx) });
+    await waitForLearnPrep(workspace.ctx, id);
+    const video = workspace.ctx.repos.learnSessions.get(id)!.videos[0]!;
+    expect(video.measurements?.speechGaps).toMatchObject({ source: "local transcript", hasTranscript: true,
+      windows: [{ start: 0.4, end: 1.5 }, { start: 1.8, end: 2 }, { start: 2.1, end: 2.2 }] });
+    expect(JSON.stringify(video)).not.toContain("First second");
+    const url = `/learn/${id}/videos/${video.id}`;
+    for (let i = 0; i < 2; i++) {
+      const response = await api("GET", url + "/transcript");
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(await response.json()).toMatchObject({ transcript: `[0–1.8] First second\n[2–2.1] Third\n[2.1–${Math.round(video.duration! * 100) / 100}] Last` });
+    }
+    expect(transcribe).toHaveBeenCalledTimes(1);
+    expect(existsSync(transcribe.mock.calls[0]![0].path)).toBe(false);
+    await api("DELETE", url);
+    expect((await api("GET", url + "/transcript")).status).toBe(404);
+  });
+
+  it.each(["failed", "cloud"] as const)("keeps a reference usable after %s transcription is skipped", async mode => {
+    const { learnSession: { id } } = await (await api("POST", "/learn", {})).json() as { learnSession: LearnSession };
+    const path = join(directory, "fallback.mp4");
+    await makeSyntheticVideo(path);
+    const transcribe = vi.fn().mockRejectedValue(new Error("Unavailable"));
+    vi.spyOn(transcription, "getReadBackProvider").mockResolvedValue({
+      provider: { name: mode === "failed" ? "whispercpp" : "openai", transcribe },
+    });
+    await api("POST", `/learn/${id}/videos`, { path }, { Authorization: "Bearer " + editorToken(workspace.ctx) });
+    await waitForLearnPrep(workspace.ctx, id);
+    const video = workspace.ctx.repos.learnSessions.get(id)!.videos[0]!;
+    expect(video.status).toBe("ready");
+    expect(video.measurements?.speechGaps?.source).toBe("voice activity");
+    expect(transcribe).toHaveBeenCalledTimes(mode === "failed" ? 1 : 0);
+    expect((await api("GET", `/learn/${id}/videos/${video.id}/transcript`)).status).toBe(404);
+  });
+
   it("removes one graphic from a study whose graphics come to more than 2 MB", async () => {
     const { learnSession: { id } } = await (await api("POST", "/learn", {})).json() as { learnSession: LearnSession };
     const graphics = Array.from({ length: 12 }, (_, i) => ({ id: `gfx_${i}`, name: `Card ${i}`, kind: "graphic", html: "x".repeat(200_000), editableText: true, usageRule: "" }));
@@ -100,7 +229,8 @@ describe("Learn mode server routes", () => {
     expect(readyVideo.fps).toBeCloseTo(24);
     expect(readyVideo.measurements?.cutsPerMinute).toBeGreaterThan(0);
     expect(readyVideo.measurements?.integratedLufs).toBeDefined();
-    expect(readyVideo.measurements?.pausesPerMinute).toBeGreaterThan(0);
+    expect(readyVideo.measurements?.speechGaps?.source).toBe("voice activity");
+    expect(readyVideo.measurements?.pausesPerMinute).toBeUndefined();
     expect(readyVideo.keyFrames.length).toBeGreaterThan(0);
 
     // 3. Poster, key frame, dynamic frame, clip, and WAV audio endpoints all serve valid bytes
@@ -168,16 +298,16 @@ describe("Learn mode server routes", () => {
     saveTask(workspace.ctx, { ...task, state: "running", hostId: "host_1", startedAt });
     const attemptHeaders = { [TASK_HEADER]: task.id, [ATTEMPT_HEADER]: startedAt };
 
-    // Attempting to mutate the borrowed project fails with 403
+    // Attempting to mutate any project fails with 400 (task belongs to library scope)
     const blockedEdit = await api("POST", `/projects/${project.id}/changes`, {
       baseVersion: "ver_1",
       description: "Should be blocked",
       ops: [],
     }, attemptHeaders);
-    expect(blockedEdit.status).toBe(403);
+    expect(blockedEdit.status).toBe(400);
 
     // Authorized draft save updates name, styleDraft, and skillDraft
-    const draftRes = await api("POST", `/projects/${project.id}/tasks/${task.id}/learn-draft`, {
+    const draftRes = await api("POST", `/projects/${task.projectId}/tasks/${task.id}/learn-draft`, {
       learnSessionId: created.id,
       hostId: "host_1",
       name: "clean-commentary",
@@ -204,7 +334,7 @@ describe("Learn mode server routes", () => {
     expect(draftRes.status).toBe(200);
 
     // Follow-up draft omitting graphic HTML preserves saved HTML
-    const draft2Res = await api("POST", `/projects/${project.id}/tasks/${task.id}/learn-draft`, {
+    const draft2Res = await api("POST", `/projects/${task.projectId}/tasks/${task.id}/learn-draft`, {
       learnSessionId: created.id,
       hostId: "host_1",
       style: {

@@ -1,4 +1,4 @@
-import type { AgentUsage, Task, UsageCategory, UsageEntry, UsageGroup, UsageGroupBy, UsageResponse, UsageTotals } from "@scarlet/shared";
+import { LIBRARY_PROJECT_ID, type AgentUsage, type Task, type UsageCategory, type UsageEntry, type UsageGroup, type UsageGroupBy, type UsageResponse, type UsageTotals } from "@scarlet/shared";
 import { newId } from "@scarlet/timeline";
 import { now, type Db } from "../db.js";
 import { estimateApiTokenCost, priceLabel, speedTier } from "./apiTokenCost.js";
@@ -129,10 +129,22 @@ export class UsageRepo {
     return !!this.db.prepare("SELECT 1 FROM task_usage WHERE task_id = ? AND run_started_at = ?").get(taskId, runStartedAt);
   }
 
-  /** One task's totals across its runs, with those of the work it handed to other models. */
-  taskTotals(taskId: string): UsageTotals {
-    return toTotals(this.db.prepare(`SELECT ${TASK_SUMS}, ${taskCategorySql("?")} AS category FROM task_usage WHERE task_id = ?
-      OR task_id IN (SELECT id FROM tasks WHERE kind = 'hand_off' AND json_extract(json, '$.context.checksTaskId') = ?)`).get(taskId, taskId, taskId) as TotalsRow | undefined, this.prices);
+  /** One task's totals across its runs, with those of the work it handed to other models unless excluded. */
+  taskTotals(taskId: string, opts?: { projectId?: string; includeHandOffs?: boolean }): UsageTotals {
+    const base = `SELECT ${TASK_SUMS}, ${taskCategorySql("?")} AS category FROM task_usage WHERE task_id = ?`;
+    if (opts?.includeHandOffs === false) {
+      return toTotals(this.db.prepare(base).get(taskId, taskId) as TotalsRow | undefined, this.prices);
+    }
+    if (opts?.projectId !== undefined) {
+      // Keep project_id inside the subquery: without ANALYZE, adding it to the outer WHERE switches task_usage from
+      // task_usage_run (task_id=?) to scanning the whole project via task_usage_project (project_id=?).
+      return toTotals(this.db.prepare(`${base}
+      OR task_id IN (SELECT id FROM tasks WHERE project_id = ? AND kind = 'hand_off' AND json_extract(json, '$.context.checksTaskId') = ?)`)
+        .get(taskId, taskId, opts.projectId, taskId) as TotalsRow | undefined, this.prices);
+    }
+    return toTotals(this.db.prepare(`${base}
+      OR task_id IN (SELECT id FROM tasks WHERE kind = 'hand_off' AND json_extract(json, '$.context.checksTaskId') = ?)`)
+      .get(taskId, taskId, taskId) as TotalsRow | undefined, this.prices);
   }
 
   /** The minimum needed to count a run once across libraries, even if the source project is still in Trash. */
@@ -157,6 +169,10 @@ export class UsageRepo {
       const rows = this.db.prepare(`SELECT id, name, deleted_at IS NOT NULL AS trashed FROM projects
         WHERE id IN (SELECT DISTINCT project_id FROM task_usage)`).all() as { id: string; name: string; trashed: number }[];
       const projects = rows.map(row => ({ ...row, trashed: !!row.trashed }));
+      if (!projects.some(p => p.id === LIBRARY_PROJECT_ID) &&
+          this.db.prepare("SELECT 1 FROM task_usage WHERE project_id = ? LIMIT 1").get(LIBRARY_PROJECT_ID)) {
+        projects.push({ id: LIBRARY_PROJECT_ID, name: "Library", trashed: false });
+      }
       if (includeRuns) return { ...summary, projects, ...this.entries() };
       const breakdowns = { agent: this.groups("agent"), model: this.groups("model"), day: this.groups("day") };
       return { ...summary, projects, breakdowns };

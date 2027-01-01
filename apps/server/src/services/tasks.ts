@@ -9,10 +9,12 @@ import {
   isImageGenerate,
   isLayerCheck,
   isLayoutCheck,
+  isLearnFromVideo,
   isLearningCheck,
   isProjectEditTask,
   isSkillEdit,
   isStyleGuideEdit,
+  LIBRARY_PROJECT_ID,
   limitSparesModel,
   planText,
   PROJECT_EDIT_TASK_KINDS,
@@ -22,7 +24,9 @@ import {
   skillCommands,
   splitAgentTarget,
   taskDialogueOperation,
+  taskWorkStart,
   TaskPlan,
+  TaskState,
   type CompleteTaskRequest,
   type Task,
   type TaskEvent,
@@ -34,11 +38,6 @@ import type { Ctx } from "../context.js";
 import { fromLinkedComputer } from "../devices/origin.js";
 import { latestAttempt } from "./changes/common.js";
 import { requireWritableTask } from "./taskAttempt.js";
-import { checkSpokenInstructions } from "./instructionCheck.js";
-import type { ReviewProjection } from "./reviewProjection.js";
-import { checkWatchReviews } from "./watchReviewCheck.js";
-import { checkLayouts } from "./layoutCheck.js";
-import { checksAtWork, repairsUnderWay, takeMore } from "./reviewRepair.js";
 import { now } from "../db.js";
 import { badRequest, conflict } from "../errors.js";
 import { clip, logId, since } from "../logText.js";
@@ -46,6 +45,7 @@ import { recordTaskFinished, recordTaskRequested } from "../telemetry/events.js"
 import { MISSING_AREA_RESULT, taskFailureReason } from "../telemetry/failureReason.js";
 import { actorFor, agentName, logActivity, quote } from "./activity.js";
 import { applyChoicesWhenDone, applySettledCuts, retireStaleSaves } from "./changes.js";
+import { reconsiderImports } from "./importedFootage.js";
 import { saveLayers } from "./layerCheck.js";
 import { skillEditEnded, startLearningCheck } from "./learnings.js";
 import { skillLead } from "./taskModels.js";
@@ -55,7 +55,7 @@ import { notify } from "./notify.js";
 import { splitPromptSuggestion, wantsPromptSuggestion } from "./promptSuggestion.js";
 import { restoreUnreplacedProposal } from "./revisionState.js";
 import { runAttemptIds, runRoot } from "./runAttempts.js";
-import { beingCopied } from "./storage.js";
+import { beingCopied, trimAfterEdit } from "./storage.js";
 import { isEditReply } from "./editConversation.js";
 import { followUpInstruction, loadPromptSnapshot } from "./taskPrompts.js";
 
@@ -63,6 +63,70 @@ import { followUpInstruction, loadPromptSnapshot } from "./taskPrompts.js";
 const WARM_SESSION_TTL_MS = 10 * 60_000;
 /** Don't reuse a warm session whose peak context already grew large; start fresh so reasoning stays sharp. */
 const WARM_SESSION_MAX_CONTEXT = 120_000;
+/** How long a re-queued task with a live CLI session waits for the computer holding that session when it is online and idle. */
+export const SESSION_HOST_HOLD_MS = 15_000;
+/**
+ * The same wait when a restart cut the run short: the computer holding the session has to open Scarlet again and look
+ * for its models first. Without it, another computer took the edit seconds later and started it over (2026-12-24).
+ */
+export const SESSION_HOST_RETURN_MS = 60_000;
+const DOUBLE_CHECK_INSTRUCTION =
+  "Run a thorough final check on the current video. Watch and listen where needed, and check pacing, cuts, audio, captions, framing, graphics, and any spoken directions or notes against what was asked and the project’s skills and style guides. Fix clear mistakes, flag anything that needs the editor’s call, and leave what already works alone.";
+const SCOPED_DOUBLE_CHECK_INSTRUCTION =
+  "Double-check the edit just made against what was asked and the project’s skills and style guides. Watch and listen to the affected passage where needed, verify pacing, cuts, audio, captions, framing, graphics, and surrounding joins, fix clear mistakes, flag anything that needs the editor’s call, and leave unrelated parts of the video alone.";
+
+/** Expiry timestamp holding a re-queued task for the host that owns its CLI session, or undefined when none is recorded. */
+export function holdForSessionHost(task: Pick<Task, "session" | "sessionHostId">, wait = SESSION_HOST_HOLD_MS): string | undefined {
+  return task.session && task.sessionHostId ? new Date(Date.now() + wait).toISOString() : undefined;
+}
+
+const restartHolds = new WeakMap<Ctx, Set<string>>();
+
+/**
+ * Scarlet has just started, and nothing has said yet which computers are here: a queued task that carries on in a CLI
+ * session waits afresh for the computer holding it, however long the restart took.
+ */
+export function holdSessionsAfterStart(ctx: Ctx): void {
+  const held = new Set<string>();
+  for (const task of ctx.repos.tasks.select("state = 'queued' AND json_type(json, '$.session') = 'object' AND json_extract(json, '$.sessionHostId') IS NOT NULL")) {
+    const from = Math.max(Date.now(), Date.parse(task.retryAfter ?? "") || 0);
+    ctx.repos.tasks.put({ ...task, sessionHoldUntil: new Date(from + SESSION_HOST_RETURN_MS).toISOString() });
+    held.add(task.id);
+  }
+  restartHolds.set(ctx, held);
+}
+
+/** Whether a task's hold began as Scarlet started, before its computer could report back. */
+export const heldSinceStart = (ctx: Ctx, taskId: string) => !!restartHolds.get(ctx)?.has(taskId);
+
+const wakeupTimers = new WeakMap<Ctx, Map<string, { at: number; timer: ReturnType<typeof setTimeout> }>>();
+
+/** Wake waiting claim polls right when a queued task's `retryAfter`, `rewordingUntil` or `sessionHoldUntil` window expires. */
+export function scheduleTaskWakeup(ctx: Ctx, taskId: string, projectId: string, untilIso: string): void {
+  if (ctx.shutdown.aborted) return;
+  const at = Date.parse(untilIso);
+  if (!Number.isFinite(at)) return;
+  const delay = at - Date.now();
+  if (delay <= 0) return;
+  let map = wakeupTimers.get(ctx);
+  if (!map) {
+    map = new Map();
+    wakeupTimers.set(ctx, map);
+    ctx.shutdown.addEventListener("abort", () => {
+      for (const entry of map!.values()) clearTimeout(entry.timer);
+      map!.clear();
+    }, { once: true });
+  }
+  const existing = map.get(taskId);
+  if (existing && existing.at === at) return;
+  if (existing) clearTimeout(existing.timer);
+  const timer = setTimeout(() => {
+    map!.delete(taskId);
+    if (!ctx.shutdown.aborted) ctx.bus.taskQueued({ taskId, projectId });
+  }, Math.min(delay + 25, 2_147_483_647));
+  timer.unref();
+  map.set(taskId, { at, timer });
+}
 
 /**
  * Whether a completed project-edit task's CLI session is safe and worthwhile to keep warm on its host for an
@@ -92,6 +156,8 @@ function canKeepSessionWarm(ctx: Ctx, task: Task): boolean {
 
 /** States a task never leaves. */
 export const FINISHED_TASK: ReadonlySet<string> = new Set(["done", "failed", "cancelled"]);
+/** SQL tuple of states a task can still leave: the exact complement of `FINISHED_TASK`. */
+const OPEN_TASK_STATES = `(${TaskState.options.filter(state => !FINISHED_TASK.has(state)).map(state => `'${state}'`).join(", ")})`;
 
 /** Failure categories where a sibling learning_check on the same assistant would only repeat the failure. */
 const ASSISTANT_FAILURE_CANCEL_LEARNING: ReadonlySet<string> = new Set([
@@ -126,6 +192,34 @@ const HELPER_RETRY_MS = 5 * 60_000;
 export function mayTryHelperAgain(failed: Task): boolean {
   if (failed.hostId && CLI_AGENT_IDS.has(failed.agent) && taskFailureReason(failed) === "agent_not_signed_in") return true;
   return Date.now() - Date.parse(failed.finishedAt ?? "") >= HELPER_RETRY_MS;
+}
+
+const LIMIT_PAUSE_MOST_MS = 60 * 60_000;
+const LIMIT_SEEN_MS = 24 * 60 * 60_000;
+
+/**
+ * The run that last met this model's limit, while helper checks on it should wait. A limit holds for the whole account,
+ * so any request's run counts, and it usually lasts hours: one listener was asked every five minutes 51 times over
+ * (2026-12-22). Each time it is met again the wait doubles, up to an hour. A run that started since and finished ends it.
+ */
+export function limitedNow(ctx: Ctx, agent: string, model?: string): Task | undefined {
+  const recent = ctx.repos.tasks.select(`agent = ? AND state IN ('done', 'failed') AND created_at > ?
+    AND json_extract(json, '$.model') IS ? AND json_extract(json, '$.startedAt') IS NOT NULL AND json_extract(json, '$.finishedAt') IS NOT NULL`,
+    [agent, new Date(Date.now() - LIMIT_SEEN_MS).toISOString(), model ?? null], "json_extract(json, '$.finishedAt') DESC LIMIT 200");
+  let worked = "", met = 0, last: Task | undefined, before = Infinity;
+  for (const task of recent) {
+    if (task.finishedAt! <= worked) break;
+    if (task.state === "done") {
+      if (task.startedAt! > worked) worked = task.startedAt!;
+    } else if (taskFailureReason(task) === "rate_limited") {
+      const at = Date.parse(task.finishedAt!);
+      // Checks run side by side, so several meet it at once.
+      if (before - at >= 60_000) met++;
+      before = at;
+      last ??= task;
+    }
+  }
+  return last && Date.now() - Date.parse(last.finishedAt!) < Math.min(HELPER_RETRY_MS * 2 ** (met - 1), LIMIT_PAUSE_MOST_MS) ? last : undefined;
 }
 
 /** Requests that can edit a project's video. */
@@ -283,27 +377,43 @@ export function createTask(
   // What the editor said is read for a standing rule now, beside the request, so a rule reaches Learnings in seconds
   // and whether or not the request finishes.
   if (!input.wordsRead && !task.context.evidenceOnly) startLearningCheck(ctx, task);
-  // A repair that only waits to hear of more gives way to what the editor asks for.
-  if (task.createdBy.type === "human" && isProjectEditTask(task)) for (const repair of ctx.repos.tasks.select(`project_id = ? AND state = 'running' AND host_id IS NULL
-    AND json_extract(json, '$.pendingHandOffs') IS NOT NULL AND json_extract(json, '$.context.reviewRepair') IS NOT NULL`, [task.projectId])) settleHandOffs(ctx, repair);
   return task;
 }
 
-export function saveTask(ctx: Ctx, task: Task): Task {
+export function saveTask(ctx: Ctx, task: Task, workEndedAt?: string): Task {
   const finishedRevision = task.kind === "revise" && FINISHED_TASK.has(task.state);
   const persist = () => {
     const saved = ctx.repos.tasks.put(task);
     if (finishedRevision) restoreUnreplacedProposal(ctx, saved);
+    if (isHandOff(saved)) updateHandOffClock(ctx, saved, workEndedAt);
     ctx.bus.publish({ type: "task.updated", projectId: saved.projectId, task: saved });
     return saved;
   };
   return finishedRevision && !ctx.db.inTransaction ? ctx.db.transaction(persist, "immediate")() : persist();
 }
 
-/** Close the current claim's clock before it waits, requeues, or finishes. */
+const working = (task: Task) => task.state === "claimed" || task.state === "running";
+
+/** The request has one clock, even when several hand-offs overlap. Stop it when the last worker pauses or ends. */
+function updateHandOffClock(ctx: Ctx, child: Task, workEndedAt?: string) {
+  if (!child.context.checksTaskId) return;
+  const parent = ctx.repos.tasks.get(child.context.checksTaskId);
+  if (!parent?.pendingHandOffs || parent.projectId !== child.projectId) return;
+  const pending = parent.pendingHandOffs;
+  const active = working(child);
+  if (active === !!pending.workingSince) return;
+  if (!active && openChecks(ctx, parent, "hand_off").some(working)) return;
+  saveTask(ctx, {
+    ...recordWorkThrough(parent, workEndedAt ?? now()),
+    pendingHandOffs: { ...pending, workingSince: active ? child.startedAt ?? now() : undefined },
+  });
+}
+
+/** Close the current stretch of work before it waits, requeues, or finishes. */
 export function recordWorkThrough(task: Task, at: string): Task {
-  if (!task.startedAt || (task.state !== "claimed" && task.state !== "running")) return task;
-  const elapsed = Math.max(0, Date.parse(at) - Date.parse(task.startedAt));
+  const start = taskWorkStart(task);
+  if (!start || !working(task)) return task;
+  const elapsed = Math.max(0, Date.parse(at) - Date.parse(start));
   return { ...task, workedMs: (task.workedMs ?? 0) + elapsed };
 }
 
@@ -361,16 +471,20 @@ export function appendTaskEvent(ctx: Ctx, task: Task, ev: TaskEvent): { task: Ta
   if (task.state === "claimed") next = { ...next, state: "running", startedAt: next.startedAt ?? receivedAt };
   if (ev.type === "question") {
     next = { ...recordWorkThrough(next, receivedAt), state: "waiting_for_user", question: ev.text, questionAt: event.at ?? receivedAt, questionChoices: questionChoicesOf(ev.data) };
+    const library = task.projectId === LIBRARY_PROJECT_ID;
     notify(ctx, `Agent question: ${ev.text.slice(0, 80)}`, {
       body: ev.text,
-      projectId: task.projectId,
-      link: reviewItemPath(task.projectId, task.id),
+      ...(library ? {} : { projectId: task.projectId, link: reviewItemPath(task.projectId, task.id) }),
     });
   } else if (ev.type === "answer") {
     const operation = editsDialogue(task.kind) && requestedDialogue(ctx, ev.text);
-    next = { ...next, workedMs: pausedWork(ctx, task), state: "queued", hostId: null, question: null, questionAt: undefined, questionChoices: undefined, endedHandOffs: undefined,
+    const sessionHostId = next.session ? (next.sessionHostId ?? next.hostId ?? undefined) : undefined;
+    const sessionHoldUntil = holdForSessionHost({ session: next.session, sessionHostId });
+    next = { ...next, workedMs: pausedWork(ctx, task), state: "queued", hostId: null, sessionHostId, sessionHoldUntil, question: null, questionAt: undefined, questionChoices: undefined, endedHandOffs: undefined,
       ...(operation && operation !== taskDialogueOperation(task) && { context: { ...task.context, dialogueOperation: operation, dialogueRange: undefined }, repeatAudit: undefined }),
       ...(task.cutConflict && { cutConflict: { ...task.cutConflict, answered: true, retried: undefined } }) };
+    // The reviewer read the earlier brief. Its answer is obsolete even if the video hasn't changed.
+    if (editsDialogue(task.kind)) for (const check of openChecks(ctx, task, "watch_review_check")) cancelTask(ctx, check);
     // A layer check sees only the original request. An answer can broaden it, so those words alone can no
     // longer establish that another edit is independent. Keep any known restriction on moving footage.
     if (editsDialogue(task.kind) && !requestTargetKey(task)) {
@@ -384,7 +498,9 @@ export function appendTaskEvent(ctx: Ctx, task: Task, ev: TaskEvent): { task: Ta
     if (!next.changeIds.includes(id)) next = { ...next, changeIds: [...next.changeIds, id] };
   } else if (ev.type === "log" && ev.data?.kind === "init" && typeof ev.data.sessionId === "string" && ev.data.sessionId && harnessResumes(task.agent)) {
     // The CLI session this run works in. A run cut short when Scarlet quits carries on in it.
-    if (next.session?.id !== ev.data.sessionId) next = { ...next, session: { agent: task.agent, id: ev.data.sessionId } };
+    const sessionHostId = next.hostId ?? next.sessionHostId ?? undefined;
+    if (next.session?.id !== ev.data.sessionId) next = { ...next, session: { agent: task.agent, id: ev.data.sessionId }, sessionHostId };
+    else if (sessionHostId && !next.sessionHostId) next = { ...next, sessionHostId };
     // It opened with the word that its hand-offs had ended. Until then the host that stopped keeps the session's files.
     if (next.endedHandOffs || next.context.reviewRepair?.untold) next = { ...next, endedHandOffs: undefined, sessionCarriesOn: undefined,
       context: { ...next.context, ...(next.context.reviewRepair && { reviewRepair: { ...next.context.reviewRepair, untold: undefined } }) } };
@@ -393,7 +509,11 @@ export function appendTaskEvent(ctx: Ctx, task: Task, ev: TaskEvent): { task: Ta
   // and what was answered stay out of the log.
   if (next !== task) next = saveTask(ctx, next);
   ctx.bus.publish({ type: "task.event", projectId: task.projectId, taskId: task.id, event });
-  if (ev.type === "answer") ctx.bus.taskQueued({ taskId: task.id, projectId: task.projectId });
+  if (ev.type === "answer") {
+    ctx.bus.taskQueued({ taskId: task.id, projectId: task.projectId });
+    const holdUntil = next.sessionHoldUntil;
+    if (holdUntil) ctx.db.afterCommit(() => scheduleTaskWakeup(ctx, next.id, next.projectId, holdUntil));
+  }
   return { task: next, event };
 }
 
@@ -431,7 +551,7 @@ export function settleClosingChecks(ctx: Ctx): void {
 function resolveCutConflictOnDone(ctx: Ctx, task: Task): { done: Task } | { fail: CompleteTaskRequest } {
   if (task.state === "waiting_for_user") return { done: task };
   if (!task.cutConflict!.retried) {
-    const queued = saveTask(ctx, { ...recordWorkThrough(task, now()), state: "queued", hostId: null, session: undefined,
+    const queued = saveTask(ctx, { ...recordWorkThrough(task, now()), state: "queued", hostId: null, session: undefined, sessionHostId: undefined, sessionHoldUntil: undefined,
       cutConflict: { ...task.cutConflict!, retried: true } });
     ctx.db.afterCommit(() => ctx.log(`[task] completion_deferred task=${logId(task.id)} project=${logId(task.projectId)} outcome=queued reason=cut_changed`));
     ctx.bus.taskQueued({ taskId: queued.id, projectId: queued.projectId });
@@ -519,7 +639,7 @@ function holdFailingQueue(ctx: Ctx, task: Task) {
   ctx.db.afterCommit(() => ctx.log(`[task] queue_paused project=${logId(task.projectId)} reason=${reason} count=${waiting.length}`));
 }
 
-export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, deferredSuggestion?: string, prepared?: ReviewProjection): Task {
+export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, deferredSuggestion?: string, clockClosed = false): Task {
   if (FINISHED_TASK.has(task.state)) {
     throw conflict("task_finished", `task is already ${task.state}`);
   }
@@ -531,7 +651,7 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
   const draft = closing?.promptSuggestion ?? deferredSuggestion;
   const promptSuggestion = draft && wantsPromptSuggestion(ctx, task) ? draft : undefined;
   // Keep ownership of the timeline and let the host go. A hand-off may still be waiting for a slot or
-  // saving edits. Finishing now would cancel it and run final review against an incomplete version.
+  // saving edits. Finishing now would cancel it before the requested changes land.
   if (body.state === "done" && isProjectEditTask(task)) {
     const active = openChecks(ctx, task, "hand_off");
     // The host keeps the CLI session: the model that asked for the work hears how it ended there (`settleHandOffs`).
@@ -539,9 +659,12 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
       : task.session ?? (body.sessionId ? { agent: task.agent, id: body.sessionId } : undefined);
     // One can end, or fail, while the model is busy with the rest. Told not to ask after it, the model hasn't heard.
     const unheard = session ? unheardHandOffs(ctx, task) : [];
-    if (active.length || unheard.length || task.context.reviewRepair?.more || checksAtWork(ctx, task).length) {
-      const pendingHandOffs = { ids: [...unheard, ...active].map(run => run.id), summary: body.summary, promptSuggestion };
-      const parked = saveTask(ctx, { ...task, state: "running", hostId: null, pendingHandOffs, session, sessionCarriesOn: !!session || undefined,
+    if (active.length || unheard.length) {
+      const at = now();
+      const pendingHandOffs = { ids: [...unheard, ...active].map(run => run.id), summary: body.summary, promptSuggestion,
+        workingSince: active.some(working) ? at : undefined };
+      const sessionHostId = session ? (task.session ? (task.sessionHostId ?? task.hostId ?? undefined) : (task.hostId ?? undefined)) : undefined;
+      const parked = saveTask(ctx, { ...recordWorkThrough(task, at), state: "running", hostId: null, pendingHandOffs, session, sessionHostId, sessionHoldUntil: undefined, sessionCarriesOn: !!session || undefined,
         ...(!session && { sessionWorkspaceId: undefined }),
         changeIds: [...new Set([...task.changeIds, ...(body.changeIds ?? [])])] });
       if (active.length) return parked;
@@ -567,7 +690,6 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
     const change = ctx.repos.changes.get(id);
     return change?.taskId === task.id && change.projectId === task.projectId ? [change] : [];
   });
-  let instructionChanges: string[] = [];
   // The editor asked for their calls to apply as soon as the pass finished. Do it before a queued follow-up starts on the edit.
   if (body.state === "done" && !task.context.evidenceOnly) {
     const finished = { ...task, state: "done" as const };
@@ -577,8 +699,7 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
     for (const change of own()) applySettledCuts(ctx, change);
     // Those cuts, and the review they leave, are new changes of this request. They joined its row, which is written again below.
     changeIds = [...new Set([...changeIds, ...(ctx.repos.tasks.get(task.id)?.changeIds ?? [])])];
-    const applied = retireStaleSaves(ctx, task);
-    instructionChanges = applied.filter(c => c.cutReasons?.some(cut => cut.kind === "coaching")).map(c => c.id);
+    retireStaleSaves(ctx, task);
     // A run resumed after a quit may finish without saving another part. Its earlier attempts' pass still applies.
     const attempts = task.resumeRootId && runAttemptIds(task.projectId, task.resumeRootId);
     if (attempts) for (const change of ctx.repos.changes.select(`project_id = ? AND state = 'ready' AND json_extract(json, '$.taskId') IN (${attempts.sql})`,
@@ -605,13 +726,16 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
   // The run finished without transcripts it waited for. What it saved stands, and the editor can resume it once they're ready.
   const needsTranscripts = body.state === "done" && task.kind !== "transcribe" ? unmetTranscriptWaits(ctx, task.id) : [];
   const finishedAt = now();
-  const closed = recordWorkThrough(task, finishedAt);
+  const closed = clockClosed ? task : recordWorkThrough(task, finishedAt);
   const withSession: Task = body.sessionId && !closed.session && harnessResumes(closed.agent)
-    ? { ...closed, session: { agent: closed.agent, id: body.sessionId } }
-    : closed;
+    ? { ...closed, session: { agent: closed.agent, id: body.sessionId }, sessionHostId: closed.hostId ?? closed.sessionHostId ?? undefined }
+    : closed.session && !closed.sessionHostId && closed.hostId
+      ? { ...closed, sessionHostId: closed.hostId }
+      : closed;
   const keepWarm = body.state === "done" && !needsTranscripts.length && canKeepSessionWarm(ctx, withSession);
   const saved = saveTask(ctx, {
     ...withSession,
+    sessionHoldUntil: undefined,
     workedMs: withSession.workedMs ?? pausedWork(ctx, task),
     state: body.state,
     summary,
@@ -673,6 +797,12 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
         cancelTask(ctx, check);
       }
     }
+    // Picture checks run on their request's own model, a dozen at a time.
+    if (reason === "rate_limited") {
+      for (const check of ctx.repos.tasks.select("kind = 'area_check' AND state = 'queued' AND agent = ? AND json_extract(json, '$.model') IS ?", [saved.agent, saved.model ?? null])) {
+        cancelTask(ctx, check);
+      }
+    }
   }
   const ran = since(saved.startedAt, Date.parse(saved.finishedAt!));
   ctx.db.afterCommit(() => {
@@ -690,7 +820,7 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
   const did = handOff ? `${saved.context.handOff?.name ?? "a hand-off"}: ${quote(saved.instruction)}` : quote(asked);
   // A learning check, layer check, layout check or batch summary is Scarlet's own reading. None needs an entry in the activity log.
   if (saved.kind !== "instruction_check" && saved.kind !== "watch_review_check" && !isLearningCheck(saved) && !isLayerCheck(saved) && !isLayoutCheck(saved) && !isBatchSummary(saved) && !isImageGenerate(saved)) logActivity(ctx, {
-    projectId: isSkillEdit(saved) || isStyleGuideEdit(saved) ? null : saved.projectId,
+    projectId: isSkillEdit(saved) || isStyleGuideEdit(saved) || isLearnFromVideo(saved) || saved.projectId === LIBRARY_PROJECT_ID ? null : saved.projectId,
     actor: { type: "agent", id: saved.agent, name: saved.agent, model: saved.model },
     type: `${handOff ? "hand_off" : "request"}.${body.state}`,
     summary:
@@ -704,11 +834,6 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
   // A rule the editor approved is saved now, or goes back to them, and the skill's next one starts.
   skillEditEnded(ctx, saved);
   if (isLayerCheck(saved)) saveLayers(ctx, saved);
-  if (!saved.context.evidenceOnly) {
-    checkSpokenInstructions(ctx, saved, instructionChanges);
-    checkWatchReviews(ctx, saved, prepared);
-    checkLayouts(ctx, saved);
-  }
   // A follow-up queued behind this task in its thread can start now.
   ctx.bus.taskQueued({ taskId: saved.id, projectId: saved.projectId });
   // A skill's page says how its own request went, and a learning check says nothing.
@@ -718,8 +843,87 @@ export function completeTask(ctx: Ctx, task: Task, body: CompleteTaskRequest, de
     link: reviewItemPath(saved.projectId, saved.id),
   });
   finishHandOffParent(ctx, saved);
+  if (saved.state === "done" && isProjectEditTask(saved)) reconsiderImports(ctx, saved.projectId, saved);
+  queueRequestedDoubleCheck(ctx, saved, changeIds);
+  if (saved.state === "done" && isProjectEditTask(saved) && changeIds.length) {
+    ctx.db.afterCommit(() => trimAfterEdit(ctx, saved.projectId));
+  }
   // Its request may have been told of it just now.
   return isHandOff(saved) ? ctx.repos.tasks.get(saved.id)! : saved;
+}
+
+/**
+ * When the editor enabled Double-check on an edit, queue one final check pass right after it finishes and saves at
+ * least one change. Keeps the check scoped for timestamped edits and revisions, and skips unchanged, stopped, failed,
+ * or transcript-deferred runs.
+ */
+function queueRequestedDoubleCheck(ctx: Ctx, saved: Task, changeIds: readonly string[]): void {
+  if (saved.state !== "done" || !isProjectEditTask(saved) || saved.createdBy.type !== "human") return;
+  if (saved.context.doubleCheck !== true || saved.context.finalReview || saved.needsTranscripts?.length) return;
+  const attempts = runAttemptIds(saved.projectId, runRoot(saved));
+  const savedAny = changeIds.length > 0 || !!ctx.db.prepare(
+    `SELECT 1 FROM changes WHERE project_id = ? AND state IN ('approved', 'ready')
+       AND json_extract(json, '$.taskId') IN (${attempts.sql}) LIMIT 1`,
+  ).get(saved.projectId, ...attempts.params);
+  if (!savedAny) return;
+  const existing = ctx.db.prepare(
+    `SELECT 1 FROM tasks WHERE project_id = ? AND kind = 'edit'
+       AND json_extract(json, '$.context.finalReview') = 1
+       AND json_extract(json, '$.context.checksTaskId') IN (${attempts.sql}) LIMIT 1`,
+  ).get(saved.projectId, ...attempts.params);
+  if (existing) return;
+  const header = ctx.repos.projects.header(saved.projectId);
+  if (!header) return;
+  let branch = header.branch;
+  let branchId = header.branchId;
+  let head = header.head;
+  if (saved.context.branch && saved.context.branch !== header.branch) {
+    const row = ctx.db.prepare("SELECT name, head, branch_id FROM cut_branches WHERE project_id = ? AND name = ?")
+      .get(saved.projectId, saved.context.branch) as { name: string; head: string | null; branch_id: string } | undefined;
+    if (!row) return;
+    branch = row.name;
+    branchId = row.branch_id;
+    head = row.head;
+  }
+  if (saved.context.branchId && saved.context.branchId !== branchId) return;
+  if (!head) return;
+  const c = saved.context;
+  const scoped = c.time !== undefined || c.changeId !== undefined || c.mediaId !== undefined || c.markedRange !== undefined;
+  const version = c.time !== undefined && !c.mediaId && c.version && c.version !== "head" ? c.version : head;
+  const choice = c.projectChoiceAtDispatch;
+  createTask(ctx, {
+    projectId: saved.projectId,
+    kind: "edit",
+    agent: choice?.agent ?? saved.agent,
+    model: choice?.agent ? choice.model : saved.model,
+    effort: choice?.agent ? choice.effort : saved.effort,
+    fast: choice?.agent ? choice.fast : saved.fast,
+    serviceTier: choice?.agent ? choice.serviceTier : saved.serviceTier,
+    instruction: scoped ? SCOPED_DOUBLE_CHECK_INSTRUCTION : DOUBLE_CHECK_INSTRUCTION,
+    context: {
+      finalReview: true,
+      message: "Final check",
+      checksTaskId: saved.id,
+      branch,
+      branchId,
+      version,
+      threadId: c.threadId ?? runRoot(saved),
+      ...(c.mediaId !== undefined && { mediaId: c.mediaId }),
+      ...(c.time !== undefined && { time: c.time }),
+      ...(c.end !== undefined && { end: c.end }),
+      ...(c.clipIds?.length && { clipIds: c.clipIds }),
+      ...(c.markedRange && { markedRange: c.markedRange }),
+      ...(c.messageTime && { messageTime: c.messageTime }),
+      ...(c.changeId !== undefined && { changeId: c.changeId }),
+      ...(c.editIndex !== undefined && { editIndex: c.editIndex }),
+      ...(c.cutIndex !== undefined && { cutIndex: c.cutIndex }),
+      ...(c.momentEdits?.length && { momentEdits: c.momentEdits }),
+      ...(c.skillIds?.length && { skillIds: c.skillIds }),
+      ...(c.styleGuideIds?.length && { styleGuideIds: c.styleGuideIds }),
+    },
+    createdBy: saved.createdBy,
+    wordsRead: true,
+  });
 }
 
 /**
@@ -736,23 +940,22 @@ export function settleHandOffs(ctx: Ctx, parent: Task): void {
   });
   // A queued run may be waiting for a slot or a reconnect. Its normal recovery and cancellation rules still apply.
   if (children.some(c => c && !FINISHED_TASK.has(c.state))) return;
-  // A request that paused editing itself goes on through the pause, but wouldn't start again until the editor resumes.
-  const hears = children.length > 0 && !!parent.session && !ctx.repos.projects.header(parent.projectId)?.editingPaused;
-  const more = parent.context.reviewRepair?.more;
-  if (!hears && !more && checksAtWork(ctx, parent).length) return;
   for (const child of children) if (child) handOffHeard(ctx, child);
-  if (hears || more) {
-    const queued = saveTask(ctx, { ...takeMore(ctx, recordWorkThrough(parent, now())), state: "queued", hostId: null, pendingHandOffs: undefined,
-      endedHandOffs: children.length ? pending.ids : undefined, summary: pending.summary ?? parent.summary });
-    if (children.length) ctx.log(`[hand-off] ${parent.id} carries on: ${children.map((c, i) => `${c?.id ?? pending.ids[i]} ${c?.state ?? "gone"}`).join(", ")}`);
-    if (more) ctx.log(`[repair] ${parent.id} carries on with ${more.length} more found while it worked`);
+  // A request that paused editing itself goes on through the pause, but wouldn't start again until the editor resumes.
+  // Older releases could wait for a review with no delegated work to resume.
+  if (children.length && parent.session && !ctx.repos.projects.header(parent.projectId)?.editingPaused) {
+    const sessionHoldUntil = holdForSessionHost(parent);
+    const queued = saveTask(ctx, { ...parent, state: "queued", hostId: null, pendingHandOffs: undefined,
+      endedHandOffs: pending.ids, sessionHoldUntil, summary: pending.summary ?? parent.summary });
+    ctx.log(`[hand-off] ${parent.id} carries on: ${children.map((c, i) => `${c?.id ?? pending.ids[i]} ${c?.state ?? "gone"}`).join(", ")}`);
     ctx.bus.taskQueued({ taskId: queued.id, projectId: queued.projectId });
+    if (sessionHoldUntil) ctx.db.afterCommit(() => scheduleTaskWakeup(ctx, queued.id, queued.projectId, sessionHoldUntil));
     return;
   }
   const incomplete = children.some(c => c?.state !== "done");
   completeTask(ctx, { ...parent, pendingHandOffs: undefined }, incomplete
     ? { state: "failed", interrupted: true, error: "A delegated edit couldn’t finish. Your saved edits are still here. Resume to finish." }
-    : { state: "done", summary: pending.summary }, pending.promptSuggestion);
+    : { state: "done", summary: pending.summary }, pending.promptSuggestion, true);
 }
 
 /** The hand-offs of a request that have ended without its model hearing how. */
@@ -766,23 +969,45 @@ export function handOffHeard(ctx: Ctx, run: Task): void {
   if (!run.resultHeard) saveTask(ctx, { ...run, resultHeard: true });
 }
 
-/** The run that waits for this work goes on: the request that handed it off, or the repair beside a check. */
 function finishHandOffParent(ctx: Ctx, task: Task) {
-  if (!task.context.checksTaskId) return;
-  if (!isHandOff(task)) {
-    for (const repair of repairsUnderWay(ctx, { id: task.context.checksTaskId, projectId: task.projectId })) settleHandOffs(ctx, repair);
-    return;
-  }
+  if (!isHandOff(task) || !task.context.checksTaskId) return;
   const parent = ctx.repos.tasks.get(task.context.checksTaskId);
   if (parent?.projectId === task.projectId) settleHandOffs(ctx, parent);
 }
 
+type OpenCheckKind = "learning_check" | "area_check" | "watch_review_check" | "listen_check" | "image_generate" | "layer_check" | "hand_off";
+type OpenCheckKinds = { readonly order: readonly OpenCheckKind[]; readonly sql: string };
+const checkKinds = (order: readonly OpenCheckKind[]): OpenCheckKinds => ({
+  order,
+  sql: `(${order.map(kind => `'${kind}'`).join(", ")})`,
+});
+// Fixed IN lists keep `Db.prepare`'s statement cache bounded without `json_each` virtual-table overhead.
+const LOOK_CHECKS = checkKinds(["area_check", "listen_check", "watch_review_check", "image_generate", "hand_off", "layer_check"]);
+const LOOK_CHECKS_KEEP_HAND_OFFS = checkKinds(["area_check", "listen_check", "watch_review_check", "image_generate", "layer_check"]);
+const CANCEL_CHECKS_WITH_LEARNING = checkKinds(["learning_check", ...LOOK_CHECKS.order]);
+
+// A hand-off's saves ask for looks at frames as a request's do, and learn_from_video can spawn listen/watch checks.
+const canHaveOpenChecks = (task: Task): boolean =>
+  editsDialogue(task.kind) || isHandOff(task) || task.kind === "learn_from_video";
+
 /** The side checks of one kind a request started that haven't finished. */
-function openChecks(ctx: Ctx, task: Task, kind: "learning_check" | "area_check" | "listen_check" | "image_generate" | "layer_check" | "hand_off"): Task[] {
-  // A hand-off's saves ask for looks at frames as a request's do, and learn_from_video can spawn listen/watch checks.
-  if (!editsDialogue(task.kind) && !isHandOff(task) && task.kind !== "learn_from_video") return [];
-  return ctx.repos.tasks.select("project_id = ? AND kind = ? AND json_extract(json, '$.context.checksTaskId') = ?", [task.projectId, kind, task.id])
-    .filter(check => !FINISHED_TASK.has(check.state));
+function openChecks(ctx: Ctx, task: Task, kind: OpenCheckKind): Task[] {
+  if (!canHaveOpenChecks(task)) return [];
+  return ctx.repos.tasks.select(
+    `project_id = ? AND state IN ${OPEN_TASK_STATES} AND kind = ? AND id != ? AND json_extract(json, '$.context.checksTaskId') = ?`,
+    [task.projectId, kind, task.id, task.id],
+  );
+}
+
+/** Unfinished side checks across a fixed set of kinds, returned in `kinds.order` and `created_at ASC` within each kind. */
+function openChecksByKinds(ctx: Ctx, task: Task, kinds: OpenCheckKinds): Task[] {
+  if (!canHaveOpenChecks(task)) return [];
+  const checks = ctx.repos.tasks.select(
+    `project_id = ? AND state IN ${OPEN_TASK_STATES} AND kind IN ${kinds.sql} AND id != ? AND json_extract(json, '$.context.checksTaskId') = ?`,
+    [task.projectId, task.id, task.id],
+  );
+  if (checks.length <= 1) return checks;
+  return checks.sort((a, b) => kinds.order.indexOf(a.kind as OpenCheckKind) - kinds.order.indexOf(b.kind as OpenCheckKind));
 }
 
 /**
@@ -791,13 +1016,13 @@ function openChecks(ctx: Ctx, task: Task, kind: "learning_check" | "area_check" 
  * is kept for the recording.
  */
 export function dropWaitingLooks(ctx: Ctx, task: Task, opts: { keepHandOffs?: boolean } = {}): void {
-  for (const check of openChecks(ctx, task, "area_check")) if (check.state === "queued") cancelTask(ctx, check);
   // What a listen hears or image_generate produces serves only the run that asked, so one under way stops as well. A hand-off works for the
   // run that handed it the work, which is over.
-  for (const check of openChecks(ctx, task, "listen_check")) cancelTask(ctx, check);
-  for (const check of openChecks(ctx, task, "image_generate")) cancelTask(ctx, check);
-  if (!opts.keepHandOffs) dropHandOffs(ctx, task);
-  for (const check of openChecks(ctx, task, "layer_check")) cancelTask(ctx, check);
+  const kinds = opts.keepHandOffs ? LOOK_CHECKS_KEEP_HAND_OFFS : LOOK_CHECKS;
+  for (const check of openChecksByKinds(ctx, task, kinds)) {
+    if (check.kind === "area_check" && check.state !== "queued") continue;
+    cancelTask(ctx, check);
+  }
 }
 
 /** Stop the hand-offs of a run that is over and doesn't carry on. */
@@ -820,7 +1045,7 @@ export function moveHandOffs(ctx: Ctx, from: Task, to: Task): void {
  */
 export function dropOrphanedChecks(ctx: Ctx): void {
   const orphans = ctx.db.prepare(`SELECT q.id FROM tasks q LEFT JOIN tasks asker ON asker.id = json_extract(q.json, '$.context.checksTaskId')
-    WHERE q.state = 'queued' AND q.kind IN ('area_check', 'listen_check', 'image_generate', 'hand_off')
+    WHERE q.state = 'queued' AND q.kind IN ('area_check', 'listen_check', 'watch_review_check', 'instruction_check', 'layout_check', 'image_generate', 'hand_off')
     AND (asker.id IS NULL OR asker.state IN ('done', 'failed', 'cancelled'))`).all() as Array<{ id: string }>;
   for (const { id } of orphans) {
     const check = ctx.repos.tasks.get(id);
@@ -845,14 +1070,11 @@ export function cancelTask(ctx: Ctx, task: Task, opts: { withdrawn?: boolean } =
   // Words taken back, as reworded ones are, teach nothing: the check reading them stops, whatever it is doing. That is
   // a request taken back before it started, or one ⌘Z took back while it ran. A request stopped with Stop this edit
   // keeps its check: a rule in what the editor said reaches Learnings whether or not the request finishes.
-  if (opts.withdrawn || task.state === "queued") for (const check of openChecks(ctx, task, "learning_check")) cancelTask(ctx, check);
   // The frames a request asked to have looked at serve its own run alone, and that run is over: stopped, taken back or
   // put back in line by a pause, where the attempt that resumes it asks again.
-  for (const check of openChecks(ctx, task, "area_check")) cancelTask(ctx, check);
-  for (const check of openChecks(ctx, task, "listen_check")) cancelTask(ctx, check);
-  for (const check of openChecks(ctx, task, "image_generate")) cancelTask(ctx, check);
-  for (const check of openChecks(ctx, task, "hand_off")) cancelTask(ctx, check);
-  for (const check of openChecks(ctx, task, "layer_check")) cancelTask(ctx, check);
+  // Use the pre-cancel `task.state`, not `saved.state`, so queued requests still cancel their `learning_check`.
+  const kinds = opts.withdrawn || task.state === "queued" ? CANCEL_CHECKS_WITH_LEARNING : LOOK_CHECKS;
+  for (const check of openChecksByKinds(ctx, task, kinds)) cancelTask(ctx, check);
   ctx.bus.taskQueued({ taskId: saved.id, projectId: saved.projectId });
   finishHandOffParent(ctx, saved);
   return saved;
@@ -892,7 +1114,7 @@ export function startBeforeCalls(ctx: Ctx, user: User, task: Task): Task {
   if (task.state !== "queued") throw conflict("already_started", "Scarlet has already started on this request.");
   if (task.startsBeforeCalls) return task;
   const saved = saveTask(ctx, { ...task, startsBeforeCalls: true });
-  logActivity(ctx, { projectId: task.projectId, actor: actorFor(user), type: "request.started_early",
+  logActivity(ctx, { projectId: task.projectId === LIBRARY_PROJECT_ID ? null : task.projectId, actor: actorFor(user), type: "request.started_early",
     summary: `${user.name} started a waiting request early: ${quote(task.context.message ?? task.instruction, 120)}`,
     data: { taskId: task.id, threadId: task.context.threadId } });
   ctx.log(`[task] ${task.id} told to start without waiting for the editor's calls or files on their way`);
@@ -927,9 +1149,9 @@ export function rewordTask(ctx: Ctx, user: User, task: Task, text: string, skill
     agent: run.agent, model: run.model, kind: task.kind,
     allowUnavailableHelpers: task.context.allowUnavailableHelpers, fromLinkedComputer: task.context.fromLinkedComputer,
   });
-  const saved = saveTask(ctx, { ...task, instruction,
+  const saved = saveTask(ctx, { ...task, instruction, ...(task.context.mediaFollowUp && { createdBy: actorFor(user) }),
     ...(run?.agent && { agent: run.agent, model: run.model, effort: run.effort, fast: lead ? undefined : original.fast, serviceTier: run.serviceTier }),
-    context: { ...task.context, ...message, skillIds: skills, styleGuideIds: styleGuides, asked: undefined,
+    context: { ...task.context, ...message, skillIds: skills, styleGuideIds: styleGuides, asked: undefined, mediaFollowUp: undefined,
     projectChoiceAtDispatch: lead ? original : undefined,
     ...(fromLinkedComputer() && { fromLinkedComputer: true }),
     ...(editsDialogue(task.kind) && { dialogueOperation: requestedDialogue(ctx, text) ?? "none", dialogueRange: undefined, layers: undefined }) }, rewordingUntil: undefined });
@@ -941,7 +1163,7 @@ export function rewordTask(ctx: Ctx, user: User, task: Task, text: string, skill
       ...(run && { assignedTo: agentTarget(saved.agent, saved.model) }) });
     ctx.bus.publish({ type: "note.updated", projectId: reworded.projectId, note: reworded });
   }
-  logActivity(ctx, { projectId: task.projectId, actor: actorFor(user), type: "request.reworded",
+  logActivity(ctx, { projectId: task.projectId === LIBRARY_PROJECT_ID ? null : task.projectId, actor: actorFor(user), type: "request.reworded",
     summary: `${user.name} changed a waiting request to: ${quote(text, 120)}`, data: { taskId: task.id, threadId: task.context.threadId } });
   ctx.log(`[task] ${task.id} reworded while queued`);
   // The new words are read for a standing rule as the first were. A check still reading the old ones stops.

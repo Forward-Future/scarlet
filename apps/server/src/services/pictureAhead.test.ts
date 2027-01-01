@@ -7,6 +7,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createProject, type MediaAsset } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import * as computerKind from "../devices/computerKind.js";
+import * as computerLoad from "./computerLoad.js";
+import * as machine from "./machine.js";
 import { editorToken } from "../auth.js";
 import { audioWorker } from "../transcribe/audioWorker.js";
 import { OpenAIProvider } from "../transcribe/openai.js";
@@ -89,6 +91,27 @@ async function withClock(run: (pass: (ms: number) => Promise<void>) => Promise<v
   finally { vi.useRealTimers(); }
 }
 const running = () => createTask(app.ctx, { projectId, kind: "edit", agent: "api", instruction: "Cut it", state: "running", createdBy: { type: "scarlet", name: "Scarlet" } });
+
+it("defers speculative read-ahead while the computer is crowded or low on memory", async () => {
+  const crowded = vi.spyOn(computerLoad, "computerCrowded").mockReturnValue(true);
+  put("cam", { words: true, duration: 30 });
+  put("screen", { words: false, duration: 30 });
+  copies = new Set(["cam", "screen"]);
+  await withClock(async pass => {
+    readPicturesAhead(app.ctx, projectId);
+    await settled();
+    expect(read).toEqual([]);
+    crowded.mockReturnValue(false);
+    const avail = vi.spyOn(machine, "availableMemory").mockReturnValue(1024 ** 3);
+    const mem = vi.spyOn(machine, "effectiveRenderLimits").mockReturnValue({ concurrency: 2, burst: 0, lowMemory: true });
+    await pass(15_000);
+    expect(read).toEqual([]);
+    avail.mockRestore();
+    mem.mockRestore();
+    await pass(15_000);
+    expect(read).toEqual(["cuts screen", "edges screen", "lips cam", "faces cam 0-30"]);
+  });
+});
 
 it("reads what a first request asks for: the quick readings of every recording, then the long ones", async () => {
   put("cam", { words: true });

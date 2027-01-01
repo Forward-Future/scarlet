@@ -69,12 +69,8 @@ function graphicSpeedSignature(clip: MediaClip): string | null {
 }
 
 /**
- * Rendered motion graphics whose playback speed was newly altered (`speed !== 1` or `speedKeyframes`) compared to
- * `before`. Time-stretching a rendered graphic skips or repeats its frames and makes its animation stutter; re-render
- * at the target duration or trim `sourceIn`/`sourceOut` instead. Reversing at 1× speed plays every frame cleanly and
- * is allowed, and splitting or trimming an already-stretched graphic from `before` does not trigger a refusal, nor does
- * giving a clip that keeps its speed another graphic: a saved shot's card can be slowed by a frame to fill its place, and
- * the card drawn again for it was refused (found in review, 2026-12-15).
+ * Rendered graphics whose speed changed. Exclude cuts through previously retimed material
+ * and a replacement graphic that keeps the clip’s existing playback speed.
  */
 export function introducedStretchedGraphics(
   before: Timeline | null,
@@ -83,7 +79,8 @@ export function introducedStretchedGraphics(
 ): StretchedGraphic[] {
   const graphics = new Map(media.filter(m => m.kind === "graphic").map(m => [m.id, m] as const));
   if (!graphics.size) return [];
-  const priorByMedia = new Map<string, Array<{ start: number; end: number; sig: string }>>(), priorByClip = new Map<string, string>();
+  const priorByClip = new Map<string, string>();
+  const priorByMedia = new Map<string, Array<{ start: number; end: number; sig: string }>>();
   if (before) {
     for (const track of before.tracks) {
       for (const clip of track.clips) {
@@ -128,7 +125,7 @@ export function stretchedGraphicText(g: StretchedGraphic): string {
   return `clip ${g.clipId} (${g.name ?? g.mediaId}) sets ${parts.join(" and ")} on a rendered graphic`;
 }
 
-export const STRETCHED_GRAPHIC = "Nothing was saved. Time-stretching a rendered motion graphic skips or repeats its frames and makes its animation stutter. Re-render the graphic with graphic_render at the exact target duration (or trim sourceIn/sourceOut to shorten a steady hold) and place it at speed 1 instead.";
+export const STRETCHED_GRAPHIC = "Changing playback speed can skip or repeat rendered frames.";
 
 /** The louder stretches a save keeps because the model meant the layering (`layeredSound`), for its result. */
 export function layeredSoundFound(doubled: readonly LouderDoubledSound[]) {
@@ -169,9 +166,10 @@ export function doubledSoundText(d: LouderDoubledSound, next: Timeline): string 
 }
 
 export const OPS_DOC = `Op types (times in seconds; timeline times are positions in the edit, source times positions in the media file):
-- addClip: {"op":"addClip","trackId":"v1","clip":{"id":"clip_x","kind":"media","mediaId":"m1","sourceIn":12.5,"sourceOut":20,"timelineIn":0}} — place a media clip (also kind "caption" {timelineOut,text} or "color" {timelineOut,color}). Clip duration on the timeline = (sourceOut-sourceIn)/speed.
+- addClip: {"op":"addClip","trackId":"v1","clip":{"id":"clip_x","kind":"media","mediaId":"m1","sourceIn":12.5,"sourceOut":20,"timelineIn":0}} — place a media clip (also kind "caption" {timelineOut,text,style?} on a kind:"caption" track, with style.fontWeight as normal | medium | semibold | bold | black, never a CSS number; or "color" {timelineOut,color} on a video track). Clip duration on the timeline = (sourceOut-sourceIn)/speed.
 - removeClip: {"op":"removeClip","clipId":"clip_x"} — remove a clip, leaving a gap (rippleDelete closes gaps).
 - updateClip: {"op":"updateClip","clipId":"clip_x","patch":{"audioFadeIn":0.066,"audioFadeOut":0.066}} — patch any clip fields (sourceIn/sourceOut, volume, speed, opacity, transform, mask, keyframes, label, enabled, effects, text/style; null clears transitionIn/splitEdit/mask/keyframes).
+- sphericalCamera clip field (set in updateClip.patch or addClip.clip): {yaw, pitch, roll?, fov, keyframes?} on media with projection "equirectangular". Projects a flat view before any 2D transform. Angles match media_frame's sphericalCamera. For a move, give keyframes [{time, yaw, pitch, roll?, fov, ease?}] in increasing clip-local timeline seconds measured from the clip's start. Before the first and after the last key the view holds; ease applies leaving each key. Use null in updateClip to clear it.
 - moveClip: {"op":"moveClip","clipId":"clip_x","timelineIn":42.0,"trackId":"v2"} — move to a timeline position (and optionally another track).
 - atWord is a field of addClip and moveClip, not an op: {"op":"addClip","trackId":"v2","clip":{…},"atWord":{"mediaId":"m1","word":412,"offset":0}} — start the clip when that word of the recording that says it (#index in timeline_transcript) is heard, on the edit the ops before it leave, offset seconds later or, negative, earlier (0 if omitted; your skill says which). Still give timelineIn, where you expect it: a word heard more than once is taken nearest there. atWords returns each clip's time once saved. Only the clip moves: name it in timelineEdits with clipIds, and time any framing from atWords.
 - splitClip: {"op":"splitClip","clipId":"clip_x","at":30.0,"newClipId":"clip_y"} — split at a timeline time into two clips.
@@ -179,22 +177,22 @@ export const OPS_DOC = `Op types (times in seconds; timeline times are positions
 - restoreCut: {"op":"restoreCut","at":30.0} — restore the cut at \`at\` (fromVersion) across synced tracks.
 - adjustCut: {"op":"adjustCut","at":30.0,"deltaStart":0.15,"deltaEnd":-0.1} — move cut edges at \`at\` (or sourceOut/sourceIn); +deltaStart/-deltaEnd restores.
 - rippleInsertGap: {"op":"rippleInsertGap","at":30.0,"duration":2.0} — push everything after \`at\` later.
-- splitJoin: {"op":"splitJoin","leftClipId":"clip_a","rightClipId":"clip_b","leads":0.25} — J cut (sound leads picture; "trails": L cut; 0: straight). Picture and runtime stay; sound moves to the dialogue track. \`Split joins\` returns voiceIn/voiceOut and words gained/lost.
+- splitJoin: {"op":"splitJoin","leftClipId":"clip_a","rightClipId":"clip_b","leads":0.25} — J cut (sound leads picture; "trails": L cut; 0: straight). Picture and runtime stay; sound moves to the dialogue track. With \`includeEvidence\`, \`Split joins\` returns voiceIn/voiceOut and words gained/lost.
 - addTrack: {"op":"addTrack","track":{"id":"v2","kind":"video","name":"B-roll","clips":[]}} — kinds: video | audio | caption.
 - removeTrack: {"op":"removeTrack","trackId":"v2"}
 - updateTrack: {"op":"updateTrack","trackId":"a1","patch":{"muted":true,"effects":[...]}} — mute, hide, rename, or track effects.
-- addMarker: {"op":"addMarker","marker":{"id":"mk1","time":12.0,"end":24.0,"kind":"todo","text":"Show the agent running a task."}} — timeline note (omit "end" for a point). Each "todo" waits on the editor: name it in \`timelineEdits\` over its span with a short title. Keep \`text\` one plain sentence (no timestamps, durations, tags, arrows or scripts).
+- addMarker: {"op":"addMarker","marker":{"id":"mk1","time":12.0,"end":24.0,"kind":"todo","text":"Show the agent running a task."}} — timeline note (omit "end" for a point). Set "missingMedia":true on a "todo" waiting for a file the editor can import, so new imports bring it back to you. Omit it for decisions and permissions. Each "todo" waits on the editor: name it in \`timelineEdits\` over its span with a short title. Keep \`text\` one plain sentence (no timestamps, durations, tags, arrows or scripts).
 - removeMarker: {"op":"removeMarker","markerId":"mk1"}
 - updateMarker: {"op":"updateMarker","markerId":"mk1","patch":{"resolved":true}}
 - setTimeline: {"op":"setTimeline","patch":{"name":"Short v2","background":"#000000","captionStyle":{"fontSize":0.06},"audioEffects":[{"type":"limiter","params":{"limitDb":-1}}]}} — \`audioEffects\` runs on the final mix.
 - duckUnderSpeech: {"op":"duckUnderSpeech","clipId":"music1"} — dips a clip, such as music, under the speech transcribed on the other clips: replaces its volumeKeyframes to go down depthDb over fadeDown s as each line starts and up over fadeUp s after it, rising only in pauses of minGap s or more (if omitted ${DIP_DEFAULTS.depthDb}, ${DIP_DEFAULTS.fadeDown}, ${DIP_DEFAULTS.fadeUp}, ${DIP_DEFAULTS.minGap}; your skill says which); ranges [[start, end], …] in timeline seconds dips under those. musicDips in the result lists the dips and any speech still at full level over it (speechNotUnder).
 
 Clip fields:
-- volume is linear gain (1 = unchanged, 0 = mute). Fades (audioFadeIn/Out, videoFadeIn/Out) are seconds. volumeKeyframes: [{time, db, ease}] move a media clip's level over time, db on top of volume, with time in seconds from the clip's start and ease as for keyframes; the level holds the first key's db before it and the last's after it.
-- speed plays a video or audio clip faster/slower at pitch (keeps sourceIn/Out, clips after don't move); rendered motion graphics must stay at speed 1 (re-render with graphic_render at the target duration instead). speedKeyframes: [{time, speed (0.1–32), ease}] ramp smoothly; reverse: true plays backward; freezeFrame: true holds sourceIn silently. To speed up a stretch in sync: splitClip each track at both ends, set speed/speedKeyframes on the middle, then rippleDelete from start + new length to old end.
+- volume is linear gain (1 = unchanged, 0 = mute; clips have no muted field). Fades (audioFadeIn/Out, videoFadeIn/Out) are seconds. volumeKeyframes: [{time, db, ease}] move a media clip's level over time, db on top of volume, with time in seconds from the clip's start and ease as for keyframes; the level holds the first key's db before it and the last's after it.
+- speed plays a video or audio clip faster/slower at pitch (keeps sourceIn/Out, clips after don't move); a speed change on a rendered graphic can skip or repeat frames. speedKeyframes: [{time, speed (0.1–32), ease}] ramp smoothly; reverse: true plays backward; freezeFrame: true holds sourceIn silently. To speed up a stretch in sync: splitClip each track at both ends, set speed/speedKeyframes on the middle, then rippleDelete from start + new length to old end.
 - blendMode (media/color): normal | screen | multiply | overlay | add.
 - transform: replaces whole transform. x/y canvas fractions from center, scale 1 fits cropped source, rotation deg CW, cropLeft/Right/Top/Bottom source fractions, cornerRadius 0–0.5, flipX/flipY mirror, borderWidth (0–40) + borderColor, shadow (true or {blur, offsetX, offsetY, opacity, color}). keyframes: [{time, transform?, mask?, ease}] animate x/y/scale/rotation/crops & mask (ease: linear | easeIn/Out/InOut | hold | cubicIn/Out/InOut | expoIn/Out/InOut | [x1,y1,x2,y2]). Animated crop trims edges in place; for full-frame zooms/pans use timeline_framing.
-- mask: alpha mask across stacked video tracks (mask:null removes). Shapes: linear {progress 0..1, angle deg}, circle {centerX, centerY, radius 0..2}, rect {x, y, width, height, cornerRadius 0..0.5}; plus feather 0..0.5, invert bool.
+- mask: alpha mask across stacked video tracks (mask:null removes), keyed by \`shape\` (not \`type\`): {"shape":"linear", progress 0..1, angle deg}, {"shape":"circle", centerX, centerY, radius 0..2}, {"shape":"rect", x, y, width, height, cornerRadius 0..0.5}; plus feather 0..0.5, invert bool.
 - effects: [{type, params, enabled}] (replaces array). Video: spotBlur {left, top, right, bottom (0–1, or x/y/width/height), sigma, mode?, blockSize?, cornerRadius?}, pixelate {blockSize, box?, cornerRadius?}, flip {horizontal?, vertical?}, vignette {amount}, grain {amount}, videoDenoise {amount}, color {exposure (-3..3), brightness (-1..1), contrast/saturation (0..3), gamma (0.1..10), warmth/tint/shadows/highlights/blacks/whites (-1..1), kelvin (1000..40000)}, whiteBalance {warmth, tint, kelvin}, shadowsHighlights {shadows, highlights, blacks, whites}, exposure {exposure, black}, colorBalance {rs/gs/bs/rm/gm/bm/rh/gh/bh or shadows/midtones/highlights [r,g,b], preserveLightness}, grade {see color_analyze}, lut {file (.cube/.3dl), interp, look:true for creative LUTs after Log conversion; see lut_create}, fromLog {curve (S-Log3, S-Log2, S-Log, Apple Log, V-Log, C-Log3, C-Log2, C-Log, N-Log, F-Log2, F-Log, LogC, LogC4, D-Log), gamut (S-Gamut3.Cine, S-Gamut3, V-Gamut, Cinema Gamut, Rec.2020, Rec.709, ARRI Wide Gamut 3/4, D-Gamut; default the curve's usual one)} (converts Log before other effects, automatic for named curves; add for untagged Log, or {enabled:false} to keep flat), blur {sigma}, sharpen {amount}. Audio: denoise {amount dB (default 12), noiseFloor dBFS (~6–10 dB above roomToneDbfs)}, deesser {intensity, max, frequency: each 0–1, never Hz}, declick {window, overlap, threshold}, pan {value -1..1}, reverb {mix, decay, delay ms}, expander {thresholdDb, rangeDb (default -12), ratio, attack ms, release ms}, eq {highpass, lowpass, bands [{frequency, gain, width}]}, compressor {thresholdDb, ratio, attack ms (default 20), release ms (default 250), makeupDb}, limiter {limitDb, attack ms, release ms}, loudnorm {i LUFS (default -14), tp dBTP (default -1), lra}, voiceCleanup {mix 0–1 (default 0.67)} (speech-model noise/room separation; put voiceCleanup on only when the editor asked for it, in their words or in a skill of theirs; never on your own initiative). Left out, a value takes its default; your skill says which.
 - A later video track composites on top of an earlier one. A caption clip can carry a title or label.`;
 

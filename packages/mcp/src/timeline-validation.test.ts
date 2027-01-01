@@ -68,7 +68,7 @@ it("finds a mask given where none is read: in a transform, on a track or on a ca
     .toEqual([{ mask: "ellipse", keys: ["shape"] }, { mask: "constructor", keys: ["shape"] }]);
 });
 
-it("refuses newly time-stretched or speed-ramped rendered graphics while allowing 1x reverse, splits of pre-existing stretched graphics, normal video speed changes, and freeze frames", () => {
+it("reports newly time-stretched or speed-ramped rendered graphics and excludes 1x reverse, splits of pre-existing stretched graphics, normal video speed changes, and freeze frames", () => {
   const media = [
     { id: "cam", kind: "video", name: "Camera.mp4" },
     { id: "gfx1", kind: "graphic", name: "Card.mov" },
@@ -92,13 +92,14 @@ it("refuses newly time-stretched or speed-ramped rendered graphics while allowin
     { id: "g_rev", kind: "media", mediaId: "gfx1", timelineIn: 12, sourceIn: 0, sourceOut: 2, speed: 1, reverse: true, volume: 1, opacity: 1, enabled: true, effects: [] },
     // Freeze-frame graphic: allowed.
     { id: "g_freeze", kind: "media", mediaId: "gfx1", timelineIn: 15, sourceIn: 2, sourceOut: 6, speed: 0.5, freezeFrame: true, volume: 1, opacity: 1, enabled: true, effects: [] },
-    // Newly stretched graphic: refused.
+    // Newly stretched graphic: reported.
     { id: "g_slow", kind: "media", mediaId: "gfx1", timelineIn: 20, sourceIn: 0, sourceOut: 5, speed: 0.65, volume: 1, opacity: 1, enabled: true, effects: [] },
-    // Speed-ramped graphic: refused.
+    // Speed-ramped graphic: reported.
     { id: "g_ramp", kind: "media", mediaId: "gfx2", timelineIn: 30, sourceIn: 0, sourceOut: 5, speed: 1, speedKeyframes: [{ time: 0, speed: 1 }, { time: 5, speed: 1.5 }], volume: 1, opacity: 1, enabled: true, effects: [] },
   ]);
-  // The same clip given a graphic drawn again keeps the speed it had: allowed. Made slower still, it isn't.
-  const redrawn = (speed: number) => makeTl([{ ...base.tracks[0]!.clips[0]!, mediaId: "gfx2", speed } as never]);
+  const redrawn = (speed: number) => makeTl([
+    { id: "old_stretched", kind: "media", mediaId: "gfx2", timelineIn: 0, sourceIn: 0, sourceOut: 5, speed, volume: 1, opacity: 1, enabled: true, effects: [] },
+  ]);
   expect(introducedStretchedGraphics(base, redrawn(0.75), media)).toEqual([]);
   expect(introducedStretchedGraphics(base, redrawn(0.6), media)).toMatchObject([{ clipId: "old_stretched", speed: 0.6 }]);
   const found = introducedStretchedGraphics(base, next, media);

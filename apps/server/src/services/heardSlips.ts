@@ -12,7 +12,7 @@
  * What comes back is evidence: the pass cuts a slip or keeps it with its reason.
  */
 import { createHash } from "node:crypto";
-import { flattenWords, isHandOff, normalizeTranscriptToken, SOURCE_AUDIO_MOST, taskDialogueOperation, type HeardSlip, type RepeatAuditResult, type Task } from "@scarlet/shared";
+import { flattenWords, isHandOff, normalizeTranscriptToken, requestTargetKey, SOURCE_AUDIO_IN_RESULT, SOURCE_AUDIO_MOST, taskCapabilities, taskDialogueOperation, type HeardSlip, type RepeatAuditResult, type Task } from "@scarlet/shared";
 import { clipEnd, mergeRanges, sourceToTimeline, timelineDuration, timelineToSource, type Project, type Timeline, type TimeRange, type TranscriptWord } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { waitFor } from "../events.js";
@@ -22,17 +22,20 @@ import { matchWords } from "./editReadBack.js";
 import { mediaHelperFor } from "./helperModels.js";
 import type { HeardStretch } from "./joinsHeard.js";
 import { helperAnswer, listenFor, type ListenAsk } from "./listening.js";
-import { runAttempts, runRoot } from "./runAttempts.js";
+import { runRoot } from "./runAttempts.js";
 import { cancelTask, FINISHED_TASK } from "./tasks.js";
 import { linkedTranscript } from "./transcriptReader.js";
-import { repairsFindings, runTaskIds } from "./watchReviewCheck.js";
+import { runTaskIds } from "./watchReviewCheck.js";
 
 /** All a listener is asked. Naming the fault to listen for makes a listener find it, so this only asks for the words. */
 const VERBATIM = "Write down word for word everything said, with hesitations, false starts, repeated and cut-off words as they sound.";
-/** Seconds one listener writes down. It opens the passage as files of up to `SOURCE_AUDIO_MOST`, one after the other. */
+/** Seconds one listener writes down. It opens the passage as files of up to `SOURCE_AUDIO_MOST`, one after the other, or hears it in shorter parts (`partOf`). */
 const PASSAGE = 2 * SOURCE_AUDIO_MOST;
 /** Seconds two passages next to each other share, so a word at the edge of one is well inside the other. */
 const OVERLAP = 3;
+/** Seconds of a passage a listener was given at a time, as its prompt told it (`buildListenCheckParts`): sound in a tool's result comes in short parts. */
+const partOf = (ctx: Ctx, listener: Task) =>
+  taskCapabilities(listener, (ctx.options.env ?? process.env).SCARLET_AGENT_CAPS).audio ? SOURCE_AUDIO_IN_RESULT : SOURCE_AUDIO_MOST;
 /** Seconds either side of where one of a passage's files ends and the next begins: a word cut in two there breaks off in both. */
 const FILE_EDGE = 0.4;
 /** Words at an edge of a passage that speech runs across, where it cuts a word in two. */
@@ -71,8 +74,8 @@ export interface PlayedWord { token: string; start: number; end: number; mediaId
 /** A word that broke off, by where it is in its recording, so it is the same slip on every version that still plays it. */
 export interface FoundSlip { mediaId: string; source: TimeRange; token: string; heard: string; word?: number }
 
-/** The words that break off in what a listener wrote of a passage, placed by the words of the transcript around them. */
-export function slipsIn(answer: string, played: readonly PlayedWord[], passage: TimeRange, duration: number): FoundSlip[] {
+/** The words that break off in what a listener wrote of a passage, placed by the words of the transcript around them. `part` is the seconds it heard at a time. */
+export function slipsIn(answer: string, played: readonly PlayedWord[], passage: TimeRange, duration: number, part = SOURCE_AUDIO_MOST): FoundSlip[] {
   const written = writtenWords(answer);
   const near = played.filter(w => w.end > passage.start - REACHES && w.start < passage.end + REACHES);
   // Read from the end: where the transcript has one “the” for “the— the model”, it is the one the line goes on from.
@@ -85,7 +88,7 @@ export function slipsIn(answer: string, played: readonly PlayedWord[], passage: 
     for (let i = from + step; i >= 0 && i < written.length; i += step) if (placed.has(i)) return placed.get(i);
     return undefined;
   };
-  const files = Array.from({ length: Math.ceil((passage.end - passage.start) / SOURCE_AUDIO_MOST) - 1 }, (_, k) => passage.start + (k + 1) * SOURCE_AUDIO_MOST);
+  const files = Array.from({ length: Math.ceil((passage.end - passage.start) / part) - 1 }, (_, k) => passage.start + (k + 1) * part);
   // A passage that starts in the quiet before a line hears its first word whole: “All—” can be what a line opens on.
   const cutInto = (edge: number) => edge > 0.05 && edge < duration - 0.05 && near.some(w => w.start < edge + REACHES && w.end > edge - REACHES);
   // Where it stops, the transcript can lack what is being said: the last word it hears can always be half a word.
@@ -193,23 +196,11 @@ export function slipHeard(project: Project, slip: Pick<HeardSlip, "mediaId" | "s
   });
 }
 
-/** The ids of a task's own attempts. */
-function attemptsOf(ctx: Ctx, task: Task): string[] {
-  const { where, params } = runAttempts(task.projectId, runRoot(task));
-  return ctx.repos.tasks.select(where, params).map(t => t.id);
-}
-
-/** Whether this request's dialogue is written down: one that cuts the dialogue of the whole video, before its final review. */
-function hearsWhole(ctx: Ctx, task: Task, lead: Task, tl: Timeline, ids: readonly string[]): boolean {
-  if (task.context.reviewRepair || lead.context.reviewRepair) return false;
-  // What a hand-off saves is filed under the request it works for, with the hand-off named beside it.
-  const cut = (by: readonly string[]) => !!ctx.db.prepare(`SELECT 1 FROM changes WHERE project_id = ?
-    AND (json_extract(json, '$.taskId') IN (SELECT value FROM json_each(?)) OR json_extract(json, '$.handedOff.taskId') IN (SELECT value FROM json_each(?)))
-    AND json_array_length(json_extract(json, '$.cutReasons')) > 0 LIMIT 1`).get(task.projectId, JSON.stringify(by), JSON.stringify(by));
-  // A hand-off that made none of the cuts, such as one for the visuals, leaves the words to the request it works for.
-  if (isHandOff(task) && !cut(attemptsOf(ctx, task))) return false;
-  const root = ctx.repos.tasks.get(runRoot(lead)) ?? lead;
-  return (taskDialogueOperation(root) === "first-cut" || cut(ids)) && repairsFindings(ctx, lead, tl.version, lead.context.branch);
+/** A request about a selection or a repair cannot ask a listener for the rest of the video. */
+function limitedToPassage(task: Task): boolean {
+  const c = task.context;
+  return !!(c.reviewRepair || c.markedRange || c.dialogueRange || c.time !== undefined || c.clipIds?.length ||
+    requestTargetKey(task) || taskDialogueOperation(task) === "local-pauses");
 }
 
 /** A slip and where `tl` plays it, to its end, with the word it broke off as a transcript would read it. */
@@ -257,9 +248,9 @@ export async function heardSlips(ctx: Ctx, task: Task, project: Project, tl: Tim
   /** What the listeners wrote: the slips `tl` plays as they were heard, and the footage beside each it no longer does. */
   const read = (runs: readonly Asked[]) => {
     const found: Array<FoundSlip & { at: TimeRange }> = [], changed: Array<TimeRange & { mediaId: string }> = [];
-    for (const { answer, version, passage } of runs) {
+    for (const { run, answer, version, passage } of runs) {
       if (answer === undefined) continue;
-      for (const slip of slipsIn(answer, wordsOn(version), passage, timelineDuration(version))) {
+      for (const slip of slipsIn(answer, wordsOn(version), passage, timelineDuration(version), partOf(ctx, run))) {
         const heardAt = playsAt(project, version, slip).find(p => p.end >= passage.start && p.start <= passage.end);
         if (!heardAt) continue;
         const heard = beside(project, version, heardAt), places = playsAt(project, tl, slip);
@@ -280,7 +271,7 @@ export async function heardSlips(ctx: Ctx, task: Task, project: Project, tl: Tim
   const listener = () => mediaHelperFor(ctx, "listening");
   const duration = timelineDuration(tl);
   let unheard: NonNullable<RepeatAuditResult["slipsUnheard"]> | undefined;
-  if (waitSeconds !== undefined && listener() && hearsWhole(ctx, task, lead, tl, ids)) {
+  if (waitSeconds !== undefined) {
     const live = (a: Asked) => a.open || a.answer !== undefined;
     /** Whether a passage played the word with what plays beside it now. */
     const asItPlays = (a: Asked, w: PlayedWord) => playsAt(project, a.version, w).some(at => at.end >= a.passage.start && at.start <= a.passage.end &&
@@ -291,14 +282,17 @@ export async function heardSlips(ctx: Ctx, task: Task, project: Project, tl: Tim
       return wordsOn(tl).filter(w => !runs.some(a => live(a) && within(w, a.footage)) || again.some(c => w.end > c.start - CONTEXT && w.start < c.end + CONTEXT));
     };
     const before = asked(), failed = before.filter(a => !a.open && a.answer === undefined);
-    let blocked: string | undefined;
+    const root = ctx.repos.tasks.get(runRoot(lead)) ?? lead;
+    let blocked = [task, lead, root].some(limitedToPassage)
+      ? "Whole-edit listening is outside this request. Check just the selected passage." : undefined;
     for (const { start, end } of passagesOver(missing(before).filter(w => failed.filter(a => within(w, a.footage)).length < TRIES), duration)) {
+      if (blocked) break;
       const ask: ListenAsk = { version: tl.version, from: start, to: end, question: VERBATIM, verbatim: true };
       const started = await listenFor(ctx, task.id, ask, 0, false, signal, listener);
       if (started.state === "unavailable") { blocked = started.reason; break; }
     }
     const deadline = Date.now() + waitSeconds * 1000;
-    for (;;) {
+    while (!blocked) {
       const open = listens().filter(t => !FINISHED_TASK.has(t.state));
       if (!open.length || signal.aborted || Date.now() >= deadline) break;
       if (!listener()) {
@@ -310,7 +304,8 @@ export async function heardSlips(ctx: Ctx, task: Task, project: Project, tl: Tim
       await waitFor(ctx.bus, "ws", Math.min(1000, deadline - Date.now()), e => (e.type === "task.updated" && waiting.has(e.task.id) && FINISHED_TASK.has(e.task.state)) || e.type === "host.updated", signal);
     }
     const after = asked(), open = after.filter(a => a.open).length, left = passagesOver(missing(after), duration).length;
-    if (open) unheard = { passages: open, reason: "A listener is still writing these down. Check again for what it hears." };
+    if (!passagesOver(wordsOn(tl), duration).length) unheard = { passages: 0, reason: "No transcribed speech long enough to check." };
+    else if (open) unheard = { passages: open, reason: "A listener is still writing these down. Check again for what it hears." };
     else if (left) unheard = { passages: left, reason: blocked ?? after.findLast(a => a.answer === undefined)?.error ?? "The listener couldn’t finish." };
   }
   // One recording can play in two places.

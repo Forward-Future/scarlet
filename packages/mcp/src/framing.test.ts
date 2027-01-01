@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { applyOps, clipEnd, createProject, emptyTimeline, makeMediaClip, makeTrack, sourceAt, Transform, type MediaAsset, type MediaClip, type Timeline } from "@scarlet/timeline";
 import { boxInCorner, coverOnText, frameInRegionShown, frameShown, framingOps, maskRectAt, pictureBox, placeFrame, type Box, type Framing } from "./framing.js";
 import { framingReport, moveSize } from "./framing-report.js";
+import { clip, demo, inset } from "./framing.testkit.js";
 
 const canvas = { width: 1920, height: 1080 };
 const source = { width: 3840, height: 2160 };
@@ -10,26 +11,9 @@ const media: MediaAsset[] = [
   { id: "camera", kind: "video", name: "camera", path: "camera.mp4", ...source },
   { id: "title", kind: "graphic", name: "title", path: "title.mov", width: 1920, height: 1080, hasAlpha: true },
 ];
-/** The camera in the bottom-right corner, as a pass lays it. */
-const inset = Transform.parse({ scale: 0.3, x: 0.326, y: 0.315, cropLeft: 0.105, cropRight: 0.05, cornerRadius: 0.095 });
 const contains = (outer: Box, inner: Box, slack = 1e-3) =>
   outer[0] <= inner[0] + slack && outer[1] <= inner[1] + slack && outer[2] >= inner[2] - slack && outer[3] >= inner[3] - slack;
 const close = (a: Box, b: Box, slack = 2e-3) => a.every((n, i) => Math.abs(n - b[i]!) <= slack);
-
-/** A screen demo cut into clips at `cuts` (timeline seconds), each jumping a second ahead in its source, with the camera inset over all of it. */
-function demo(cuts: number[], end: number): Timeline {
-  const tl = emptyTimeline(createProject("Demo").id);
-  const upper = makeTrack("video", "Camera", "v2");
-  const edges = [0, ...cuts, end];
-  edges.slice(0, -1).forEach((start, i) => {
-    const length = edges[i + 1]! - start, from = start + i;
-    tl.tracks[0]!.clips.push(makeMediaClip("screen", from, from + length, start, { id: `screen_${i}`, volume: 0 }));
-    upper.clips.push(makeMediaClip("camera", from, from + length, start, { id: `camera_${i}`, transform: inset }));
-  });
-  tl.tracks.splice(1, 0, upper);
-  return tl;
-}
-const clip = (tl: Timeline, id: string) => tl.tracks.flatMap(t => t.clips).find(c => c.id === id) as MediaClip;
 /** The area of the screen recording on the canvas at a timeline second. */
 function shownAt(tl: Timeline, time: number) {
   const playing = tl.tracks[0]!.clips.find(c => c.timelineIn <= time && time < clipEnd(c)) as MediaClip;
@@ -569,6 +553,58 @@ describe("framingOps", () => {
     expect(mid.frames[1]!.sourceTime).toBe(14);
   });
 
+  it("keeps an intentional one-frame offset at both ends of a framing", () => {
+    const tl = demo([10, 20], 30);
+    const at = 10 + 1 / 30, to = 20 - 1 / 30;
+    const plan = framingOps(tl, media, { ...canvas, fps: 30 }, [
+      { at, show: [0.25, 0.2, 0.6, 0.55], over: 0 },
+    ], { mediaId: "screen", to });
+    expect(plan.snappedEdges).toEqual([]);
+    expect(plan.range).toEqual({ start: at, end: to });
+    expect(plan.ops.filter(op => op.op === "splitClip").map(op => op.at)).toEqual([at, to]);
+    const made = applyOps(tl, plan.ops);
+    expect(shownAt(made, 10)).toEqual(shownAt(tl, 10));
+    expect(shownAt(made, 15)).not.toEqual(shownAt(tl, 15));
+    expect(shownAt(made, 19.99)).toEqual(shownAt(tl, 19.99));
+  });
+
+  it("keeps a one-frame hold at the start of a new clip unless snapping is requested", () => {
+    const tl = demo([10], 20);
+    const at = 10 + 1 / 30;
+    const framings: Framing[] = [
+      { at: 0, show: [0.1, 0.1, 0.4, 0.4], over: 0 },
+      { at, show: [0.3, 0.3, 0.6, 0.6], over: 0 },
+    ];
+    const plan = framingOps(tl, media, { ...canvas, fps: 30 }, framings, { mediaId: "screen" });
+    const made = applyOps(tl, plan.ops);
+    expect(plan.snappedEdges).toEqual([]);
+    expect(close(shownAt(made, 10)!, plan.frames[0]!.frame, 4e-3)).toBe(true);
+    expect(close(shownAt(made, at)!, plan.frames[1]!.frame, 4e-3)).toBe(true);
+    const moved = framingOps(tl, media, { ...canvas, fps: 30 }, framings, { mediaId: "screen", snapToCuts: true });
+    expect(moved.snappedEdges).toEqual([{ what: 1, asked: 10.0333, snappedTo: 10, edge: "clip" }]);
+    expect(close(shownAt(applyOps(tl, moved.ops), 10)!, moved.frames[1]!.frame, 4e-3)).toBe(true);
+  });
+
+  it("takes a time that is only a rounding off a cut as the cut, with snapping off", () => {
+    // Joins are read out to 2 decimals: at 30 fps every third frame's time rounds up by 3.3 ms, so frame 371 (12.366667 s) reads 12.37.
+    const cut = 371 / 30, tl = demo([cut], 20);
+    const opens: Framing = { at: 0, show: [0.1, 0.1, 0.4, 0.4], over: 0 };
+    for (const at of [12.37, 12.367, 12.366]) {
+      const show: Framing = { at, show: [0.3, 0.3, 0.6, 0.6], over: 0 };
+      const plan = framingOps(tl, media, { ...canvas, fps: 30 }, [opens, show], { mediaId: "screen" });
+      expect(plan.snappedEdges).toEqual([]);
+      const made = applyOps(tl, plan.ops);
+      // The new shot opens on its own framing, with no frame of the one before it.
+      expect(close(shownAt(made, cut)!, plan.frames[1]!.frame, 4e-3)).toBe(true);
+      expect(close(shownAt(made, cut - 1 / 30)!, plan.frames[0]!.frame, 4e-3)).toBe(true);
+      // Framed alone, or up to that cut, it splits off no scrap of either clip.
+      const alone = framingOps(tl, media, { ...canvas, fps: 30 }, [show], { mediaId: "screen" });
+      expect(alone.ops.filter(op => op.op === "splitClip")).toEqual([]);
+      expect(close(shownAt(applyOps(tl, alone.ops), cut)!, alone.frames[0]!.frame, 4e-3)).toBe(true);
+      expect(framingOps(tl, media, { ...canvas, fps: 30 }, [opens], { mediaId: "screen", to: at }).ops.filter(op => op.op === "splitClip")).toEqual([]);
+    }
+  });
+
   it("snaps rounded framing timestamps onto clip cuts instead of leaving a 1-frame hold flash or wrong-clip lookup", () => {
     const tl = emptyTimeline(createProject("RoundedCuts").id);
     const upper = makeTrack("video", "Camera", "v2");
@@ -591,7 +627,7 @@ describe("framingOps", () => {
       { at: 0, show: [0.28, 0.2, 0.61, 0.44], over: 0 },
       { at: 45.88, show: [0.3, 0.26, 0.69, 0.48], over: 0 },
       { at: 156.72, show: [0.285, 0.21, 0.605, 0.695], over: 0 },
-    ], { mediaId: "screen" });
+    ], { mediaId: "screen", snapToCuts: true });
     const made = applyOps(tl, ops);
 
     // Every snapped cut is reported so the caller can inspect the exact before/at-cut frames.
@@ -622,7 +658,7 @@ describe("framingOps", () => {
     );
     const { ops, frames, snappedEdges } = framingOps(tl, media, { ...canvas, fps: 29.97 }, [
       { at: 79.45, show: [0.3, 0.26, 0.69, 0.48], over: 0 },
-    ], { mediaId: "screen", to: 99.63 });
+    ], { mediaId: "screen", snapToCuts: true, to: 99.63 });
     expect(snappedEdges).toEqual([
       { what: 0, asked: 79.45, snappedTo: 79.446, edge: "clip" },
       { what: "to", asked: 99.63, snappedTo: 99.6328, edge: "clip" },
@@ -649,7 +685,7 @@ describe("framingOps", () => {
     const { ops, frames, snappedEdges } = framingOps(tl, media, { ...canvas, fps: 29.97 }, [
       { at: 0, show: [0.28, 0.2, 0.61, 0.44], over: 0 },
       { at: 45.88, show: [0.3, 0.26, 0.69, 0.48], over: 0 },
-    ], { mediaId: "screen" });
+    ], { mediaId: "screen", snapToCuts: true });
     expect(snappedEdges).toEqual([{ what: 1, asked: 45.88, snappedTo: 45.8792, edge: "cover" }]);
     const made = applyOps(tl, ops);
     const kfs = clip(made, "screen_all").keyframes ?? [];

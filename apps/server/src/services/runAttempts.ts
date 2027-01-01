@@ -20,6 +20,15 @@ export function runAttemptIds(projectId: string, rootId: string): { sql: string;
   return { sql: `SELECT +id FROM tasks WHERE ${where}`, params };
 }
 
+/** An editor answer changes the brief even when the timeline is still on the same version. */
+export function latestAnswerId(ctx: Ctx, task: Task): string | undefined {
+  const attempts = runAttemptIds(task.projectId, runRoot(task));
+  const answer = ctx.db.prepare(`SELECT id FROM task_events INDEXED BY task_events_kind
+    WHERE task_id IN (${attempts.sql}) AND event_kind = 'answer' ORDER BY rowid DESC LIMIT 1`)
+    .get(...attempts.params) as { id: string } | undefined;
+  return answer?.id;
+}
+
 /** Pair each `question` event with the `answer` that followed it. */
 type EditorAnswer = { question: string; answer: string; attachmentIds?: string[]; mediaIds?: string[]; pictureMarks?: PictureMarks };
 export function pairQuestionsAndAnswers(events: Pick<TaskEvent, "type" | "text" | "data">[]): EditorAnswer[] {

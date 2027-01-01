@@ -193,13 +193,32 @@ export function prettyToolName(name: string): string {
  * Undefined for any other call, and for a question: the server refuses one asked through `tool_call`, so it was never
  * asked. The desktop host reads it the same way (`tool_call_target`).
  */
+/** What a call through `tool_call` may name its target and arguments, matching `packages/mcp/src/brief-tools.ts`. */
+const TOOL_CALL_NAMED = ["name", "Name", "tool", "Tool", "toolName", "ToolName", "tool_name"];
+const TOOL_CALL_GIVEN = ["arguments", "Arguments", "args", "Args", "params", "Params", "parameters", "Parameters", "input"];
+const TOOL_CALL_WRAPPER = new Set([...TOOL_CALL_NAMED, ...TOOL_CALL_GIVEN, "ServerName"]);
+
+function toolCallObject(value: unknown): Record<string, unknown> | undefined {
+  if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>;
+  if (typeof value !== "string" || !value.trim().startsWith("{")) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function toolCallTarget(rawName: string, input: unknown): { name: string; input: unknown } | undefined {
   if (prettyToolName(rawName) !== "scarlet.tool_call" || !input || typeof input !== "object" || Array.isArray(input)) return undefined;
-  const call = input as { name?: unknown; arguments?: unknown };
-  if (typeof call.name !== "string") return undefined;
-  const name = call.name.trim().toLowerCase().replace(/^(?:mcp__scarlet__|mcp_scarlet_|scarlet__|scarlet[./:])/, "");
+  const call = input as Record<string, unknown>;
+  const raw = TOOL_CALL_NAMED.map(key => call[key]).find((value): value is string => typeof value === "string" && !!value.trim());
+  if (!raw) return undefined;
+  const name = raw.trim().toLowerCase().replace(/^(?:mcp__scarlet__|mcp_scarlet_|scarlet__|scarlet[./:])/, "");
   if (!name || !/^[a-z0-9_]+$/.test(name) || isQuestionTool(name)) return undefined;
-  return { name, input: call.arguments ?? {} };
+  const named = TOOL_CALL_GIVEN.map(key => toolCallObject(call[key])).find(value => value !== undefined);
+  const args = named ?? Object.fromEntries(Object.entries(call).filter(([key]) => !TOOL_CALL_WRAPPER.has(key)));
+  return { name, input: args };
 }
 
 export function briefInput(input: unknown, max = 160): string {
@@ -212,6 +231,12 @@ export function briefInput(input: unknown, max = 160): string {
     s = String(input);
   }
   return s.length > max ? `${cutText(s, max - 1)}…` : s;
+}
+
+/** Format a failed tool call without a dangling colon when no detail was reported. */
+export function toolFailedText(name: string, detail: unknown, max = 400): string {
+  const text = briefInput(detail, max);
+  return text ? `${name} failed: ${text}` : `${name} failed`;
 }
 
 const AUTH_ERROR = new RegExp([

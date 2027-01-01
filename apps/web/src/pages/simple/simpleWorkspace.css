@@ -21,23 +21,6 @@
 [data-workspace] .composer-box .composer-message { min-height: 57px; }
 [data-workspace] .composer-box .composer-message > * { padding: 10px 0 7px; }
 [data-workspace] .composer-timestamp { background: var(--composer-surface); }
-[data-workspace] .composer-actions { display: flex; align-items: center; gap: 5px; min-width: 0; padding-top: 1px; }
-[data-workspace] .composer-actions .mic-root { margin-left: auto; }
-[data-workspace] .composer-actions:has(.mic-root.is-bar) { flex-wrap: wrap; }
-[data-workspace] .composer-actions :is(.composer-attach, .mic-ready, .composer-send) {
-  display: grid; place-items: center; flex: none; width: 30px; height: 30px; min-height: 30px; padding: 0; border-radius: 50%; box-shadow: none;
-}
-[data-workspace] .composer-actions .composer-attach { color: #d6d6d6; }
-[data-workspace] .composer-actions .composer-attach:enabled:hover { background: #333; }
-[data-workspace] .composer-actions .mic-ready {
-  color: var(--color-fg); background: rgb(255 255 255 / 6%); border: 1px solid rgb(255 255 255 / 10%);
-}
-[data-workspace] .composer-actions .mic-ready svg { width: 17px; height: 17px; }
-[data-workspace] .composer-actions .mic-ready:enabled:hover { color: white; background: rgb(255 255 255 / 12%); }
-[data-workspace] .composer-actions .mic-ready:enabled:active { background: rgb(255 255 255 / 18%); }
-[data-workspace] .composer-actions .composer-send svg { stroke-width: 1.9; }
-[data-workspace] .composer-actions .composer-send:disabled { background: #363638; color: #939396; }
-[data-workspace] .composer-actions .composer-send:enabled:active { background: #d5d5d5; }
 [data-workspace] .composer-actions .composer-timeline-label,
 [data-workspace] .composer-actions .composer-aim-line {
   min-width: 0; font-size: 12px; line-height: 17px; color: var(--color-muted); font-variant-numeric: tabular-nums;
@@ -95,6 +78,172 @@
   border: 1px solid var(--composer-border, #2c2c2e); border-bottom: 0; transition: border-color .14s ease;
   border-radius: 12px 12px 0 0; background: color-mix(in srgb, var(--color-warn) 3%, var(--color-panel)); }
 [data-workspace] .composer-ask + :is(.composer-aim-line, .composer-files) { border-radius: 0; }
+/* Optional double-check switch in the message box for edits, timestamped requests, and revisions. */
+[data-workspace] .composer-double-check-sep {
+  flex: none; width: 1px; height: 11px; margin: 0; background: rgb(255 255 255 / 9%);
+}
+[data-workspace] .composer-double-check {
+  position: relative;
+  display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto;
+  height: 26px; padding: 0 7px 0 9px; border: 0; border-radius: 999px;
+  background-color: transparent; color: var(--color-dim); opacity: .82;
+  font: inherit; font-size: 11.5px; font-weight: 450; line-height: 1; white-space: nowrap; cursor: pointer;
+  box-shadow: inset 0 0 0 1px transparent, inset 0 1px 0 transparent, 0 1px 10px transparent;
+  transition: background-color .18s cubic-bezier(.22, 1, .36, 1), color .18s ease, opacity .18s ease, box-shadow .22s ease, transform .12s cubic-bezier(.22, 1, .36, 1);
+}
+[data-workspace] .composer-double-check-sheen {
+  position: absolute; inset: 0; border-radius: inherit; overflow: hidden; pointer-events: none;
+}
+[data-workspace] .composer-double-check-sheen::before {
+  content: ""; position: absolute; inset: -1px 0; width: 58%;
+  background: linear-gradient(108deg, transparent 0%, rgb(242 226 255 / 34%) 48%, rgb(210 176 248 / 12%) 72%, transparent 100%);
+  transform: translateX(-165%) skewX(-18deg); opacity: 0;
+}
+[data-workspace] .composer-double-check::after {
+  content: ""; position: absolute; inset: 0; border-radius: 999px; pointer-events: none;
+  border: 1px solid color-mix(in srgb, var(--color-accent-soft) 82%, white);
+  opacity: 0;
+}
+[data-workspace] .composer-double-check-full,
+[data-workspace] .composer-double-check-short { position: relative; }
+[data-workspace] .composer-double-check:is(:hover, :focus-visible):not(:disabled, .is-on) {
+  background-color: rgb(255 255 255 / 5%); color: var(--color-fg); opacity: 1;
+}
+[data-workspace] .composer-double-check:is(:hover, :focus-visible):not(:disabled, .is-on) .composer-double-check-sw {
+  background-color: rgb(255 255 255 / 20%);
+}
+[data-workspace] .composer-double-check:active:not(:disabled) { transform: scale(.965); }
+[data-workspace] .composer-double-check:focus-visible { outline: 1px solid var(--color-focus); outline-offset: 2px; }
+[data-workspace] .composer-double-check.is-on {
+  background-color: color-mix(in srgb, var(--color-accent) 26%, transparent);
+  color: #f2ebfc; font-weight: 500; opacity: 1;
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--color-accent-soft) 50%, transparent),
+    inset 0 1px 0 rgb(255 255 255 / 9%),
+    0 1px 10px rgb(116 69 184 / 26%);
+}
+[data-workspace] .composer-double-check.is-on:is(:hover, :focus-visible):not(:disabled) {
+  background-color: color-mix(in srgb, var(--color-accent) 34%, transparent);
+  color: #fff;
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--color-accent-soft) 68%, transparent),
+    inset 0 1px 0 rgb(255 255 255 / 12%),
+    0 1px 12px rgb(116 69 184 / 34%);
+}
+[data-workspace] .composer-double-check:disabled { opacity: .45; cursor: default; }
+[data-workspace] .composer-double-check-short { display: none; }
+[data-workspace] .composer-double-check-sw {
+  position: relative; flex: none; width: 20px; height: 12px; border-radius: 999px;
+  background-color: rgb(255 255 255 / 14%); box-shadow: 0 0 8px transparent;
+  transition: background-color .18s cubic-bezier(.22, 1, .36, 1), box-shadow .22s ease;
+}
+[data-workspace] .composer-double-check-sw::after {
+  content: ""; position: absolute; top: 2px; left: 2px; width: 8px; height: 8px; border-radius: 50%;
+  transform: translateX(0); transform-origin: center;
+  background-color: rgb(255 255 255 / 50%); box-shadow: 0 1px 2px transparent;
+  transition: transform .18s cubic-bezier(.22, 1, .36, 1), background-color .16s ease, box-shadow .18s ease;
+}
+[data-workspace] .composer-double-check.is-on .composer-double-check-sw {
+  background-color: var(--color-accent-soft);
+  box-shadow: 0 0 8px rgb(184 154 218 / 38%);
+}
+[data-workspace] .composer-double-check.is-on .composer-double-check-sw::after {
+  transform: translateX(8px); background-color: #191224;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 45%);
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-workspace] .composer-double-check.is-on {
+    transition: color .18s ease, opacity .18s ease, background-color .16s ease, box-shadow .16s ease;
+    animation: double-check-pill-on 440ms cubic-bezier(.22, 1, .36, 1);
+  }
+  [data-workspace] .composer-double-check.is-on::after {
+    animation: double-check-ring-on 520ms cubic-bezier(.16, 1, .3, 1);
+  }
+  [data-workspace] .composer-double-check.is-on .composer-double-check-sheen::before {
+    animation: double-check-sheen 480ms 35ms cubic-bezier(.22, 1, .36, 1) backwards;
+  }
+  [data-workspace] .composer-double-check.is-on .composer-double-check-sw {
+    transition: none;
+    animation: double-check-track-on 300ms cubic-bezier(.22, 1, .36, 1);
+  }
+  [data-workspace] .composer-double-check.is-on .composer-double-check-sw::after {
+    transition: none;
+    animation: double-check-knob-on 300ms cubic-bezier(.22, 1, .36, 1);
+  }
+}
+@keyframes double-check-pill-on {
+  0% {
+    transform: scale(.965);
+    background-color: transparent;
+    box-shadow: inset 0 0 0 1px transparent, inset 0 1px 0 transparent, 0 1px 10px transparent;
+  }
+  34% {
+    transform: scale(1.03);
+    background-color: color-mix(in srgb, var(--color-accent) 34%, transparent);
+    box-shadow:
+      inset 0 0 0 1px color-mix(in srgb, var(--color-accent-soft) 86%, white),
+      inset 0 1px 0 rgb(255 255 255 / 22%),
+      0 1px 14px rgb(146 102 214 / 42%);
+  }
+  72% { transform: scale(.996); }
+  100% {
+    transform: scale(1);
+    background-color: color-mix(in srgb, var(--color-accent) 26%, transparent);
+    box-shadow:
+      inset 0 0 0 1px color-mix(in srgb, var(--color-accent-soft) 50%, transparent),
+      inset 0 1px 0 rgb(255 255 255 / 9%),
+      0 1px 10px rgb(116 69 184 / 26%);
+  }
+}
+@keyframes double-check-ring-on {
+  0% { inset: 0; opacity: 0; }
+  12% { inset: -.5px; opacity: .7; }
+  100% { inset: -7px; opacity: 0; }
+}
+@keyframes double-check-sheen {
+  0% { transform: translateX(-165%) skewX(-18deg); opacity: 0; }
+  20% { opacity: 1; }
+  78% { opacity: .82; }
+  100% { transform: translateX(290%) skewX(-18deg); opacity: 0; }
+}
+@keyframes double-check-track-on {
+  0% { background-color: rgb(255 255 255 / 14%); box-shadow: 0 0 0 transparent; }
+  22% { background-color: color-mix(in srgb, var(--color-accent-soft) 72%, white); box-shadow: 0 0 10px rgb(216 190 246 / 74%); }
+  100% { background-color: var(--color-accent-soft); box-shadow: 0 0 8px rgb(184 154 218 / 38%); }
+}
+@keyframes double-check-knob-on {
+  0% { transform: translateX(0) scaleX(1) scaleY(1); background-color: rgb(255 255 255 / 60%); }
+  14% { transform: translateX(2px) scaleX(1.28) scaleY(.88); background-color: rgb(255 255 255 / 72%); }
+  28% { transform: translateX(4.8px) scaleX(1.32) scaleY(.86); background-color: #191224; }
+  62% { transform: translateX(8.6px) scaleX(.92) scaleY(1.05); background-color: #191224; }
+  100% { transform: translateX(8px) scaleX(1) scaleY(1); background-color: #191224; }
+}
+@container (min-width: 415px) and (max-width: 458px) {
+  [data-workspace] .composer-actions:has(.composer-picked-target, .composer-aim-line, .composer-timeline-label .composer-aim-time) .composer-double-check-full { display: none; }
+  [data-workspace] .composer-actions:has(.composer-picked-target, .composer-aim-line, .composer-timeline-label .composer-aim-time) .composer-double-check-short { display: inline; }
+}
+/* At narrow widths, keep Double-check on its own row for every edit target so long ranges never wrap the send buttons
+   or shift the typing line and controls when switching between Whole video, a frame, a range, and a revision. */
+@container (max-width: 414px) {
+  [data-workspace] .composer-actions:has(.composer-double-check) {
+    flex-wrap: wrap; row-gap: 0;
+  }
+  [data-workspace] .composer-actions:has(.composer-double-check)::after {
+    content: ""; order: 1; flex-basis: 100%; height: 0;
+  }
+  [data-workspace] .composer-actions:has(.composer-double-check) > :is(.composer-picked-target, .composer-aim-line, .composer-timeline-label) {
+    max-width: calc(100% - 112px);
+  }
+  [data-workspace] .composer-actions:has(.composer-double-check):has(> svg) > :is(.composer-picked-target, .composer-aim-line, .composer-timeline-label) {
+    max-width: calc(100% - 132px);
+  }
+  [data-workspace] .composer-double-check-sep { display: none; }
+  [data-workspace] .composer-double-check {
+    order: 2; margin: 4px 0 0 0;
+  }
+  [data-workspace] .composer-double-check .composer-double-check-full { display: inline; }
+  [data-workspace] .composer-double-check .composer-double-check-short { display: none; }
+}
 [data-workspace] .request-limit-hint { display: flex; align-items: center; gap: 7px; margin-top: 4px; padding: 6px 5px 2px 0;
   border-top: 1px solid var(--color-seam); font-size: 11.5px; line-height: 1.35; color: var(--color-muted); }
 [data-workspace] .request-limit-hint .simple-link { margin-left: auto; font-size: inherit; color: var(--color-fg); }
@@ -302,7 +451,11 @@
 [data-workspace] .said-trail { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; }
 [data-workspace] .req-said > .said-trail { margin-top: 4px; }
 @media (prefers-reduced-motion: reduce) {
-  [data-workspace] .reply-jump-pill { transition: none; }
+  [data-workspace] .reply-jump-pill,
+  [data-workspace] .composer-double-check,
+  [data-workspace] .composer-double-check-sw,
+  [data-workspace] .composer-double-check-sw::after { transition: none; }
+  [data-workspace] .composer-double-check:active:not(:disabled) { transform: none; }
 }
 
 /* Created mix link card inside a thread: explicitly states a new mix was made and links straight to it. */
@@ -570,6 +723,9 @@
   margin-right: 6px; z-index: 2;
   display: inline-flex; align-items: center;
   opacity: 0; pointer-events: none; transition: opacity .12s ease;
+}
+[data-workspace] .review-rail :is(.simple-pass-list, .simple-edits) > li.has-stop.is-optional-check:not(.is-leaving) > .simple-row-stop {
+  opacity: .88; pointer-events: auto;
 }
 [data-workspace] .review-rail :is(.simple-pass-list, .simple-edits) > li.has-stop:not(.is-leaving):is(:hover, :focus-within) > .simple-row-stop {
   opacity: 1; pointer-events: auto;

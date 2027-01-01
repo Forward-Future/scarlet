@@ -3,21 +3,20 @@ import { checkAttachments } from "../services/graphics.js";
 import { findStyleGuideAsset } from "../services/styleGuides.js";
 import { z } from "zod/v3";
 import { Id } from "@scarlet/timeline";
-import { CompleteTaskRequest, CreateTaskRequest, ExpectedQuestion, matchesExpectedQuestion, QuestionChoices, questionChoicesOf, EDITING_TOOL_GROUPS, isHandOff, isLayoutCheck, isStyleGuideEdit, PictureMarks, queueWaits, RecordTaskUsageRequest, RepeatAuditRequest, RewordTaskRequest, RunChoice, TaskAttachment, TaskEvent, TaskState, UsageGroupBy, type Task } from "@scarlet/shared";
+import { CompleteTaskRequest, CreateTaskRequest, ExpectedQuestion, matchesExpectedQuestion, QuestionChoices, questionChoicesOf, EDITING_TOOL_GROUPS, isHandOff, isLayoutCheck, isProjectEditTask, isStyleGuideEdit, LIBRARY_PROJECT_ID, PictureMarks, queueWaits, RecordTaskUsageRequest, RepeatAuditRequest, RewordTaskRequest, RunChoice, TaskAttachment, TaskEvent, TaskState, UsageGroupBy, type AgentHost, type Task } from "@scarlet/shared";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { linkedDevices } from "../devices/links.js";
 import { fromLinkedComputer } from "../devices/origin.js";
 import { badRequest, conflict } from "../errors.js";
 import { waitFor } from "../events.js";
-import { appendTaskEvent, cancelTask, createTask, FINISHED_TASK, holdForRewording, PROJECT_EDIT_KINDS, rewordTask, saveTask, startBeforeCalls } from "../services/tasks.js";
+import { appendTaskEvent, cancelTask, createTask, FINISHED_TASK, holdForRewording, holdForSessionHost, PROJECT_EDIT_KINDS, rewordTask, saveTask, scheduleTaskWakeup, startBeforeCalls } from "../services/tasks.js";
 import { projectSpotMapper } from "../services/taskQueue.js";
 import { resolveBranchHeader } from "../services/branches.js";
 import { now } from "../db.js";
 import { isEditReply } from "../services/editConversation.js";
 import { followUpInstruction, hostTaskPrompt } from "../services/taskPrompts.js";
-import { currentProjection } from "../services/reviewProjection.js";
-import { prepareWatchCompletion, reviewPictures, warmWatchReviewChecks } from "../services/watchReviewCheck.js";
+import { reviewPictures, warmWatchReviewChecks } from "../services/watchReviewCheck.js";
 import { layoutCheckContext } from "../services/layoutCheck.js";
 import { readPassRepeats } from "../services/passRepeats.js";
 import { callSentBack, prepareNextDecision } from "../services/changes.js";
@@ -27,7 +26,7 @@ import { continueWhenReady, finishRun, interruptTask, retryTask } from "../servi
 import { listenerFor, watcherFor } from "../services/listening.js";
 import { imageGeneratorFor } from "../services/imageGeneration.js";
 import { unreadGuides } from "../services/skills.js";
-import { assertSelectedModelsAvailable } from "../services/modelValidation.js";
+import { assertSelectedModelsAvailable, hostsWithOnline } from "../services/modelValidation.js";
 import { continuationChoice, handOffTypes, skillLead } from "../services/taskModels.js";
 import { requestAttempt, requireActiveAttempt } from "../services/taskAttempt.js";
 
@@ -87,10 +86,10 @@ export function taskRoutes(ctx: Ctx) {
     if (body.kind === "area_check") throw badRequest("not_a_request", "Scarlet starts this check itself, when a save needs it.");
     if (body.kind === "listen_check") throw badRequest("not_a_request", "Scarlet starts this itself, when a request asks to hear a passage.");
     if (body.kind === "image_generate") throw badRequest("not_a_request", "Scarlet starts this itself, when a request generates an image.");
-    if (body.kind === "instruction_check") throw badRequest("not_a_request", "Scarlet checks spoken instructions after editing.");
-    if (body.kind === "watch_review_check") throw badRequest("not_a_request", "Scarlet checks watch-through findings after editing.");
+    if (body.kind === "instruction_check" || body.kind === "watch_review_check" || body.kind === "layout_check") {
+      throw badRequest("not_a_request", "Only a running edit can request a review.");
+    }
     if (body.kind === "layer_check") throw badRequest("not_a_request", "Scarlet starts this check itself, when requests could run at once.");
-    if (body.kind === "layout_check") throw badRequest("not_a_request", "Scarlet starts this check itself, before a full edit's final review.");
     if (body.kind === "hand_off") throw badRequest("not_a_request", "Scarlet starts this itself, when a request hands work to the model chosen for it.");
     if (body.kind === "broll_make" || body.kind === "batch_summary") throw badRequest("not_a_request", "This kind of run is retired.");
     const { mediaId, version } = body.context ?? {};
@@ -190,10 +189,10 @@ export function taskRoutes(ctx: Ctx) {
     const tasks = ctx.repos.tasks.select("project_id = ? AND kind NOT IN ('skill_edit', 'style_guide_edit', 'learn_from_video', 'learning_check', 'area_check', 'listen_check', 'image_generate', 'instruction_check', 'watch_review_check', 'layer_check', 'layout_check', 'batch_summary', 'hand_off', 'broll_make')" + (state ? " AND state = ?" : ""),
       state ? [project.id, TaskState.parse(state)] : [project.id], "created_at DESC");
     // Keep hand-offs with the project so active models show live steps and finished hand-offs stay in progress history.
-    // Brief helper checks (listen/watch/image generation) are only needed while running.
+    // Brief helper checks (listen/watch/image generation/second-opinion review) are only needed while active.
     const handOffs = state ? undefined
       : ctx.repos.tasks.select(`project_id = ? AND (kind = 'hand_off' OR
-        (kind IN ('listen_check', 'image_generate') AND state IN ('queued', 'claimed', 'running', 'waiting_for_user')))`, [project.id], "created_at");
+        (kind IN ('listen_check', 'image_generate', 'watch_review_check') AND state IN ('queued', 'claimed', 'running', 'waiting_for_user')))`, [project.id], "created_at");
     const conversation = c.req.query("events") === "conversation"
       ? ctx.repos.taskEvents.conversations([
           ...tasks.filter(t => t.kind !== "transcribe").map(t => t.id),
@@ -218,14 +217,16 @@ export function taskRoutes(ctx: Ctx) {
     }
     const view = c.req.query("events");
     const events = view === "none" ? [] : ctx.repos.taskEvents.list(task.id, view === "conversation" ? "conversation" : "all");
+    let hosts: readonly AgentHost[] | undefined;
+    const getHosts = () => (hosts ??= hostsWithOnline(ctx));
     // A request whose model can't hear is told which model listens for it, if one is signed in (its `listen` tool).
-    const listener = listenerFor(ctx, task);
+    const listener = listenerFor(ctx, task, getHosts);
     // And one whose model can't watch video, which model watches for it (its `watch` tool).
-    const watcher = watcherFor(ctx, task);
+    const watcher = watcherFor(ctx, task, getHosts);
     // And which helper generates or edits images for it (its `image_generate` tool).
-    const imageGenerator = imageGeneratorFor(ctx, task);
+    const imageGenerator = imageGeneratorFor(ctx, task, getHosts);
     // A request is told the kinds of work the editor gave other models, signed in now (its `hand_off` tool).
-    const taskModels = handOffTypes(ctx, task).map(({ id, name, description, by }) => ({ id, name, description, by }));
+    const taskModels = handOffTypes(ctx, task, getHosts).map(({ id, name, description, by }) => ({ id, name, description, by }));
     return c.json({ task, checksTaskAttempts: true, events, ...(listener && { listener }), ...(watcher && { watcher }), ...(imageGenerator && { imageGenerator }), ...(taskModels.length && { taskModels }) });
   });
 
@@ -359,6 +360,8 @@ export function taskRoutes(ctx: Ctx) {
       if (switched || attached?.length || body.skillIds?.some(id => !task.context.skillIds?.includes(id))
         || body.styleGuideIds?.some(id => !task.context.styleGuideIds?.includes(id))) {
         prepared.session = undefined;
+        prepared.sessionHostId = undefined;
+        prepared.sessionHoldUntil = undefined;
         prepared.sessionWorkspaceId = undefined;
         prepared.sessionRevokedFor = task.startedAt;
       }
@@ -389,7 +392,7 @@ export function taskRoutes(ctx: Ctx) {
       };
       const { task: updated } = appendTaskEvent(ctx, prepared, { type: "answer", text: answerText, ...(Object.keys(data).length && { data }) });
       if (switched) ctx.log(`[task] ${task.id} changed selection on answer`);
-      logActivity(ctx, { projectId: task.projectId, actor: actorFor(c.var.user), type: "question.answered", summary: `${c.var.user.name} answered ${agentName(updated.agent)}: ${quote(answerText, 120)}`, data: { taskId: task.id, threadId: task.context.threadId, question: task.question } });
+      logActivity(ctx, { projectId: task.projectId === LIBRARY_PROJECT_ID ? null : task.projectId, actor: actorFor(c.var.user), type: "question.answered", summary: `${c.var.user.name} answered ${agentName(updated.agent)}: ${quote(answerText, 120)}`, data: { taskId: task.id, threadId: task.context.threadId, question: task.question } });
       return updated;
     }, "immediate")();
     return c.json({ task: updated });
@@ -410,7 +413,11 @@ export function taskRoutes(ctx: Ctx) {
       // Only the host knows the CLI session that asked; the MCP server's copy leaves it alone.
       // An answer may already have re-queued this claim, and may have switched models: that attempt's session is not kept.
       if (sessionId !== undefined && (waiting || task.state === "queued") && (!startedAt || task.sessionRevokedFor !== startedAt) && task.session?.id !== (sessionId ?? undefined)) {
-        saveTask(ctx, { ...task, session: sessionId ? { agent: task.agent, id: sessionId } : undefined });
+        const sessionHostId = sessionId ? (task.hostId ?? task.sessionHostId ?? undefined) : undefined;
+        const session = sessionId ? { agent: task.agent, id: sessionId } : undefined;
+        const sessionHoldUntil = task.state === "queued" && session ? holdForSessionHost({ session, sessionHostId }) : undefined;
+        saveTask(ctx, { ...task, session, sessionHostId, sessionHoldUntil });
+        if (sessionHoldUntil) ctx.db.afterCommit(() => scheduleTaskWakeup(ctx, task.id, task.projectId, sessionHoldUntil));
       }
       return waiting;
     }, "immediate")();
@@ -464,10 +471,10 @@ export function taskRoutes(ctx: Ctx) {
     // tool results around it: a pass that read 53.7 million cached tokens left one total and no way to say on what (2026-11-16).
     ctx.log(`[task] usage task=${task.id} input=${usage.inputTokens} cacheRead=${usage.cacheReadTokens} ` +
       `cacheWrite=${usage.cacheWriteTokens} output=${usage.outputTokens} reasoning=${usage.reasoningTokens}`);
-    ctx.bus.publish({ type: "task.usage", projectId: task.projectId, taskId: task.id, usage: ctx.repos.usage.taskTotals(task.id) });
+    ctx.bus.publish({ type: "task.usage", projectId: task.projectId, taskId: task.id, usage: ctx.repos.usage.taskTotals(task.id, { projectId: task.projectId, includeHandOffs: isProjectEditTask(task) }) });
     // A hand-off's tokens count on the request that handed it the work, which is the one the chat shows.
     const asker = isHandOff(task) ? task.context.checksTaskId : undefined;
-    if (asker) ctx.bus.publish({ type: "task.usage", projectId: task.projectId, taskId: asker, usage: ctx.repos.usage.taskTotals(asker) });
+    if (asker) ctx.bus.publish({ type: "task.usage", projectId: task.projectId, taskId: asker, usage: ctx.repos.usage.taskTotals(asker, { projectId: task.projectId }) });
     return c.json({});
   });
 
@@ -494,12 +501,12 @@ export function taskRoutes(ctx: Ctx) {
 
   // What quitting would stop, in every project out of the trash: the desktop app asks before it closes on any of it.
   r.get("/under-way", (c) => {
-    const count = (sql: string) => (ctx.db.prepare(sql).get() as { n: number }).n;
+    const count = (sql: string, ...params: unknown[]) => (ctx.db.prepare(sql).get(...params) as { n: number }).n;
     const live = "project_id IN (SELECT id FROM projects WHERE deleted_at IS NULL)";
     const requests = `kind IN ${PROJECT_EDIT_KINDS} AND project_id IN (SELECT id FROM projects WHERE deleted_at IS NULL AND editing_paused = 0)`;
-    // Quitting stops a skill Scarlet writes or revises too, and it carries on at the next launch as a request does.
+    // Quitting stops a skill, style or Learn run too, and it carries on at the next launch as a request does.
     // A learning check isn't run again, and the request it reads is counted already.
-    const runs = `kind IN ('edit','note','revise','skill_edit','style_guide_edit','learn_from_video','skill_from_change') AND ${live}`;
+    const runs = `kind IN ('edit','note','revise','skill_edit','style_guide_edit','learn_from_video','skill_from_change') AND (${live} OR project_id = ?)`;
     // A request held for Continue, an answer or calls will wait for the editor after a quit too.
     const queued = ctx.repos.tasks.select(`state = 'queued' AND ${requests}`).filter(task => !task.heldAfterFailures);
     let waiting = 0;
@@ -512,7 +519,7 @@ export function taskRoutes(ctx: Ctx) {
     // An export that has rendered and is still being saved to its file is one too: its owner lets go once it is saved.
     // An active YouTube upload (rendering or uploading chunks) also resumes automatically across restart.
     return c.json({
-      edits: count(`SELECT count(*) AS n FROM tasks WHERE ${runs} AND state IN ('claimed','running')`),
+      edits: count(`SELECT count(*) AS n FROM tasks WHERE ${runs} AND state IN ('claimed','running')`, LIBRARY_PROJECT_ID),
       queued: waiting,
       exports: count(`SELECT count(*) AS n FROM renders WHERE ${live} AND state IN ('queued','running','done') AND json_extract(json, '$.export.owner') IS NOT NULL`)
         + count(`SELECT count(*) AS n FROM youtube_uploads WHERE ${live} AND state IN ('queued','rendering','uploading')`),
@@ -525,14 +532,10 @@ export function taskRoutes(ctx: Ctx) {
     const body = await jsonBody(c, CompleteTaskRequest);
     const id = c.req.param("taskId");
     if (body.state === "cancelled" && body.interrupted) return c.json({ task: interruptTask(ctx, id, body.ifStartedAt, !body.engineLost, body.sessionId) });
-    const candidate = body.state === "done" ? requireTask(id) : undefined;
-    const prepared = candidate?.kind === "watch_review_check" && !FINISHED_TASK.has(candidate.state)
-      && (!body.ifStartedAt || candidate.startedAt === body.ifStartedAt)
-      ? await prepareWatchCompletion(ctx, candidate, body.summary) : undefined;
     const updated = ctx.db.transaction(() => {
       const task = requireTask(id);
       if (body.ifStartedAt && (task.startedAt !== body.ifStartedAt || !["claimed", "running"].includes(task.state))) return task;
-      return finishRun(ctx, task, body, currentProjection(ctx, prepared));
+      return finishRun(ctx, task, body);
     }, "immediate")();
     return c.json({ task: updated });
   });

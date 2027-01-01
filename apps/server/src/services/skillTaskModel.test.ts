@@ -59,7 +59,7 @@ async function edit(instruction: string, context: Task["context"]) {
   return (await post("tasks", { kind: "edit", ...chat, fast: true, instruction, context })).task;
 }
 
-it("runs the full selected pass on its lead, keeps the project choice and ignores a legacy separate reviewer", async () => {
+it("runs the full selected pass on its lead, keeps the project choice and leaves review to the lead", async () => {
   const { ctx } = app;
   const task = await edit("/my-pictures Add B-roll.", { skillIds: [pictures] });
   expect(task).toMatchObject({ ...lead, kind: "edit", context: { skillIds: [pictures] } });
@@ -76,11 +76,29 @@ it("runs the full selected pass on its lead, keeps the project choice and ignore
     timelineEdits: [{ label: "Demo", range: { start: 0, end: 10 } }],
   });
   ctx.db.transaction(() => completeTask(ctx, ctx.repos.tasks.get(task.id)!, { state: "done", summary: "Added the demo." }), "immediate")();
-  expect(ctx.repos.tasks.select("kind = 'watch_review_check'")).toEqual([
-    expect.objectContaining({ ...lead, context: expect.objectContaining({ checksTaskId: task.id }) }),
-  ]);
+  expect(ctx.repos.tasks.select("kind = 'watch_review_check'")).toEqual([]);
   expect(ctx.repos.tasks.get(task.id)).toMatchObject(lead);
   expect(await edit("Make the demo a little shorter.", {})).toMatchObject(chat);
+});
+
+it("allows a title when pause tightening is optional and protects an explicit pauses-only request", async () => {
+  const { ctx } = app;
+  const titles = createSkill(ctx, null, { name: "titles", content:
+    "---\nname: titles\nlead-task: motion-graphics\non-request: tighten-pauses-here\n---\nAdd a title. Only on request, /tighten-pauses-here." });
+  const task = await edit("/titles", { skillIds: [titles.id] });
+  expect(task).toMatchObject({ ...lead, context: { dialogueOperation: "none" } });
+  ctx.repos.projects.putMedia(projectId, { id: "card", name: "card.png", path: "card.png", kind: "image", duration: 5 }, "ready");
+  const saveTitle = (request: Task) => {
+    saveTask(ctx, { ...request, state: "running" });
+    return proposeChange(ctx, localUser(ctx), projectId, {
+      taskId: request.id, intent: "requested", description: "Title", skipRender: true,
+      ops: [{ op: "addClip", trackId: "v1", clip: { id: "title", kind: "media", mediaId: "card", timelineIn: 0, sourceIn: 0, sourceOut: 4 } }],
+      timelineEdits: [{ label: "Title", range: { start: 0, end: 4 } }],
+    });
+  };
+  const local = await edit("/tighten-pauses-here", {});
+  expect(() => saveTitle(local)).toThrow(/only tightens local pauses/);
+  expect(saveTitle(task).change.state).toBe("approved");
 });
 
 it("assigns a marked passage and its note to the same lead without carrying over chat speed", async () => {

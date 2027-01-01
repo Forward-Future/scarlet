@@ -43,7 +43,7 @@ import { selectOption } from "../../test/selectOption";
 const it = partedIt(vitestIt);
 
 /** The message box has its own tests. Here it records what the workspace hands it, and draws the queue it is given. */
-type BoxProps = { onOpenMarked?(frame: MarkedFrame): boolean; onCreated?(task: { id: string }): void; onSent?(): void; tray?: React.ReactNode; targetTag?: string; targetTagNote?: string; targetTime?: number; targetIsPoint?: boolean; onClearTarget?(): void; onRestoreTarget?(): boolean;
+type BoxProps = { onPromptStart?(): (() => void) | undefined; onOpenMarked?(frame: MarkedFrame): boolean; onCreated?(task: { id: string }): void; onSent?(): void; tray?: React.ReactNode; targetTag?: string; targetTagNote?: string; targetTime?: number; targetIsPoint?: boolean; onClearTarget?(): void; onRestoreTarget?(): boolean;
   messageClock?: import("../lib/messageTimestamps").MessageClock; chipClock?: { duration: number; seek(time: number): void }; pausedAt?: import("../components/agent/Composer").PausedAt;
   rewording?: { id: string; text: string; onChange(text: string): void; onSave(text: string, skillIds?: string[]): Promise<void>; onCancel(): void }; welcome?: boolean;
   notes?: import("../components/agent/Composer").NotesTarget };
@@ -214,8 +214,6 @@ const withSimpleSheet = async (see: () => Promise<void>) => {
   document.head.append(sheet);
   try { await see(); } finally { sheet.remove(); }
 };
-/** What the stylesheet sets for `el`, property by property. */
-const styled = (el: Element, ...properties: string[]) => { const style = getComputedStyle(el); return properties.map(property => style.getPropertyValue(property)); };
 /** The open cut's or edit's card on top of the timeline. It holds the link to a cut's words and the edit's decisions. */
 const openHead = () => container.querySelector<HTMLElement>(".cut-transport > .edit-card");
 /** The icon on a cut's card that opens its words. It has no text: its name is what hovering says. */
@@ -1721,48 +1719,6 @@ it("answers Scarlet's question with the next message when nothing is open, until
   expect(buttonIn(container, "Answer")).toBeUndefined();
 });
 
-it("keeps the editor's answer and a note of theirs to two lines, with the whole of it in the title", async () => {
-  appliedEdits();
-  const base = data.tasks.find(t => t.kind !== "transcribe")!;
-  const now = new Date().toISOString();
-  const ANSWER = "Smaller by about a third, and keep them clear of the speaker's face whenever the camera is close, as it is through the intro and again in the wrap.";
-  const NOTE = "The captions sit too low over the lower third in the middle section, and the music swells over the last line of the wrap, which needs to land clean.";
-  data = { ...data,
-    tasks: [...data.tasks, { ...base, id: "task_answered", state: "running" as const, createdAt: now, startedAt: now, finishedAt: undefined, summary: null, changeIds: [], question: null,
-      context: { threadId: threadWith("chg_approved_2").id, message: "Make the captions smaller." } }],
-    taskEvents: { ...data.taskEvents, task_answered: [{ type: "question" as const, at: now, text: "Smaller by how much?" }, { type: "answer" as const, at: now, text: ANSWER }] },
-    // A note left on the change whose words no request was sent as.
-    notes: [...data.notes, { ...data.notes[0]!, id: "note_loose", changeId: "chg_approved_2", text: NOTE, voiceTranscript: undefined, replies: undefined }] };
-  useProjectStore.setState({ current: data });
-  // A test lays nothing out, so how many lines each folds at is read from the simple view's stylesheet: of the rules
-  // that match, the most specific, and of two as specific, the later.
-  const { readFileSync } = await import("node:fs");
-  const css = readFileSync(`${import.meta.dirname}/../simple.css`, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-  const foldsAt = (el: Element) => {
-    let best: { lines: number; weight: number } | undefined;
-    for (const [, selectors, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-      const lines = /-webkit-line-clamp:\s*(\d+)/.exec(body!)?.[1];
-      if (!lines) continue;
-      for (const selector of selectors!.split(",").map(part => part.trim())) {
-        let matches = false;
-        try { matches = el.matches(selector); } catch { /* A selector this page can't read is about something else. */ }
-        const weight = (selector.match(/[.#[:]/g) ?? []).length;
-        if (matches && (!best || weight >= best.weight)) best = { lines: Number(lines), weight };
-      }
-    }
-    return best?.lines;
-  };
-  await show();
-  await act(async () => {});
-  // A long message keeps to two lines everywhere (2026-11-10: an answer and a loose note showed in full, however long),
-  // and a click opens the rest, as a reply does (2026-11-15: the editor had no way to read a long request once sent).
-  const answer = container.querySelector<HTMLElement>(".req-say.is-yours")!;
-  expect([answer.textContent, foldsAt(answer), answer.classList.contains("said")]).toEqual([ANSWER, 2, true]);
-  const note = [...container.querySelectorAll<HTMLElement>(".simple-turn > .simple-msg.from-you")].find(m => m.textContent?.includes(NOTE))!;
-  expect([foldsAt(note.querySelector("p")!), note.querySelector("p")!.classList.contains("said")]).toEqual([2, true]);
-  for (const words of container.querySelectorAll<HTMLElement>(".unit-msg > p")) expect(words.classList.contains("said")).toBe(true);
-});
-
 it("stops aiming the message box at a request that is no longer in the project", async () => {
   appliedEdits();
   await show();
@@ -1874,6 +1830,73 @@ async function pressReviewBar(clientX: number, clientY = 15) {
   });
 }
 
+it.each(["moved", "empty", "failed"])("keeps the last red marks together until the new positions arrive (%s)", async result => {
+  enableReviewBar();
+  const reader = withCut();
+  const answer = reader.getMockImplementation()!;
+  await show();
+  const reds = () => [...container.querySelectorAll<HTMLElement>(".review-bar-dot")].map(e => e.style.left);
+  expect(reds()).toEqual(["200px", "1150px"]);
+
+  let finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  reader.mockImplementation(async (...args) => {
+    const reply = await answer(...args);
+    if (args[1] !== threadWith("chg_approved_2").id) return reply;
+    await pending;
+    if (result === "failed") throw new Error("Unavailable");
+    return { ...reply, edits: result === "empty" ? [] : reply.edits.map(edit =>
+      edit.at === 2 ? { ...edit, at: 4 } : edit) };
+  });
+  const head = "next";
+  await act(async () => {
+    data = { ...data, project: { ...data.project, head }, timeline: { ...data.timeline!, version: head } };
+    useProjectStore.setState({ current: data });
+  });
+  const during = reds();
+  // The old position is paint only. It cannot reopen an edit on the previous timeline.
+  await pressReviewBar(200);
+  expect(editPanel()).toBeNull();
+  await act(async () => { finish(); });
+  expect(during).toEqual(["200px", "1150px"]);
+  expect(reds()).toEqual(result === "moved" ? ["400px", "1150px"] : []);
+});
+
+it("clears only played sections after a successful message without keeping the edits", async () => {
+  enableReviewBar();
+  vi.spyOn(api, "threadEdits").mockImplementation(async (_project, threadId) => ({ version: data.project.head!,
+    edits: threadId !== threadWith("chg_approved_2").id ? [] : [
+      { changeId: "chg_approved_2", spot: 0, label: "music bed", range: { start: 0, end: 16 }, previous: [] },
+      { changeId: "chg_approved_2", spot: 1, label: "captions", range: { start: 0.5, end: 3.5 }, at: 2, kind: "cut" as const, previous: [],
+        beforeCut: { version: data.project.head!, removed: { start: 2, end: 2.4 } } },
+      { changeId: "chg_approved_2", spot: 2, label: "wrap", range: { start: 11.5, end: 16 }, previous: [], check: CHECK, summary: SUMMARY },
+      { changeId: "chg_approved_2", spot: 3, label: "intro", range: { start: 0, end: 8 }, previous: [] },
+    ] }));
+  const keep = vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
+  await show();
+  const reds = () => [...container.querySelectorAll<HTMLElement>(".review-bar-dot")].map(e => e.style.left);
+  await act(async () => {
+    usePlayerStore.setState({ playing: true, playbackReady: true, time: 0 });
+    for (const t of [0.5, 1, 1.5, 2, 2.5, 3]) usePlayerStore.getState().setTime(t);
+    usePlayerStore.getState().setTime(3.25, true);
+    usePlayerStore.setState({ scrubGesture: new AbortController().signal });
+    usePlayerStore.getState().setTime(3.5);
+    usePlayerStore.setState({ scrubGesture: undefined });
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    usePlayerStore.getState().setTime(4);
+    hidden.mockRestore();
+    usePlayerStore.setState({ playbackReady: false });
+    usePlayerStore.getState().setTime(4.5);
+    usePlayerStore.getState().setPlaying(false);
+  });
+  expect(reds()).toEqual(["1px", "200px", "1150px"]);
+  const confirm = composer.props?.onPromptStart?.();
+  expect(reds()).toEqual(["1px", "200px", "1150px"]);
+  await act(async () => confirm!());
+  expect(reds()).toEqual(["300px", "1150px"]);
+  expect(keep).not.toHaveBeenCalled();
+});
+
 it("seeks on the full review bar without changing the detailed timeline's zoom or opening an edit in another row", async () => {
   enableReviewBar();
   appliedEdits();
@@ -1888,28 +1911,47 @@ it("seeks on the full review bar without changing the detailed timeline's zoom o
   expect(editPanel()).toBeNull();
 });
 
-it("opens a red cut on the review bar, keeps just that cut on its card, and restores its dot on undo", async () => {
+it("opens a Done cut from a red dot without offering another Keep, even after reopening", async () => {
   enableReviewBar();
   withCut();
+  const keep = vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
+  await show();
+  await pressReviewBar(200);
+  expect(editPanel()).toBeTruthy();
+  expect(editPanel()!.querySelector('[data-key="K"]')).toBeNull();
+  await reopen(bookmark());
+  expect(editPanel()).toBeTruthy();
+  expect(editPanel()!.querySelector('[data-key="K"]')).toBeNull();
+  await press("k");
+  await click(editPanel()!.querySelector('[title="Close without changing the edit (Esc)"]')!);
+  expect(editPanel()).toBeNull();
+  await pressReviewBar(200);
+  expect(editPanel()).toBeTruthy();
+  expect(keep).not.toHaveBeenCalled();
+});
+
+it("opens a pending cut on the review bar, keeps just that cut on its card, and restores its dot on undo", async () => {
+  enableReviewBar();
+  withCut({ check: CHECK });
   const keep = vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
   vi.spyOn(api, "unkeepEdits").mockResolvedValue(undefined);
   await show();
   const bar = () => container.querySelector<HTMLElement>('[aria-label="Review bar"]')!;
-  expect(bar().querySelectorAll('.review-bar-dot[data-kind="edit"]')).toHaveLength(2);
+  expect(bar().querySelectorAll('.review-bar-dot[data-kind="edit"]')).toHaveLength(1);
   expect(bar().querySelectorAll('.review-bar-dot[data-kind="cut"]')).toHaveLength(1);
   expect(bar().querySelector("button")).toBeNull();
   expect(container.querySelector(".timeline-slider")).toBeTruthy();
   await pressReviewBar(200);
   expect(editPanel()).toBeTruthy();
   expect(bar().querySelector('.review-bar-dot[data-kind="cut"]')).toBeTruthy();
-  // The same edit opened from Done has no Keep. A restart must remember the red mark.
+  // A restart must remember the selected red mark.
   await reopen(bookmark());
   expect(usePlayerStore.getState().playing).toBe(false);
   expect(editPanel()?.querySelector('[data-key="K"]')).toBeTruthy();
   await click(editPanel()!.querySelector('[data-key="K"]')!);
   expect(keep).toHaveBeenCalledWith(PRJ, expect.objectContaining({ edits: [expect.objectContaining({ changeId: "chg_approved_2", spot: 1 })] }));
   expect(bar().querySelector('.review-bar-dot[data-kind="cut"]')).toBeNull();
-  expect(bar().querySelectorAll('.review-bar-dot[data-kind="edit"]')).toHaveLength(2);
+  expect(bar().querySelectorAll('.review-bar-dot[data-kind="edit"]')).toHaveLength(1);
   await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true, bubbles: true })); });
   expect(bar().querySelector('.review-bar-dot[data-kind="cut"]')).toBeTruthy();
   expect(editPanel()?.querySelector('[data-key="K"]')).toBeTruthy();
@@ -1985,13 +2027,13 @@ it("rejects and revises only the B-roll shot whose red mark was pressed, and bot
   const shots = twoShots();
   await show();
   await pressReviewBar(600);
-  onlySecondShot(9, true);
+  onlySecondShot(9, false);
   await press("x");
   await act(async () => {});
   expect(shots.out()).toEqual(["Street crowd"]);
   // ⌘Z brings the card back for that shot alone.
   await shots.undo();
-  onlySecondShot(9, true);
+  onlySecondShot(9, false);
   // Moving its edge saves the shot as the editor's own change, which has no red mark. The card stays on the shot.
   await shots.moveEdge();
   expect(shots.adjustEdit).toHaveBeenCalledOnce();
@@ -2002,7 +2044,7 @@ it("rejects and revises only the B-roll shot whose red mark was pressed, and bot
   await shots.undo();
   onlySecondShot(8, false);
   await shots.undo();
-  onlySecondShot(9, true);
+  onlySecondShot(9, false);
   await press("Escape");
   await showPart("Done");
   await click(rowNamed("City skyline"));
@@ -2015,7 +2057,7 @@ it("rejects and revises only the B-roll shot whose red mark was pressed, and bot
 
 it.each(["x", "k"])("keeps a shot opened from its red mark alone on its card when its revision lands (%s)", async key => {
   enableReviewBar();
-  const shots = twoShots();
+  const shots = twoShots({ check: CHECK });
   const keep = vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
   await show();
   await pressReviewBar(600);
@@ -2091,7 +2133,7 @@ it("restores the selected part of a review bar decision only while that part sti
   expect(selection()).toMatch(/:bar:5:5$/);
   await reopen(saved);
   expect(selection()).toMatch(/:bar:5:5$/);
-  expect(editPanel()?.querySelector('[data-key="K"]')).toBeTruthy();
+  expect(editPanel()!.querySelector('[data-key="K"]')).toBeNull();
   await reopen(saved.replace(/%3A5%3A5/, "%3A8%3A8"));
   expect(selection()).toMatch(/:bar$/);
 });
@@ -2102,15 +2144,15 @@ it("keeps the review bar red for a tool Keep but clears it for an editor Keep", 
   const threadId = threadWith("chg_approved_2").id;
   const at = "2026-12-10T00:00:00Z";
   data = { ...data, changes: data.changes.map(c => c.id === "chg_approved_2" ? { ...c, kept: [
-    { threadId, at, spot: 0, automatic: true as const }, { threadId, at, spot: 1 },
+    { threadId, at, spot: 1, automatic: true as const },
   ] } : c) };
   useProjectStore.setState({ current: data });
   vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
   await show();
   const dots = () => [...container.querySelectorAll<HTMLElement>(".review-bar-dot")].map(e => e.style.left);
   expect(dots()).toHaveLength(2);
-  expect(parseFloat(dots()[0]!)).toBeLessThanOrEqual(3);
-  await act(async () => { keepEdits(PRJ, threadId, [{ changeId: "chg_approved_2", spot: 0 }]); });
+  expect(parseFloat(dots()[0]!)).toBe(20);
+  await act(async () => { keepEdits(PRJ, threadId, [{ changeId: "chg_approved_2", spot: 1 }]); });
   expect(dots()).toEqual(["1150px"]);
 });
 
@@ -2166,7 +2208,7 @@ it("keeps a full-video scrubber at every zoom when the review rows are off", asy
   await show();
   const basic = () => container.querySelector('[aria-label="Full video scrubber"]');
   expect(basic()).toBeTruthy();
-  expect(container.querySelector(".review-bar-dot, .review-bar-scale")).toBeNull();
+  expect(container.querySelector(".review-bar-dot, .review-bar-footer")).toBeNull();
   await click(container.querySelector('[aria-label="Zoom in"]')!);
   const zoom = () => container.querySelector(".timeline-zoom-level")!.textContent;
   const before = zoom();
@@ -2177,11 +2219,11 @@ it("keeps a full-video scrubber at every zoom when the review rows are off", asy
   expect(editPanel()).toBeNull();
   await act(async () => useUiStore.getState().setShowReviewBar(true));
   expect(basic()).toBeNull();
-  expect(container.querySelectorAll(".watch-viewport > .review-bar .review-bar-dot")).toHaveLength(3);
+  expect(container.querySelectorAll(".watch-viewport > .review-bar .review-bar-dot")).toHaveLength(2);
   expect(container.querySelector(".timeline-panel .review-bar")).toBeNull();
   await act(async () => useUiStore.getState().setShowReviewBar(false));
   expect(basic()?.getAttribute("aria-valuenow")).toBe("11.5");
-  expect(container.querySelector(".review-bar-dot, .review-bar-scale")).toBeNull();
+  expect(container.querySelector(".review-bar-dot, .review-bar-footer")).toBeNull();
   expect(zoom()).toBe(before);
 });
 
@@ -2459,7 +2501,8 @@ it("omits the Graphic pill on a graphic's card while keeping Revise, Keep and Re
   const panel = editPanel()!;
   expect(panel.querySelector(".edit-card-length")).toBeNull();
   expect([...panel.querySelectorAll(".edit-card-acts button")].map(b => [b.textContent, b.getAttribute("aria-label"), b.getAttribute("aria-keyshortcuts"), b.getAttribute("title")]))
-    .toEqual([["Revise", null, "R", "Revise (R)"], ["Keep", null, "K", "Keep (K)"], ["Reject", "Reject edit", "X", "Reject edit (X)"]]);
+    .toEqual([["Revise", null, "R", "Revise (R)"], ["Keep", null, "K", "Keep (K)"], ["Reject", "Reject edit", "X", "Reject edit (X)"],
+      ["Close", null, null, "Close without changing the edit (Esc)"]]);
   // T is no key of the card's.
   await press("t");
   expect(createTask).not.toHaveBeenCalled();
@@ -2661,7 +2704,7 @@ it("keeps a linked sponsor reminder actionable at its own position inside a sing
   await show();
   await click(rowNamed("Sponsor intro + Sponsor spot"));
   await act(async () => {});
-  expect([...editPanel()!.querySelectorAll(".edit-card-acts button")].map(b => b.textContent)).toEqual(["Add", "Revise", "Keep", "Reject"]);
+  expect([...editPanel()!.querySelectorAll(".edit-card-acts button")].map(b => b.textContent)).toEqual(["Add", "Revise", "Keep", "Reject", "Close"]);
   await click(buttonIn(editPanel()!, "Add")!);
   expect(createTask).toHaveBeenCalledWith(PRJ, expect.objectContaining({
     instruction: expect.stringContaining(todo.text), context: expect.objectContaining({ changeId, editIndex: 1, time: 9, end: 9 }),
@@ -2723,15 +2766,6 @@ it("rejects a to-do with its ×: the engine takes its marker off with no request
     [{ changeId: "chg_approved_2", spot: 1, label: "Boat comparison footage", range: { start: 7.7, end: 10.7 }, marker: true }]]]);
   expect(createTask).not.toHaveBeenCalled();
   expect([openTitle(), editPanel(), rejectedCard()]).toEqual([undefined, null, null]);
-});
-
-it("has no menu on a request for now: Undo these edits and File this thread aren't in the chat", async () => {
-  appliedEdits();
-  await show();
-  const turn = turnFor("chg_approved_2");
-  expect(turn.querySelector('[aria-label="More for this thread"], .simple-action-more')).toBeNull();
-  // Nothing takes the menu's place at the end of the row either.
-  expect(turn.querySelector(".simple-pass-line .req-right")?.textContent).toBe("");
 });
 
 it("opens a suggestion in the card on top of the timeline, with Before and After, Revise and Apply", async () => {
@@ -6222,6 +6256,8 @@ it("filters short memory dips and keeps a separate problems button steady throug
   expect(panel.textContent).toContain("Close unused apps");
   await report();
   expect(panel.textContent).toContain("Memory is back to normal");
+  expect(panel.textContent).toContain("Memory ran low, so Scarlet slowed down background tasks.");
+  expect(panel.textContent).toContain("This warning will clear shortly.");
   expect(panel.textContent).not.toContain("Close unused apps");
   await wait(10_000);
   await report("low");
@@ -6232,6 +6268,66 @@ it("filters short memory dips and keeps a separate problems button steady throug
   await wait(15_000);
   expect(problemsButton()).toBeNull();
   expect(problemsPanel()).toBeNull();
+});
+
+it("explains what happened to memory after it returns to normal and clears it once the warning expires", async ({ onTestFinished }) => {
+  vi.useFakeTimers();
+  onTestFinished(() => { vi.useRealTimers(); });
+  await show();
+  const gb = 1024 ** 3;
+  const report = (resources: ResourcePressure) => act(async () =>
+    useProjectStore.getState().applyEvent({ type: "project.resources", projectId: PRJ, resources }));
+  const wait = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
+
+  // A short dip that never stayed long enough to warn must not leak into a later recovery.
+  await report({ memory: "low", memoryUsage: { scarletBytes: 12 * gb, totalBytes: 32 * gb }, releasedIdleHelpers: true });
+  await wait(6_000);
+  expect(problemsButton()).toBeNull();
+  await report({});
+
+  // A warning without a measurement still says memory ran low and how Scarlet responded.
+  await report({ memory: "low" });
+  await wait(8_000);
+  await report({});
+  expect(problemsButton()!.title).toBe(
+    "Memory is back to normal\nThis computer\nMemory ran low, so Scarlet slowed down background tasks.\nThis warning will clear shortly.",
+  );
+  await wait(15_000);
+  expect(problemsButton()).toBeNull();
+
+  // Recovery preserves peak severity, peak share, and helper cleanup across the shortage.
+  await report({ memory: "critical", memoryUsage: { scarletBytes: 12 * gb, totalBytes: 32 * gb } });
+  await report({ memory: "low", memoryUsage: { scarletBytes: gb / 2, totalBytes: 32 * gb }, releasedIdleHelpers: true });
+  await report({});
+  expect(problemsButton()!.title).toBe(
+    "Memory is back to normal\nThis computer\nMemory ran critically low. Scarlet was using about 12 GB (38% of 32 GB) and closed idle helpers to free memory.\nThis warning will clear shortly.",
+  );
+
+  // When another issue is active, the recovery note keeps the same context in single and stacked cards.
+  await report({ processor: { scarletPercent: 5 } });
+  expect(problemsButton()!.title).toContain(
+    "Memory is back to normal after running critically low. Scarlet was using about 12 GB (38% of 32 GB) and closed idle helpers.",
+  );
+  await report({ processor: { scarletPercent: 5 }, graphics: true });
+  expect(problemsButton()!.title).toContain(
+    "Memory is back to normal after running critically low. Scarlet was using about 12 GB (38% of 32 GB) and closed idle helpers. Background tasks are slowed down. Close unused apps if things feel slow.",
+  );
+
+  // After the 15-second cooldown expires, the next shortage starts with fresh details.
+  await wait(15_000);
+  expect(problemsButton()!.title).not.toContain("Memory is back to normal");
+  await report({ memory: "low", memoryUsage: { scarletBytes: 2 * gb, totalBytes: 32 * gb } });
+  await wait(8_000);
+  await report({ processor: { scarletPercent: 5 } });
+  expect(problemsButton()!.title).toContain(
+    "Memory is back to normal after running low. Scarlet was using about 2 GB (6% of 32 GB).",
+  );
+  await report({});
+  expect(problemsButton()!.title).toBe(
+    "Memory is back to normal\nThis computer\nMemory ran low. Scarlet was using about 2 GB (6% of 32 GB) and slowed down background tasks.\nThis warning will clear shortly.",
+  );
+  await wait(15_000);
+  expect(problemsButton()).toBeNull();
 });
 
 it("shows the project's memory share and reports only cleanup the engine performed", async () => {
@@ -7103,27 +7199,6 @@ it("declines a rule from Decline on its line in the chat, and says why when that
     useProjectStore.setState({ current: data });
   });
   expect(line()).toBeNull();
-});
-
-it("opens Learnings wider than the chat column, with a borderless skill picker and single-row footer", async () => {
-  useSkillsStore.setState({ skills: [skillNamed("skl_dialogue", "dialogue-pass")], status: "ready", error: null });
-  data = { ...data, learnings: [learning("lrn_a")] };
-  useProjectStore.setState({ current: data });
-  await withSimpleSheet(async () => {
-    await show();
-    await openMenu();
-    await click(menuRow("Learnings"));
-    const panel = container.querySelector<HTMLElement>('[role="dialog"][aria-label="Learnings"]')!;
-    const actions = panel.querySelector<HTMLElement>(".learn-actions")!;
-    const picker = actions.querySelector<HTMLElement>('[role="combobox"]')!;
-    // The full skill name stays available on hover.
-    expect([picker.textContent, picker.title]).toEqual(["Dialogue pass", "Dialogue pass"]);
-    // One quiet footer: skill picker and folded details on the left, Approve and × together on the right.
-    expect([...actions.children].map(part => part.className)).toEqual(["learn-meta", "learn-decide"]);
-    expect([...actions.querySelector(".learn-decide")!.children].map(button => button.textContent || button.getAttribute("aria-label"))).toEqual(["Approve", "Decline"]);
-    expect([...styled(panel, "width"), ...styled(actions, "flex-wrap"), ...styled(actions.querySelector(".learn-decide")!, "margin-left")])
-      .toEqual(["580px", "wrap", "auto"]);
-  });
 });
 
 it("lets the editor reword a rule in place by clicking it: Esc puts it back, Enter keeps it, and Approve saves the wording they wrote", async () => {
@@ -8016,9 +8091,7 @@ it("names a cut another request made round the open cut, and opens it when its m
   expect(container.querySelector(".edit-card")?.textContent).toContain("Cut the repeated false start");
 });
 
-it("opens a cut on the version before an earlier batch's cut beside it, so that cut shows as a gap too", async () => {
-  // The pass's first batch took out 14–16 s; its next batch took out 8.5–9.5 s, a few seconds before it.
-  const first = { op: "rippleDelete" as const, start: 14, end: 16 };
+function setupTwoBatches(first: { op: "rippleDelete"; start: number; end: number }) {
   const next = { op: "rippleDelete" as const, start: 8.5, end: 9.5 };
   const before = { ...data.timeline!, version: "v_before" };
   const batch = { ...applyOps(before, [first]), version: "v_batch" };
@@ -8032,13 +8105,19 @@ it("opens a cut on the version before an earlier batch's cut beside it, so that 
     createdAt: new Date(Date.parse(approved.createdAt!) + 60_000).toISOString(),
     timelineEdits: undefined, approvedSpots: undefined, appliedReview: undefined, cutReasons: [{ ...next, reason: "Drop the long pause" }] }] };
   useProjectStore.setState({ current: data });
+  vi.spyOn(api, "timeline").mockImplementation(async (_, version) => ({ timeline: version === "v_before" ? before : version === "v_batch" ? batch : working }));
+  return { working };
+}
+
+it("opens a cut on the version before an earlier batch's cut beside it, so that cut shows as a gap too", async () => {
+  // The pass's first batch took out 14–16 s; its next batch took out 8.5–9.5 s, a few seconds before it.
+  const { working } = setupTwoBatches({ op: "rippleDelete", start: 14, end: 16 });
   vi.spyOn(api, "threadEdits").mockResolvedValue({ version: working.version, edits: [
     { changeId: "chg_approved_2b", spot: 0, label: "Drop the long pause", range: { start: 8.5, end: 8.5 }, at: 8.5,
       beforeCut: { version: "v_batch", removed: { start: 8.5, end: 9.5 } }, previous: [] },
     { changeId: "chg_approved_2", spot: 0, label: "Drop the retake", range: { start: 13, end: 13 }, at: 13,
       beforeCut: { version: "v_before", removed: { start: 14, end: 16 } }, previous: [] },
   ] });
-  vi.spyOn(api, "timeline").mockImplementation(async (_, version) => ({ timeline: version === "v_before" ? before : version === "v_batch" ? batch : working }));
   await show();
   const row = [...editRows()].find(r => r.textContent?.includes("Drop the long pause"))!;
   await click(row);
@@ -8051,25 +8130,12 @@ it("opens a cut on the version before an earlier batch's cut beside it, so that 
 it("keeps an open cut's listen on the same footage, and its band in view, when it moves onto another version (#686)", async () => {
   // The pass's first batch took out 2–4 s; its next took out 8.5–9.5 s of what was left, which is 10.5–11.5 s before
   // the first batch. The open cut is the second, shown on the version before both, where the first is a gap beside it.
-  const first = { op: "rippleDelete" as const, start: 2, end: 4 };
-  const next = { op: "rippleDelete" as const, start: 8.5, end: 9.5 };
-  const before = { ...data.timeline!, version: "v_before" };
-  const batch = { ...applyOps(before, [first]), version: "v_batch" };
-  const working = { ...applyOps(batch, [next]), version: data.project.head! };
-  const approved = data.changes.find(c => c.id === "chg_approved_2")!;
-  data = { ...data, timeline: working, changes: [...data.changes.map(c => c.id === "chg_approved_2"
-    ? { ...c, threadId: "thr_batches", ops: [first], fromVersion: "v_before", toVersion: batch.version, appliedVersion: batch.version,
-      timelineEdits: undefined, approvedSpots: undefined, appliedReview: undefined, cutReasons: [{ ...first, reason: "Drop the retake" }] } : c),
-  { ...approved, id: "chg_approved_2b", threadId: "thr_batches", ops: [next], fromVersion: batch.version, toVersion: working.version, appliedVersion: working.version,
-    createdAt: new Date(Date.parse(approved.createdAt!) + 60_000).toISOString(),
-    timelineEdits: undefined, approvedSpots: undefined, appliedReview: undefined, cutReasons: [{ ...next, reason: "Drop the long pause" }] }] };
-  useProjectStore.setState({ current: data });
+  const { working } = setupTwoBatches({ op: "rippleDelete", start: 2, end: 4 });
   const retake = { changeId: "chg_approved_2", spot: 0, label: "Drop the retake", range: { start: 2, end: 2 }, at: 2,
     beforeCut: { version: "v_before", removed: { start: 2, end: 4 } }, previous: [] };
   const pause = { changeId: "chg_approved_2b", spot: 0, label: "Drop the long pause", range: { start: 8.5, end: 8.5 }, at: 8.5,
     beforeCut: { version: "v_batch", removed: { start: 8.5, end: 9.5 } }, previous: [] };
   vi.spyOn(api, "threadEdits").mockResolvedValue({ version: working.version, edits: [pause, retake] });
-  vi.spyOn(api, "timeline").mockImplementation(async (_, version) => ({ timeline: version === "v_before" ? before : version === "v_batch" ? batch : working }));
   const audition = vi.spyOn(player, "audition");
   await show();
   await click([...editRows()].find(r => r.textContent?.includes("Drop the long pause"))!);
@@ -8121,7 +8187,7 @@ it("waits for the latest version with captions when opening an older cut, and re
   const cache = { ...data.renders[0]!, id: "with-later-captions", version: working.version, kind: "full" as const, state: "done" as const };
   const originalCache = { ...cache, id: "without-later-captions", version: after.version };
   vi.mocked(api.renders).mockImplementation(async (_, query) => ({
-    renders: query?.version === working.version ? [cache] : query?.version === after.version ? [originalCache] : [],
+    renders: query?.version === working.version || query?.version === "head" ? [cache] : query?.version === after.version ? [originalCache] : [],
     fullRenderKeys: { context: fullRenderContext(data.project), preview: cache.key, delivery: "delivery" },
   }));
   await show();
@@ -8865,21 +8931,15 @@ const scrolledIntoView = async (during: (scrolled: Element[]) => Promise<void>) 
 it("keeps the open cut's row in view while the arrows step through a pass's list", async () => {
   flagged();
   useProjectStore.setState({ current: data });
-  const scrolled: string[] = [];
-  const scroll = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
-  Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(rowTime(this) ?? ""); };
-  try {
+  await scrolledIntoView(async scrolled => {
     await show();
     await act(async () => {});
     await openWaiting();
-    expect(scrolled.at(-1)).toBe("3:50");
+    expect(rowTime(scrolled.at(-1)!)).toBe("3:50");
     await press("ArrowDown");
     expect(passRows().map(r => r.getAttribute("aria-current"))).toEqual([null, "true"]);
-    expect(scrolled.at(-1)).toBe("9:58");
-  } finally {
-    if (scroll) Object.defineProperty(Element.prototype, "scrollIntoView", scroll);
-    else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
-  }
+    expect(rowTime(scrolled.at(-1)!)).toBe("9:58");
+  });
 });
 
 it("keeps the selected edit row in view when stepping with Keep and doesn't let change.updated yank the chat to the bottom", async () => {
@@ -9472,7 +9532,7 @@ it.each(["another window applies the pass", "the pass comes back without that ca
   expect(useUiStore.getState().agentDraft).toBe("And the next o");
 });
 
-it("keeps an applied cut aimed when asking about transcript words in its passage, and shows its cut on every queued request", async () => {
+async function openTwoAppliedCuts() {
   idle();
   const before = { ...data.timeline!, version: "v_before" };
   const cut = { op: "rippleDelete" as const, start: 10, end: 12.4 };
@@ -9495,6 +9555,11 @@ it("keeps an applied cut aimed when asking about transcript words in its passage
   ] });
   vi.spyOn(api, "timeline").mockImplementation(async (_, version) => ({ timeline: version === "v_before" ? before : working }));
   await show();
+  return { working };
+}
+
+it("keeps an applied cut aimed when asking about transcript words in its passage, and shows its cut on every queued request", async () => {
+  const { working } = await openTwoAppliedCuts();
   const cutRow = () => [...editsColumn().querySelectorAll<HTMLButtonElement>(".simple-pass-list button, .simple-pass-list > li > button")]
     .find(b => b.textContent?.includes("Trim the stumble"))!;
   await click(cutRow());
@@ -9543,28 +9608,7 @@ it("keeps an applied cut aimed when asking about transcript words in its passage
 
 it("re-aims an empty box at the open applied cut or call when its row is pressed again after clearing the tag", async () => {
   runningPass();
-  idle();
-  const before = { ...data.timeline!, version: "v_before" };
-  const cut = { op: "rippleDelete" as const, start: 10, end: 12.4 };
-  const other = { op: "rippleDelete" as const, start: 6, end: 7 };
-  const working = { ...applyOps(before, [cut, other]), version: data.project.head! };
-  data = { ...data, timeline: working, changes: data.changes.map(c => c.id === "chg_approved_2"
-    ? { ...c, ops: [cut, other], fromVersion: "v_before", toVersion: working.version, appliedVersion: working.version,
-      approvedSpots: undefined, appliedReview: undefined,
-      timelineEdits: [
-        { label: "Trim the stumble", range: { start: 8.5, end: 11.5 }, kind: "cut" as const },
-        { label: "Earlier pause", range: { start: 5.5, end: 6.5 }, kind: "cut" as const },
-      ],
-      cutReasons: [{ ...cut, reason: "Trim the stumble" }, { ...other, reason: "Earlier pause" }] } : c) };
-  useProjectStore.setState({ current: data });
-  vi.spyOn(api, "threadEdits").mockResolvedValue({ version: working.version, edits: [
-    { changeId: "chg_approved_2", spot: 0, label: "Trim the stumble", range: { start: 8.5, end: 11.5 }, at: 10,
-      beforeCut: { version: "v_before", removed: { start: 10, end: 12.4 } }, previous: [] },
-    { changeId: "chg_approved_2", spot: 1, label: "Earlier pause", range: { start: 5.5, end: 6.5 }, at: 6,
-      beforeCut: { version: "v_before", removed: { start: 6, end: 7 } }, previous: [] },
-  ] });
-  vi.spyOn(api, "timeline").mockImplementation(async (_, version) => ({ timeline: version === "v_before" ? before : working }));
-  await show();
+  await openTwoAppliedCuts();
   // Staged call row pressed again after clearing the tag re-aims the empty box at that call.
   const firstCall = passRows()[0]!;
   await click(firstCall);

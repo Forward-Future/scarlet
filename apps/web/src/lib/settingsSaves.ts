@@ -16,7 +16,7 @@ export function lastSettings(client = computerApi()) {
 }
 
 export function saveSettings(
-  patch: Partial<ServerSettings> | ((settings: ServerSettings) => Partial<ServerSettings>),
+  patch: (Partial<ServerSettings> & { initialProjectModel?: ServerSettings["defaultProjectModel"] }) | ((settings: ServerSettings) => Partial<ServerSettings>),
   client = computerApi(),
 ) {
   const prior = writes.get(client)?.pending;

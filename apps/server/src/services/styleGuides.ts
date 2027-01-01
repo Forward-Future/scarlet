@@ -39,7 +39,7 @@ import {
   type UpdateStyleGuideRequest,
   type User,
 } from "@scarlet/shared";
-import { clipEnd, mergeRanges, newId, type Author, type CaptionStyle, type MediaAsset, type MediaKind, type Timeline, type TimeRange } from "@scarlet/timeline";
+import { clipEnd, mergeRanges, newId, otherShape, type Author, type CaptionStyle, type MediaAsset, type MediaKind, type Timeline, type TimeRange } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { badRequest, conflict, HttpError, notFound } from "../errors.js";
@@ -70,8 +70,8 @@ const PREVIEW_OUTPUT_WIDTH = 1280;
 
 const chrome = (ctx: Ctx) => findChrome(undefined, ctx.options.env ?? process.env);
 
-/** The stretches of a version laid from the editor's saved shots and still framed as they were saved: the shot's name, and the kind of moment they keep it for. */
-export function savedShotStretches(ctx: Ctx, timeline: Timeline): Array<{ start: number; end: number; name: string; when?: string }> {
+/** The stretches of a version laid from the editor's saved shots and still framed as they were saved: the shot's name, the kind of moment they keep it for, and whether they saw it in a video of another shape than this one. */
+export function savedShotStretches(ctx: Ctx, timeline: Timeline, video?: { width: number; height: number }): Array<{ start: number; end: number; name: string; when?: string; otherShape?: string }> {
   const laid = timeline.tracks.flatMap(t => t.kind === "video" && !t.hidden ? t.clips.filter(c => c.enabled !== false && c.shot) : []);
   if (!laid.length) return [];
   // One the editor has since taken out of their styles isn't their choice any more.
@@ -79,7 +79,9 @@ export function savedShotStretches(ctx: Ctx, timeline: Timeline): Array<{ start:
     // Where the speaker still is as the shot has them. A shot without them is its page, which can be one drawn for the moment.
     const own = (plays: "camera" | "screen") => shot.layers.findIndex(l => l.plays === plays && !l.copy), layer = own("camera") < 0 ? own("screen") : own("camera");
     const ranges: TimeRange[] = laid.filter(c => c.shot!.id === shot.id && c.shot!.layer === layer).map(c => ({ start: c.timelineIn, end: clipEnd(c) }));
-    return mergeRanges(ranges, 0.05).map(({ start, end }) => ({ start, end, name: shot.name, ...(shot.when && { when: shot.when }) }));
+    const shapes = video && otherShape(shot.canvas, video);
+    return mergeRanges(ranges, 0.05).map(({ start, end }) => ({ start, end, name: shot.name, ...(shot.when && { when: shot.when }),
+      ...(shapes && { otherShape: `Saved in a ${shapes.saved} video, and this one is ${shapes.here}, so things don't sit where the editor finished them.` }) }));
   }).sort((a, b) => a.start - b.start || a.end - b.end);
 }
 
@@ -1088,6 +1090,33 @@ export interface ResolvedPromptStyleGuide {
   colorLook?: StyleGuideColorLook & { lutFile?: string; lutPath?: string };
 }
 
+function formatResolvedStyleGuide(ctx: Ctx, g: StyleGuideRecord, reason: ActiveStyleGuide["reason"]): ResolvedPromptStyleGuide {
+  const assets = styleGuideAssetPaths(ctx, g);
+  const lutAsset = g.colorLook?.lutAssetId ? assets.find(a => a.id === g.colorLook!.lutAssetId) : undefined;
+  return {
+    id: g.id,
+    name: g.name,
+    description: g.description,
+    instructions: g.instructions,
+    ...(g.captionStyle && { captionStyle: g.captionStyle }),
+    reason,
+    assets,
+    transitions: g.transitions,
+    graphics: g.graphics.map(gr => ({ ...gr, ...(gr.volumeDb !== undefined && { volumeLinear: dbToLinearGain(gr.volumeDb) }) })),
+    sounds: g.sounds.map(s => ({ ...s, volumeLinear: dbToLinearGain(s.volumeDb) })),
+    ...(g.shots?.length && { shots: g.shots }),
+    ...(g.colorLook && {
+      colorLook: {
+        ...g.colorLook,
+        ...(lutAsset && {
+          lutFile: `${g.id}/assets/${lutAsset.id}/${lutAsset.name}`,
+          lutPath: lutAsset.path,
+        }),
+      },
+    }),
+  };
+}
+
 /**
  * The styles a project editing request or hand-off works from:
  * 1. Those the editor named: picked in the message box (`context.styleGuideIds`) or typed as `@slug` in their own words.
@@ -1121,32 +1150,7 @@ export function resolvePromptStyleGuides(ctx: Ctx, task: Task, activeSkills: rea
   for (const slug of styleGuideMentions(messageText)) addMessage(byName.get(slug));
 
   const format = (guides: StyleGuideRecord[], reason: ActiveStyleGuide["reason"]): ResolvedPromptStyleGuide[] =>
-    guides.map(g => {
-      const assets = styleGuideAssetPaths(ctx, g);
-      const lutAsset = g.colorLook?.lutAssetId ? assets.find(a => a.id === g.colorLook!.lutAssetId) : undefined;
-      return {
-        id: g.id,
-        name: g.name,
-        description: g.description,
-        instructions: g.instructions,
-        ...(g.captionStyle && { captionStyle: g.captionStyle }),
-        reason,
-        assets,
-        transitions: g.transitions,
-        graphics: g.graphics.map(gr => ({ ...gr, ...(gr.volumeDb !== undefined && { volumeLinear: dbToLinearGain(gr.volumeDb) }) })),
-        sounds: g.sounds.map(s => ({ ...s, volumeLinear: dbToLinearGain(s.volumeDb) })),
-        ...(g.shots?.length && { shots: g.shots }),
-        ...(g.colorLook && {
-          colorLook: {
-            ...g.colorLook,
-            ...(lutAsset && {
-              lutFile: `${g.id}/assets/${lutAsset.id}/${lutAsset.name}`,
-              lutPath: lutAsset.path,
-            }),
-          },
-        }),
-      };
-    });
+    guides.map(g => formatResolvedStyleGuide(ctx, g, reason));
 
   if (fromMessage.length) return format(fromMessage, "mentioned");
 
@@ -1178,31 +1182,7 @@ export function resolveActiveStyleGuides(ctx: Ctx, opts: { projectId?: string; t
     }
   }
   const fallback = listStyleGuides(ctx).find(g => g.isDefault);
-  if (!fallback) return [];
-  const assets = styleGuideAssetPaths(ctx, fallback);
-  const lutAsset = fallback.colorLook?.lutAssetId ? assets.find(a => a.id === fallback.colorLook!.lutAssetId) : undefined;
-  return [{
-    id: fallback.id,
-    name: fallback.name,
-    description: fallback.description,
-    instructions: fallback.instructions,
-    ...(fallback.captionStyle && { captionStyle: fallback.captionStyle }),
-    reason: "default",
-    assets,
-    transitions: fallback.transitions,
-    graphics: fallback.graphics.map(gr => ({ ...gr, ...(gr.volumeDb !== undefined && { volumeLinear: dbToLinearGain(gr.volumeDb) }) })),
-    sounds: fallback.sounds.map(s => ({ ...s, volumeLinear: dbToLinearGain(s.volumeDb) })),
-    ...(fallback.shots?.length && { shots: fallback.shots }),
-    ...(fallback.colorLook && {
-      colorLook: {
-        ...fallback.colorLook,
-        ...(lutAsset && {
-          lutFile: `${fallback.id}/assets/${lutAsset.id}/${lutAsset.name}`,
-          lutPath: lutAsset.path,
-        }),
-      },
-    }),
-  }];
+  return fallback ? [formatResolvedStyleGuide(ctx, fallback, "default")] : [];
 }
 
 const MAX_STYLE_GUIDE_EXPORT_BYTES = 4_500_000;

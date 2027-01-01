@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { findChrome, hasChrome, resolveFfmpeg, runCapture } from "@scarlet/render";
 import { createProject, type MediaAsset, type Project } from "@scarlet/timeline";
-import { ATTEMPT_HEADER, TASK_HEADER, type StyleGuideAsset, type StyleGuideRecord, type Task, type TaskPrompt } from "@scarlet/shared";
+import { ATTEMPT_HEADER, LIBRARY_PROJECT_ID, TASK_HEADER, type StyleGuideAsset, type StyleGuideRecord, type Task, type TaskPrompt } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken, editorToken } from "../auth.js";
 import { createTask, saveTask } from "../services/tasks.js";
@@ -221,7 +221,7 @@ describe("style_guide_edit authoring flow and project isolation", () => {
     // Authorized save succeeds and sets resultStyleGuideId.
     const saveRes = await api(
       "POST",
-      `/projects/${project.id}/tasks/${task.id}/style-guide-edit`,
+      `/projects/${task.projectId}/tasks/${task.id}/style-guide-edit`,
       {
         styleGuideId: guide.id,
         hostId: "host_1",
@@ -238,7 +238,7 @@ describe("style_guide_edit authoring flow and project isolation", () => {
     // Wrong hostId is rejected with 403.
     const wrongHost = await api(
       "POST",
-      `/projects/${project.id}/tasks/${task.id}/style-guide-edit`,
+      `/projects/${task.projectId}/tasks/${task.id}/style-guide-edit`,
       {
         styleGuideId: guide.id,
         hostId: "host_other",
@@ -248,27 +248,35 @@ describe("style_guide_edit authoring flow and project isolation", () => {
     );
     expect(wrongHost.status).toBe(403);
 
-    // Style guide tasks cannot modify the borrowed project.
+    // Style guide tasks cannot modify any project.
     const projectWrite = await api(
       "PUT",
       `/projects/${project.id}/style-guide`,
       { text: "should fail" },
       { [TASK_HEADER]: task.id, [ATTEMPT_HEADER]: startedAt },
     );
-    expect(projectWrite.status).toBe(403);
+    expect(projectWrite.status).toBe(400);
+    expect(((await projectWrite.json()) as { error: { code: string } }).error.code).toBe("invalid_task");
   });
 
-  it("stops a style guide's waiting update when the project it borrowed goes to the trash, so the guide can be updated again", async () => {
+  it("keeps a style guide's waiting update alive when a project goes to the trash, while cancelling legacy borrowed updates", async () => {
     const guide = (await (await api("POST", "/style-guides", { name: "editorial-look" })).json() as { styleGuide: StyleGuideRecord }).styleGuide;
+    const legacy = (await (await api("POST", "/style-guides", { name: "legacy-look" })).json() as { styleGuide: StyleGuideRecord }).styleGuide;
     const edit = () => api("POST", `/style-guides/${guide.id}/edit`, { prompt: "Make it warm cream.", agent: "claude" });
     const { task } = await (await edit()).json() as { task: Task };
-    expect([task.projectId, task.state]).toEqual([project.id, "queued"]);
+    expect([task.projectId, task.state]).toEqual([LIBRARY_PROJECT_ID, "queued"]);
     expect((await edit()).status).toBe(409);
-    // No host takes a request in the trash: left waiting there, it would hold the guide until the project came back.
+    const borrowed = createTask(workspace.ctx, {
+      projectId: project.id,
+      kind: "style_guide_edit",
+      agent: "claude",
+      instruction: "Legacy update",
+      context: { styleGuideId: legacy.id },
+      createdBy: { type: "human", name: "Editor" },
+    });
     expect((await api("DELETE", `/projects/${project.id}`)).status).toBeLessThan(300);
-    expect(workspace.ctx.repos.tasks.get(task.id)?.state).toBe("cancelled");
-    workspace.ctx.repos.projects.insert(createProject("Another"));
-    expect((await edit()).status).toBe(201);
+    expect(workspace.ctx.repos.tasks.get(task.id)?.state).toBe("queued");
+    expect(workspace.ctx.repos.tasks.get(borrowed.id)?.state).toBe("cancelled");
   });
 
   it("allows editing and answering a style guide with only attached files and no message text", async () => {
@@ -450,7 +458,7 @@ describe("which styles reach the prompt: the editor's own @mention, else a skill
     saveTask(workspace.ctx, { ...editTask, state: "running", hostId: "host_1", startedAt });
     const saveRes = await api(
       "POST",
-      `/projects/${project.id}/tasks/${editTask.id}/style-guide-edit`,
+      `/projects/${editTask.projectId}/tasks/${editTask.id}/style-guide-edit`,
       {
         styleGuideId: altGuide.id,
         hostId: "host_1",
@@ -604,7 +612,7 @@ describe("style guide transitions, sound effects, and camera color looks", () =>
 
     const saveRes = await api(
       "POST",
-      `/projects/${project.id}/tasks/${task.id}/style-guide-edit`,
+      `/projects/${task.projectId}/tasks/${task.id}/style-guide-edit`,
       {
         styleGuideId: guide.id,
         hostId: "host_1",
@@ -638,7 +646,7 @@ describe("style guide transitions, sound effects, and camera color looks", () =>
 
     const saveRes = await api(
       "POST",
-      `/projects/${project.id}/tasks/${task.id}/style-guide-edit`,
+      `/projects/${task.projectId}/tasks/${task.id}/style-guide-edit`,
       {
         styleGuideId: guide.id,
         hostId: "host_1",
@@ -657,7 +665,7 @@ describe("style guide transitions, sound effects, and camera color looks", () =>
     // Brand-new graphic without html or assetId is still rejected.
     const badRes = await api(
       "POST",
-      `/projects/${project.id}/tasks/${task.id}/style-guide-edit`,
+      `/projects/${task.projectId}/tasks/${task.id}/style-guide-edit`,
       {
         styleGuideId: guide.id,
         hostId: "host_1",

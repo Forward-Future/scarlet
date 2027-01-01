@@ -111,7 +111,7 @@ export function flagEdit(ctx: Ctx, projectId: string, task: Task, body: FlagEdit
  * so the next finding must still address the original spots. Keep this lookup inside the caller's
  * write transaction and reread each change when appending a flag.
  */
-export function flagsForReview(ctx: Ctx, projectId: string, task: Task, excludeFromRange?: ReadonlySet<string>, prepared?: ReviewProjection) {
+export function flagsForReview(ctx: Ctx, projectId: string, task: Task, prepared?: ReviewProjection) {
   const project = ctx.repos.projects.withMedia(resolveBranchHeader(ctx, projectId, task.context.branch, task.context.branchId));
   if (!project.head) throw conflict("no_timeline", "There is no video to flag an edit in yet.");
   const read = reviewTimelines(ctx, projectId);
@@ -139,7 +139,7 @@ export function flagsForReview(ctx: Ctx, projectId: string, task: Task, excludeF
       // What the editor rejected isn't in the video any more, and its row shows no note.
       return rows.filter(e => !e.rejected).map(edit => ({ edit, thread }));
     });
-    return applyFlag(ctx, projectId, task, body, { version, head, read, edits }, excludeFromRange);
+    return applyFlag(ctx, projectId, task, body, { version, head, read, edits });
   };
 }
 
@@ -149,7 +149,7 @@ function applyFlag(ctx: Ctx, projectId: string, task: Task, body: FlagEditReques
     head: Timeline;
     read: (version: string) => Timeline | undefined;
     edits: { edit: ThreadEdit; thread: { title: string } }[];
-  }, excludeFromRange?: ReadonlySet<string>) {
+  }) {
   const check = body.check!;
   let location: NonNullable<Change["flags"]>[number]["location"];
   if (body.range) {
@@ -218,8 +218,6 @@ function applyFlag(ctx: Ctx, projectId: string, task: Task, body: FlagEditReques
     const maxPointSpan = 30;
     const isPointFlag = end - start < 1e-6;
     const weigh = (e: ThreadEdit) => {
-      // A parallel check can add a To do the reviewer never saw. It cannot be the edit at fault.
-      if (excludeFromRange?.has(e.changeId)) return 0;
       if (e.at !== undefined) return e.at >= start - near && e.at <= end + near ? 1 : 0;
       if (isPointFlag) {
         if (start < e.range.start - near || start > e.range.end + near) return 0;
@@ -267,7 +265,15 @@ function applyFlag(ctx: Ctx, projectId: string, task: Task, body: FlagEditReques
 /** The run's attempts: a resumed run is a new task of the same run, and the doubts its earlier attempt raised are its own. */
 function ofRun(ctx: Ctx, task: Task) {
   const root = runRoot(task);
-  return (taskId: string) => taskId === task.id || (ctx.repos.tasks.get(taskId)?.resumeRootId ?? taskId) === root;
+  const seen = new Map<string, boolean>();
+  return (taskId: string) => {
+    if (taskId === task.id) return true;
+    const cached = seen.get(taskId);
+    if (cached !== undefined) return cached;
+    const matches = (ctx.repos.tasks.get(taskId)?.resumeRootId ?? taskId) === root;
+    seen.set(taskId, matches);
+    return matches;
+  };
 }
 
 /**
@@ -298,7 +304,7 @@ export type OpenFlag = NonNullable<RepeatAuditResult["openFlags"]>[number];
  * The doubts this run raised with edit_flag that still hold: each cue raised since the editor last kept its edit.
  * The closing check reports them so a run that went on to fix a flagged spot can take its doubt back.
  */
-export function openFlagsOf(ctx: Ctx, projectId: string, task: Task, changes: readonly Change[] = ctx.repos.changes.select("project_id = ?", [projectId])): OpenFlag[] {
+export function openFlagsOf(ctx: Ctx, projectId: string, task: Task, changes: readonly Change[] = ctx.repos.changes.shared("project_id = ?", [projectId])): OpenFlag[] {
   const sameRun = ofRun(ctx, task);
   const open: OpenFlag[] = [];
   const settled = new Map<string, string>();

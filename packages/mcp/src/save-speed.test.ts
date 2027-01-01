@@ -1,19 +1,17 @@
 /**
- * A save's result, word for word, while the checks around it run side by side: the after-save checks of
- * `propose`, the edge measurements of a many-cut `timeline_propose`, and the kept-edits read of each call.
- * `__snapshots__/save-speed/*.json` were written by the code that ran those steps one after another
- * (origin/main at c61242f32), so a result that differs from it is a result the speed-up changed.
+ * Direct saves, optional evidence, safety checks and the editor's Keeps. Rich evidence
+ * should still match the original results, including when reads answer out of order.
  */
 import "./cutSummaries.testkit.js";
 import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { ScarletClient, Task } from "@scarlet/shared";
+import { Task } from "@scarlet/shared";
 import { emptyTimeline, makeMediaClip, type MediaClip, type Timeline, type Transcript } from "@scarlet/timeline";
-import { createScarletMcpServer, type ScarletMcpContext } from "./server.js";
+import { connectTestClient } from "./mcp-client.testkit.js";
+import type { ScarletMcpContext } from "./server.js";
 import { makeState, startMockServer, type MockServer, type RecordedRequest } from "./mock-server.js";
 
 /** A minute of speech: word k from k·0.6 + 0.2 s to k·0.6 + 0.5 s, with room tone between. All on whole frames at 30 fps. */
@@ -34,15 +32,7 @@ let mock: MockServer;
 let latency: (rec: RecordedRequest) => number = () => 0;
 let routes: ((rec: RecordedRequest, res: Parameters<NonNullable<MockServer["state"]["extra"]>>[1]) => boolean) | undefined;
 
-async function connect(ctx: Partial<ScarletMcpContext> = {}) {
-  const server = createScarletMcpServer(new ScarletClient({ baseUrl: mock.url, token: "tok" }), {
-    projectId: "prj_test", agent: "claude", author: { type: "agent", id: "claude", name: "claude", model: "opus" }, ...ctx });
-  const [a, b] = InMemoryTransport.createLinkedPair();
-  await server.connect(a);
-  const c = new Client({ name: "test", version: "0" });
-  await c.connect(b);
-  return c;
-}
+const connect = (ctx: Partial<ScarletMcpContext> = {}) => connectTestClient(mock.url, ctx);
 const call = async (c: Client, name: string, args: Record<string, unknown> = {}) => await c.callTool({ name, arguments: args }) as CallToolResult;
 const reply = (res: Parameters<NonNullable<MockServer["state"]["extra"]>>[1], body: unknown, status = 200) => {
   res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
@@ -108,7 +98,7 @@ function minute(version: string) {
 describe("timeline_propose with twenty cuts", () => {
   beforeEach(() => { mock.state.waveform = spokenWaveform; });
 
-  it("saves twenty cuts on quiet with the same result", async () => {
+  it("saves twenty cuts on quiet with a bounded diff and no picture analysis", async () => {
     mock.state.timeline = minute("twenty");
     const c = await connect();
     try {
@@ -116,6 +106,11 @@ describe("timeline_propose with twenty cuts", () => {
         reason: "Each was a filler.", ops: ripples(twentyCuts()) });
       expect(r.isError, said(r).content.join("\n")).toBeFalsy();
       await golden("twentyCutsSaved", said(r));
+      // A save reads one inventory for all cuts. Rechecking each edge must not send a new media request.
+      expect(mock.requests.filter(q => q.path.endsWith("/media")).length).toBeLessThan(3);
+      expect(mock.requests.filter(q => q.method === "GET" && q.query.get("view") === "project")).toHaveLength(1);
+      expect(mock.requests.some(q => q.path.endsWith("/waveform"))).toBe(true);
+      expect(mock.requests.some(q => /\/(picture-cuts|timeline-edges|timeline-pictures)$/.test(q.path))).toBe(false);
     } finally { await c.close(); }
   });
 
@@ -171,14 +166,14 @@ describe("a save that frames a screen recording and crops the camera inset over 
     mock.state.timeline = tl as Timeline;
   });
 
-  it("reports the framing, the background, the inset and its pictures as before", async () => {
+  it("reports the framing, the background, the inset and its pictures on request", async () => {
     routes = (req, res) => req.method === "GET" && req.path === "/projects/prj_test/media/scr/screen-text" && reply(res, { from: 0, to: 1, readSeconds: 1, done: true, spans: [
       { start: 0, end: 30, text: "Pass@1 vs. cost per task", box: [0.3, 0.3, 0.5, 0.32] },
       { start: 0, end: 30, text: "A sentence whose end runs under the inset", box: [0.4, 0.6, 0.76, 0.615] }] });
     const c = await connect({ taskId: "task-framed", task: Task.parse({ id: "task-framed", projectId: "prj_test", kind: "edit", agent: "claude", state: "running",
       instruction: "Frame the chart", createdBy: { type: "human", name: "Editor" } }) });
     try {
-      const r = await call(c, "timeline_propose", { intent: "requested", description: "Framed the chart", reason: "The chart is what he talks about.", ops });
+      const r = await call(c, "timeline_propose", { includeEvidence: true, intent: "requested", description: "Framed the chart", reason: "The chart is what he talks about.", ops });
       expect(r.isError, said(r).content.join("\n")).toBeFalsy();
       await golden("framedAndInset", said(r));
       await golden("framedAndInsetEvents", mock.state.events.filter(e => e.type === "change").map(e => ({ type: e.type, text: e.text, data: e.data })));
@@ -193,9 +188,32 @@ describe("a save that frames a screen recording and crops the camera inset over 
     };
     const c = await connect();
     try {
-      const r = await call(c, "timeline_propose", { intent: "requested", description: "Framed the chart", reason: "The chart is what he talks about.", ops });
+      const r = await call(c, "timeline_propose", { includeEvidence: true, intent: "requested", description: "Framed the chart", reason: "The chart is what he talks about.", ops });
       expect(r.isError, said(r).content.join("\n")).toBeFalsy();
       await golden("framedAndInsetUnmeasured", said(r));
+    } finally { await c.close(); }
+  });
+
+  it("saves directly without requesting readings or rendering any pictures", async () => {
+    const c = await connect();
+    try {
+      const r = await call(c, "timeline_propose", { intent: "requested", description: "Framed the chart", ops,
+        timelineEdits: [{ kind: "other", label: "Chart and presenter", range: { start: 0, end: 30 } }] });
+      expect(r.isError, said(r).content.join("\n")).toBeFalsy();
+      expect(r.content).toHaveLength(1);
+      const answer = JSON.parse(said(r).content[0]!);
+      expect(answer).toEqual({
+        changeId: mock.state.changes[0]!.id, state: "proposed", fromVersion: "cut", toVersion: mock.state.timeline!.version,
+        affectedRanges: [{ start: 0, end: 30 }], duration: 30,
+        diff: ["Changed transform on s0 at 0.00", "Changed transform on s1 at 10.00", "Changed transform on cam at 0.00"],
+      });
+      expect(mock.requests.some(q => q.path.endsWith("/show-area"))).toBe(true);
+      expect(mock.requests.filter(q => /\/(picture-cuts|screen-text|screen-motion|frame|timeline-edges|timeline-pictures)$/.test(q.path))).toEqual([]);
+      const writes = mock.requests.filter(q => q.method === "POST" && q.path.endsWith("/changes"));
+      expect(writes).toHaveLength(1);
+      expect(writes[0]!.body).toMatchObject({ timelineEdits: [{ label: "Chart and presenter" }] });
+      expect(writes[0]!.body).not.toHaveProperty("reason");
+      expect(writes[0]!.body).not.toHaveProperty("timelineEdits.0.reason");
     } finally { await c.close(); }
   });
 });
@@ -257,11 +275,10 @@ describe("with an engine that answers out of order", () => {
     // (Only the motion read is slowed: the beside read asks for the screen's text and its cuts at once, and says why it
     // went without from whichever fails first, in the old code too.)
     overlapping(rec => /\/screen-motion$/.test(rec.path) ? 120 : 0, () => false);
-    // Saved third in this file's run, so its change and version ids match the ones the old code gave it.
     mock.state.changes = [];
     const c = await connect();
     try {
-      const r = await call(c, "timeline_propose", { intent: "requested", description: "Framed the chart", reason: "The chart is what he talks about.",
+      const r = await call(c, "timeline_propose", { includeEvidence: true, intent: "requested", description: "Framed the chart", reason: "The chart is what he talks about.",
         ops: [{ op: "updateClip", clipId: "s0", patch: { transform: { x: 0.1, y: 0.05, scale: 1.5 } } }, { op: "updateClip", clipId: "s1", patch: { transform: crop } },
           { op: "updateClip", clipId: "cam", patch: { transform: { ...inset, cropTop: 0.02, cropBottom: 0.25, cropLeft: 0.2, cropRight: 0.2 } } }] });
       const { content } = said(r);
@@ -273,8 +290,8 @@ describe("with an engine that answers out of order", () => {
       const saved = mock.requests.findIndex(q => q.method === "POST" && q.path === "/projects/prj_test/changes");
       expect(saved).toBeGreaterThan(-1);
       expect(mock.requests.slice(saved).filter(isProjectRead)).toEqual([]);
-      // A framing-only save also skips the project read for all-track ripple checks.
-      expect(mock.requests.filter(isProjectRead)).toHaveLength(3);
+      // The same read now covers audio edges, planning, protection and reporting.
+      expect(mock.requests.filter(isProjectRead)).toHaveLength(1);
     } finally { await c.close(); }
   });
 });

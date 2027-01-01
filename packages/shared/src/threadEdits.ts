@@ -2,10 +2,10 @@
  * The edits a thread's applied changes made, each in the clock of the version that saved it. `threadTimeline` places
  * them on the working cut.
  */
-import { commonEditKind, appliedReviewChange, bulkSweepFromOps, bulkSweepOnly, cutKindRow, type BulkSweep, intervalCandidates, isSettled, reading, removedJoins, replacedStretches, reviewCutSummaries, timelineDuration, reviewKindRows, reviewReasons, unplayedRanges, type Change, type Clip, type CutAssessment, type Timeline, type TimeRange } from "@scarlet/timeline";
+import { commonEditKind, appliedReviewChange, bulkSweepFromOps, bulkSweepOnly, cutKindRow, type BulkSweep, intervalCandidates, isSettled, mergeRanges, reading, removedJoins, replacedStretches, reviewCutSummaries, timelineDuration, reviewKindRows, reviewReasons, unplayedRanges, type Change, type Clip, type CutAssessment, type Timeline, type TimeRange } from "@scarlet/timeline";
 import { visualKind, type VisualFile } from "./visualKind.js";
 import type { Thread } from "./threads.js";
-import { classifyEdits, clipMutations, editMarkerIds, editPlacedClips, landedElsewhere, sourceSplits, touchedMarkerIds, type ClipMutations, type EditKind, type FramingChange, type PlacedClip } from "./editKind.js";
+import { classifyEdits, clipMutations, editMarkerIds, editPlacedClips, landedElsewhere, sourceSplits, type ClipMutations, type EditKind, type FramingChange, type PlacedClip } from "./editKind.js";
 import { playsSame } from "./playsSame.js";
 import { groupReviewEdits } from "./reviewGroups.js";
 import { leftOutNear, versionsCut, type CutOut } from "./cutFootage.js";
@@ -25,7 +25,7 @@ export interface ThreadEdit extends EditRef {
   /** Explicitly related saves are one decision. A linked to-do still has its own Add target. */
   decision?: { members: EditRef[]; todo?: EditRef & { label: string; text: string; range: TimeRange } };
   /** Disjoint parts of one review row, in the same clock as its range. A removed passage occupies only its join. */
-  affected?: Array<TimeRange & { kind?: EditKind; removedSeconds?: number; changeId?: string }>;
+  affected?: Array<TimeRange & { kind?: EditKind; removedSeconds?: number; changeId?: string; split?: true }>;
   label: string;
   range: TimeRange;
   /** Timeline position of a removal, inside its playable context. */
@@ -763,6 +763,7 @@ export function* savedEditSteps(thread: Pick<Thread, "changes"> & Partial<Pick<T
     const saved = (rawNamed || unnamed) && !rippled && read ? { before: read(change.fromVersion), after: read(change.toVersion) } : undefined;
     const sides = saved?.before && saved.after ? { before: saved.before, after: saved.after } : undefined;
     const named = collapsedSweepNamed(change, rawNamed, sides, projectChanges ?? thread.changes);
+    const savedRanges = named && change.ranges.length ? mergeRanges(change.ranges, NAMED_SLACK) : undefined;
     const beforeDur = sides ? timelineDuration(sides.before) : 0;
     const afterDur = sides ? timelineDuration(sides.after) : 0;
     const builtExcerpt = !!rawBuilt && !!sides && isExcerptRebuild(change, beforeDur, afterDur, rawBuilt.joins, named);
@@ -900,6 +901,13 @@ export function* savedEditSteps(thread: Pick<Thread, "changes"> & Partial<Pick<T
         edit.versionsTook = multiple.map(({ removed }) => ({ version: beforeVersion, removed }));
       }
       else if (rawNamed && named !== rawNamed) edit.affected = rawNamed.map(part => ({ ...part.range, kind: part.kind ?? kind }));
+      else if (savedRanges && !trimmed && !joined && !edit.beforeCut && !marked[spot] && range.end > range.start) {
+        const touched = savedRanges.flatMap(part => {
+          const start = Math.max(range.start, part.start), end = Math.min(range.end, part.end);
+          return end > start + 1e-6 ? [{ start, end, ...(kind && { kind }), split: true as const }] : [];
+        });
+        if (touched.length > 1) edit.affected = touched;
+      }
       const inside = trimmed ? cuts?.filter(({ range: { start } }) => start >= range.start - NAMED_SLACK && start <= range.end + NAMED_SLACK) : undefined;
       // It isn't a cut, but one made of it later is to have what this one took out of it too.
       if (inside?.length) edit.versionsTook = inside.map(({ removed }) => ({ version: beforeVersion, removed }));
@@ -915,9 +923,14 @@ export function* savedEditSteps(thread: Pick<Thread, "changes"> & Partial<Pick<T
           edit.markerIds = markerIds;
           for (const id of markerIds) coveredMarkerIds.add(id);
         }
-        const todo = edit.check ?? classified.asks[spot];
-        if (todo) edit.todo = todo;
-        if (!edit.check && todo && !classified.restated[spot]) edit.markerSays = todo;
+        if (classified.reviewMoments?.has(spot) && edit.check) {
+          // A requested moment has a marker to follow the footage, but nothing to add.
+          edit.onlyCheck = true;
+        } else {
+          const todo = edit.check ?? classified.asks[spot];
+          if (todo) edit.todo = todo;
+          if (!edit.check && todo && !classified.restated[spot]) edit.markerSays = todo;
+        }
       } else if (!edit.beforeCut) {
         const placedClips = placedClipsBySpot?.[spot];
         if (placedClips?.length) {
@@ -1075,10 +1088,57 @@ export function* savedEditSteps(thread: Pick<Thread, "changes"> & Partial<Pick<T
 }
 
 /**
+ * Marker IDs superseded by `other`'s ops: re-added, removed, resolved, changed away from a to-do, or taken over by a
+ * marker edit of its own. Ripple-only `updateMarker` ops beside an unrelated cut keep the open to-do listed.
+ */
+function supersededMarkerIds(other: Change, active: ReadonlySet<string>, read?: (version: string) => Timeline | undefined): string[] {
+  const ids = new Set<string>();
+  const openUpdated = new Map<string, TimeRange | undefined>();
+  for (const op of (other.ops ?? []) as Array<{ op?: string; markerId?: unknown; marker?: { id?: unknown }; patch?: Record<string, unknown> }>) {
+    if (op.op === "addMarker" && typeof op.marker?.id === "string" && active.has(op.marker.id)) {
+      ids.add(op.marker.id);
+    } else if (op.op === "removeMarker" && typeof op.markerId === "string" && active.has(op.markerId)) {
+      ids.add(op.markerId);
+    } else if (op.op === "updateMarker" && typeof op.markerId === "string" && active.has(op.markerId)) {
+      const patch = op.patch;
+      if (patch?.resolved === true || (patch?.kind !== undefined && patch.kind !== "todo")) ids.add(op.markerId);
+      else if (typeof patch?.time === "number") openUpdated.set(op.markerId, { start: patch.time, end: typeof patch.end === "number" && patch.end > patch.time ? patch.end : patch.time });
+      else openUpdated.set(op.markerId, openUpdated.get(op.markerId));
+    }
+  }
+  if (openUpdated.size) {
+    const named = namedTimelineEdits(other);
+    const own = readAsMade(other, !!named);
+    const applied = own ? other : appliedReviewChange(other);
+    const ranges = named ? named.map(e => e.range) : applied.ranges;
+    if (ranges.length) {
+      const clocks = read
+        ? { before: read(own ? other.fromVersion : other.appliedOnto ?? other.fromVersion), after: read(own ? other.toVersion : other.appliedVersion ?? other.toVersion) }
+        : {};
+      const classified = classifyEdits(other, ranges, clocks);
+      if (classified.markers.some(Boolean)) {
+        const markerIds = editMarkerIds(other, ranges, clocks);
+        for (let i = 0; i < ranges.length; i++) {
+          const spotRange = ranges[i]!;
+          if (!classified.markers[i] || named?.[i]?.kind === "cut") continue;
+          for (const id of markerIds[i] ?? []) {
+            if (!openUpdated.has(id)) continue;
+            const at = openUpdated.get(id);
+            if (!at || (at.end >= spotRange.start - NAMED_SLACK && at.start <= spotRange.end + NAMED_SLACK)) ids.add(id);
+          }
+        }
+      }
+    }
+  }
+  return [...ids];
+}
+
+/**
  * Drop edits that a later visible approved change on the working cut has superseded:
  * - Any edit explicitly replaced (`replaces`) by an active change outside this thread.
- * - Any marker edit whose marker(s) were all updated, resolved, or removed by a strictly later active change
- *   (even when that change did not pass `replaces`, such as updating B-roll To-dos from a follow-up request).
+ * - Any marker edit whose marker(s) were all removed, resolved, changed away from a to-do, or taken over by a
+ *   marker edit of a strictly later active change (even without `replaces`, such as updating B-roll To-dos from a
+ *   follow-up request). Ripple-only time shifts beside an unrelated cut leave open to-dos alone.
  * - Any clip-placement edit whose placed clip(s) were all removed, disabled, or switched to a different media file
  *   by strictly later active changes (even without `replaces`, such as a follow-up replacing a graphic or B-roll clip).
  */
@@ -1109,6 +1169,7 @@ export function* filterSupersededEditSteps(
   const replacedByOutside = new Map<string, Change[]>();
   const markerTouches: Array<{ change: Change; ids: string[] }> = [];
   const mutationsByChange = new Map<string, ClipMutations>();
+  const activeMarkerIds = new Set(edits.flatMap(e => !e.rejected && e.marker && e.markerIds?.length ? e.markerIds : []));
   const markerOrigins = [...new Set(edits.flatMap(e => !e.rejected && e.marker && e.markerIds?.length ? [changeById.get(e.changeId)] : []).filter((c): c is Change => !!c))];
   const clipOrigins = [...new Set(edits.flatMap(e => !e.rejected && e.placedClips?.length ? [changeById.get(e.changeId)] : []).filter((c): c is Change => !!c))];
   const afterAny = (other: Change, origins: Change[]) => origins.some(origin => other.id !== origin.id && isAfter(other, origin));
@@ -1125,7 +1186,9 @@ export function* filterSupersededEditSteps(
         }
       }
     }
-    const ids = touchedMarkerIds(other);
+    const ids = activeMarkerIds.size && afterAny(other, markerOrigins) && other.ops?.length
+      ? supersededMarkerIds(other, activeMarkerIds, read)
+      : [];
     if (read && !other.ops?.length && afterAny(other, markerOrigins)) {
       // A snapshot can finish a to-do without a removeMarker or updateMarker operation.
       // Rippled marker times alone don't finish it.

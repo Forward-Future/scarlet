@@ -68,7 +68,7 @@ it("matches reopened totals when a live hand-off reports separately and breaks d
     totalTokens: 70, inputTokens: 24, outputTokens: 0, cacheReadTokens: 46, cacheWriteTokens: 0, estimatedApiCostUsd: 0.625,
     items: [
       { key: "hearing", label: "Hearing", description: "Audio helper listening to clips", runs: 5, totalTokens: 35, inputTokens: 9, outputTokens: 0, cacheReadTokens: 26, cacheWriteTokens: 0, estimatedApiCostUsd: 0.3 },
-      { key: "final_review", label: "Final review", description: "Automatic review after an edit", runs: 1, totalTokens: 25, inputTokens: 5, outputTokens: 0, cacheReadTokens: 20, cacheWriteTokens: 0, estimatedApiCostUsd: 0.2 },
+      { key: "final_review", label: "Final review", description: "Independent review requested by you or the editing model", runs: 1, totalTokens: 25, inputTokens: 5, outputTokens: 0, cacheReadTokens: 20, cacheWriteTokens: 0, estimatedApiCostUsd: 0.2 },
       { key: "other", label: "Unclassified", description: "Earlier or removed background tasks", runs: 1, totalTokens: 10, inputTokens: 10, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, estimatedApiCostUsd: 0.125 },
     ],
   });

@@ -77,13 +77,14 @@ export const IPHONE_STILL_RGB_FILTER = `lutrgb=r='${IPHONE_TO_SRGB}':g='${IPHONE
 /**
  * Convert an iPhone HLG clip's SDR movie codes (encoded for Apple's 1/1.96 HDTV video profile) to sRGB for still
  * images (PNG/JPEG frames, thumbnails and inspection sheets), which viewers and colour readers decode as sRGB.
+ * `when` names the pictures to convert among those that pass, for a sheet with other footage on it too.
  */
-export function stillLookFilters(look?: SdrLook): string[] {
+export function stillLookFilters(look?: SdrLook, when?: string): string[] {
   if (look !== "iphone") return [];
   return [
     "scale=in_color_matrix=bt709:out_range=pc",
     "format=gbrp16le|gbrap16le",
-    IPHONE_STILL_RGB_FILTER,
+    when ? `${IPHONE_STILL_RGB_FILTER}:enable='${when}'` : IPHONE_STILL_RGB_FILTER,
     "scale=out_color_matrix=bt709:out_range=tv",
     "format=yuv420p|yuva420p",
     "setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709",

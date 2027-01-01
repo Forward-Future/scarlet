@@ -16,7 +16,7 @@ import { waitFor } from "../events.js";
 import { taskCapabilities, areaAt, wholePicture } from "@scarlet/shared";
 import { atomicWriteFile, errorMessage, rememberLast } from "../util.js";
 import { clip, humanDuration } from "../logText.js";
-import { FINISHED_TASK, areaCheckSaved, createTask } from "./tasks.js";
+import { FINISHED_TASK, areaCheckSaved, createTask, limitedNow } from "./tasks.js";
 import { requireActiveAttempt, requireWritableTask } from "./taskAttempt.js";
 import { pictureChanges } from "./pictureCuts.js";
 import { reviewPendingAreas } from "./screenAreaReview.js";
@@ -272,6 +272,8 @@ export async function askAreas(ctx: Ctx, media: VideoMedia, opts: { seconds: num
     }
   };
   const start = (seconds: number[], most: number) => {
+    // The save goes ahead and reports what no area covers, as when a look goes unanswered.
+    if (limitedNow(ctx, asker.agent, asker.model)) return;
     const allWhole = state.areas.length >= 2 && state.areas.every(a => wholePicture(a.area));
     let started = 0;
     for (const second of seconds) {

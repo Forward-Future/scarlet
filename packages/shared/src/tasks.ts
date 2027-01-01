@@ -64,7 +64,7 @@ export const TaskKind = z.enum([
   "listen_check", // hear one passage of a recording and say what it heard, for a request whose model can't hear; started by its `listen` call
   "image_generate", // generate or edit an image through the harness's built-in image generator for a request; started by its `image_generate` call
   "instruction_check", // verify spoken editing directions against the finished playback
-  "watch_review_check", // verify issues spotted during edit watch-throughs were either fixed on head or surfaced in Needs review
+  "watch_review_check", // a read-only second opinion on a saved version
   "layer_check", // say which parts of the video a request changes, so requests that change different ones run at once
   "layout_check", // say where a finished edit should have something else on picture, by the editor's words, skills and style; started before a full edit's final review
   "hand_off", // do one kind of work for a request with the model the editor chose for it in Task models; started by its `hand_off` call, its edits join that request
@@ -101,7 +101,7 @@ export const TaskAttachment = z.object({
 });
 export type TaskAttachment = z.infer<typeof TaskAttachment>;
 
-/** The most closing-check findings a request keeps for its final review. */
+/** The most outstanding measurements kept for a requested review. */
 export const CLOSING_LEFTOVERS_MOST = 80;
 /**
  * One thing a pass's closing check found that the pass neither changed nor kept, where it plays on the version the
@@ -210,12 +210,18 @@ export const Task = z.object({
       recheckingInstructions: z.literal(true).optional(),
       /** Completed edit watch-through task ids reviewed by a watch_review_check. */
       watchCheckIds: z.array(Id).optional(),
+      /** The latest editor answer when this independent review was requested. */
+      reviewAnswerId: Id.optional(),
       /** One fresh look if the edit moved during the watch review check. */
       recheckingWatchReview: z.literal(true).optional(),
       /** Pre-seeded demo request in the built-in sample project, not sent by the editor. */
       sample: z.literal(true).optional(),
-      /** A watch_review_check that is the request's final review: it watches and hears what the request changed, not only what watch-throughs found. */
+      /** Include context for the saved edit, even without prior watch-throughs. */
       finalReview: z.literal(true).optional(),
+      /** A new editor import may supply a file this request was waiting for. */
+      mediaFollowUp: z.object({ mediaIds: z.array(Id), markerIds: z.array(Id) }).optional(),
+      /** Editor toggled double-check on before sending this edit so Scarlet queues a final check once it finishes. */
+      doubleCheck: z.literal(true).optional(),
       /** The completed request placed supporting pictures on the reviewed timeline. A repair of what this check finds has its pictures looked at again. */
       pictureReview: z.literal(true).optional(),
       /** One editing pass for a completed final review. Observations are on the reviewed version, never cut edges. */
@@ -246,6 +252,8 @@ export const Task = z.object({
       layers: z.array(EditLayer).max(5).optional(),
       /** The frame an area_check task looks at: a recording and a source second. */
       areaCheck: z.object({ mediaId: Id, at: Seconds }).optional(),
+      /** Picture and sound inputs of the requested passage when the helper was asked about an edit. */
+      playbackKey: z.string().optional(),
       /**
        * The passage a listen_check task hears, and what the request that asked wants to know of it: a recording in its own
        * seconds (`mediaId`), the edit as the viewer hears it in timeline seconds (`version`), or a Learn reference video.
@@ -321,6 +329,7 @@ export const Task = z.object({
   hostId: Id.nullable().default(null),
   /** The claiming host's inputs for this attempt, shared by its prompt and tools. */
   inputModalities: ModelOptions.shape.inputModalities,
+  outputModalities: ModelOptions.shape.outputModalities,
   /** Preserve the host's default for this attempt without changing what the editor selected. */
   hostDefaultModel: z.string().optional(),
   /** The effort the model ran this attempt at when the request named none. The request itself still names none. */
@@ -350,7 +359,7 @@ export const Task = z.object({
     remaining: z.number().int().nonnegative().optional(),
     /** Every audible passage in scope was checked and there were no repeats or joins to review. */
     noFindings: z.boolean().optional(),
-    /** What the check found that the pass neither changed nor kept, each where it plays on `version`: the final review hears each one. */
+    /** What the check found that the pass neither changed nor kept, each where it plays on `version`: available to a reviewer on request. */
     left: z.array(ClosingLeftover).max(CLOSING_LEFTOVERS_MOST).optional(),
     /** For a run that hears: the joins the check read that the run never heard the edit play. */
     notHeard: z.number().int().nonnegative().optional(),
@@ -369,7 +378,11 @@ export const Task = z.object({
    * The editor's model has finished, but these delegated edits are still saving against this request. With none, a
    * repair waits for what the request's other checks find (`checksAtWork`).
    */
-  pendingHandOffs: z.object({ ids: z.array(Id), summary: z.string().optional(), promptSuggestion: PromptSuggestion.optional() }).optional(),
+  pendingHandOffs: z.object({
+    ids: z.array(Id), summary: z.string().optional(), promptSuggestion: PromptSuggestion.optional(),
+    /** Start of the current stretch with at least one delegate working after the main claim ended. */
+    workingSince: z.string().datetime().optional(),
+  }).optional(),
   /** Those delegated edits have ended, and the editor's model hasn't heard it yet: its session carries on with that. */
   endedHandOffs: z.array(Id).min(1).optional(),
   /** This hand-off has ended, and the model that asked for it was told how. */
@@ -448,6 +461,10 @@ export const Task = z.object({
   steers: z.array(z.object({ taskId: Id, text: z.string(), at: z.string().datetime() })).optional(),
   /** The CLI session that asked the pending question; the host resumes it with the answer. */
   session: z.object({ agent: AgentId, id: z.string().min(1) }).optional(),
+  /** The host whose local files hold `session`; while online and idle, it gets first refusal when resuming. */
+  sessionHostId: z.string().min(1).optional(),
+  /** While before this timestamp, other hosts hold off claiming a queued task so `sessionHostId` can reclaim its session. */
+  sessionHoldUntil: z.string().datetime().optional(),
   /**
    * This attempt's CLI session carries on in the attempt that resumes it (`retryTaskId`), as after a quit or a pause of
    * the project's editing. The host keeps the session's files when the run ends; a run the editor stopped has none.
@@ -496,6 +513,11 @@ export const Task = z.object({
   finishedAt: z.string().datetime().optional(),
 });
 export type Task = z.infer<typeof Task>;
+
+/** A parked request keeps its original claim timestamp, but only delegated work can advance its clock. */
+export function taskWorkStart(task: Task) {
+  return task.pendingHandOffs ? task.pendingHandOffs.workingSince : task.startedAt;
+}
 
 export function taskCapabilities(task: Pick<Task, "agent" | "model" | "hostDefaultModel" | "inputModalities"> | undefined, override?: string) {
   return agentCapabilities(task?.agent, override, task?.model ?? task?.hostDefaultModel, task?.inputModalities);
@@ -590,19 +612,28 @@ export function savedLearningIds(task: Pick<Task, "kind" | "context">): string[]
   return task.context.learningIds ?? (task.context.learningId ? [task.context.learningId] : []);
 }
 
-/** A request to revise a skill. It isn't about the project it runs in. */
+/** Reserved project id for library-wide tasks (skills, styles, Learn) that belong to no video project. */
+export const LIBRARY_PROJECT_ID = "library";
+
+/** A request to revise a skill. It isn't about a video project. */
 export function isSkillEdit(task: Pick<Task, "kind">): boolean {
   return task.kind === "skill_edit";
 }
 
-/** A request to design or revise a style guide. It isn't about the project it runs in. */
+/** A request to design or revise a style guide. It isn't about a video project. */
 export function isStyleGuideEdit(task: Pick<Task, "kind">): boolean {
   return task.kind === "style_guide_edit";
 }
 
-/** A request to study reference videos in Learn mode. It isn't about the project it runs in. */
+/** A request to study reference videos in Learn mode. It isn't about a video project. */
 export function isLearnFromVideo(task: Pick<Task, "kind">): boolean {
   return task.kind === "learn_from_video";
+}
+
+/** A task scoped to the library rather than a project, including Learn watch/listen helpers it spawns. */
+export function isLibraryTask(task: Pick<Task, "kind" | "context">): boolean {
+  return isSkillEdit(task) || isStyleGuideEdit(task) || isLearnFromVideo(task)
+    || (isListenCheck(task) && Boolean(task.context.listenCheck?.learnSessionId || task.context.watchCheck?.learnSessionId));
 }
 
 /** The check that reads a request for a standing rule. It runs beside the request and edits nothing. */
@@ -618,6 +649,11 @@ export function isAreaCheck(task: Pick<Task, "kind">): boolean {
 /** A run that hears one passage for a request whose own model can't hear, and says what it heard. */
 export function isListenCheck(task: Pick<Task, "kind">): boolean {
   return task.kind === "listen_check";
+}
+
+/** A read-only second-opinion check watching and listening to the saved video for a request. */
+export function isWatchReviewCheck(task: Pick<Task, "kind">): boolean {
+  return task.kind === "watch_review_check";
 }
 
 /** A run that generates or edits an image for a request through the configured image-generation harness. */
@@ -712,7 +748,7 @@ export const CreateTaskRequest = z.object({
   serviceTier: AgentOptionId.optional(),
   instruction: z.string().min(1),
   voiceTranscript: z.string().optional(),
-  context: Task.shape.context.removeDefault().omit({ dialogueOperation: true, dialogueRange: true, layers: true, pictureReview: true, reviewRepair: true, projectChoiceAtDispatch: true }).optional(),
+  context: Task.shape.context.removeDefault().omit({ mediaFollowUp: true, dialogueOperation: true, dialogueRange: true, layers: true, pictureReview: true, reviewRepair: true, projectChoiceAtDispatch: true, playbackKey: true }).optional(),
 });
 export type CreateTaskRequest = z.infer<typeof CreateTaskRequest>;
 

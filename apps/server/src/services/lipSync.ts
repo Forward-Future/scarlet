@@ -16,6 +16,7 @@ import { editorFirst } from "./editorFirst.js";
 import { faceSamples, type FaceSample } from "./faces.js";
 import { r3, readingIdentity, type VideoMedia } from "./pictureReading.js";
 import { pictureLane, readingDecoder } from "./pictureWork.js";
+import { fromSameRecording, namesItsPictures } from "./sameRecording.js";
 
 /** Bump when the measurement changes. Kept stretches are measured again. */
 const LIP_SYNC_VERSION = 5;
@@ -178,7 +179,7 @@ const MAX_KEPT = 32;
 const STILL_FINDING = "The faces in this stretch are still being found: ask again.";
 const STILL_MEASURING = "Still being measured: ask again.";
 
-function identity(media: MediaAsset) {
+export function lipSyncIdentity(media: MediaAsset) {
   // A reading against a track the editor chose is that track's. The first track's readings keep their name.
   const heard = heardAudioKey(heardAudio(media));
   return readingIdentity(LIP_SYNC_VERSION, media, MAX_SHIFT, ...heard === null ? [] : [heard]);
@@ -200,13 +201,13 @@ export async function lipSync(ctx: Ctx, media: VideoMedia, range: { from?: numbe
   const fps = media.fps, width = media.width, height = media.height;
   const from = Math.max(0, range.from ?? 0), to = Math.min(duration, range.to ?? duration);
   const path = join(ctx.paths.waveforms(media.projectId), `${media.id}.lip-sync.json`);
-  const fileKey = `${path}\0${identity(media)}`;
+  const fileKey = `${path}\0${lipSyncIdentity(media)}`;
   const kept = await rememberLast(keptFiles, fileKey, keptFiles.get(fileKey) ?? (async (): Promise<Kept> => {
     try {
       const read = JSON.parse(await readFile(path, "utf8")) as Kept;
-      if (read.identity === identity(media) && read.stretches) return read;
+      if (read.identity === lipSyncIdentity(media) && read.stretches) return read;
     } catch { /* Not measured yet. */ }
-    return { identity: identity(media), stretches: {} };
+    return { identity: lipSyncIdentity(media), stretches: {} };
   })(), MAX_KEPT);
   const transcript = media.transcriptId ? ctx.repos?.transcripts?.get(media.transcriptId) : undefined;
   const words = transcript?.segments.flatMap(s => s.words);
@@ -233,6 +234,18 @@ export async function lipSync(ctx: Ctx, media: VideoMedia, range: { from?: numbe
       .finally(() => { if (saving.get(path) === next) saving.delete(path); });
     return next;
   };
+
+  // Which stretches to measure is settled above, from this project alone. The very same ones may be measured in another.
+  const wanted = stretches.map(s => `${s.from}-${s.to}`).filter(key => !kept.stretches[key] && !measuring.has(`${fileKey}\0${key}`));
+  if (wanted.length && namesItsPictures(media)) {
+    const found = await fromSameRecording(ctx, media, "lip-sync", async other => {
+      const read = JSON.parse(await readFile(join(ctx.paths.waveforms(other.projectId), `${other.id}.lip-sync.json`), "utf8")) as Kept;
+      const same = read.identity === lipSyncIdentity(media) ? wanted.flatMap(key => read.stretches[key] ? [[key, read.stretches[key]] as const] : []) : [];
+      return same.length ? same : undefined;
+    });
+    for (const [key, stretch] of found ?? []) kept.stretches[key] ??= stretch;
+    if (found) await save().catch(() => {});
+  }
 
   const measure = (stretch: { from: number; to: number }): Promise<LipSyncStretch> => {
     const key = `${stretch.from}-${stretch.to}`, id = `${fileKey}\0${key}`;

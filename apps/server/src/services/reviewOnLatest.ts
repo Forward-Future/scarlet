@@ -1,5 +1,5 @@
 import { effectKind, isAudibleClip } from "@scarlet/render";
-import { contentHash, cutsLineUp, historyLineage, laidByUndone, mainFootage, putBackPassages, reviewCopy, stableStringify, stillLeftOut, type Effect, type Timeline, type Track } from "@scarlet/timeline";
+import { contentHash, cutsLineUp, historyLineage, laidByUndone, mainFootage, putBackPassages, reviewCopy, stableStringify, stillLeftOut, type Effect, type ReviewMedia, type Timeline, type Track } from "@scarlet/timeline";
 import { finishReview, matchesEdit, type EditRef, type ThreadEdit } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { errorMessage } from "../util.js";
@@ -55,6 +55,8 @@ export function reviewOnLatest(...args: Parameters<typeof reviewOnLatestSteps>):
 export function* reviewOnLatestSteps(ctx: Ctx, projectId: string, head: Timeline, fps: number, edits: ThreadEdit[],
   read: ReadVersion): Generator<void, ThreadEdit[]> {
   if (!head.version || !edits.some(e => e.beforeCut)) return edits;
+  let media: ReviewMedia | undefined;
+  const projectMedia = () => media ??= new Map(ctx.repos.projects.listMedia(projectId).map(m => [m.id, { kind: m.kind, duration: m.duration }]));
   const onLatest: ThreadEdit[] = [], standing = withoutUndoneClips(ctx, projectId, head, read);
   for (const edit of edits) {
     if (!edit.beforeCut || edit.beforeCut.version === head.version) {
@@ -62,10 +64,10 @@ export function* reviewOnLatestSteps(ctx: Ctx, projectId: string, head: Timeline
       continue;
     }
     yield;
-    const version = latestCopy(ctx, projectId, head, fps, edit.beforeCut.version, standing);
+    const version = latestCopy(ctx, projectId, head, fps, edit.beforeCut.version, standing, projectMedia);
     onLatest.push(version && version !== edit.beforeCut.version ? { ...edit, beforeCut: { ...edit.beforeCut, version } } : edit);
   }
-  const shown = yield* putBackStrays(ctx, projectId, head, fps, edits, onLatest, read);
+  const shown = yield* putBackStrays(ctx, projectId, head, fps, edits, onLatest, read, projectMedia);
   return shown.map((edit, i) => {
     const saved = edits[i]!.beforeCut, view = edit.beforeCut;
     // A reconstructed passage can sit at a different time and contain newer overlays. A partial
@@ -111,7 +113,7 @@ const STRAYS_KEEP = 500;
  * line the two up by, and the cut showed as a line with none of its footage (2026-12-03).
  */
 function* putBackStrays(ctx: Ctx, projectId: string, head: Timeline, fps: number, saved: ThreadEdit[], edits: ThreadEdit[],
-  read: ReadVersion): Generator<void, ThreadEdit[]> {
+  read: ReadVersion, projectMedia: () => ReviewMedia): Generator<void, ThreadEdit[]> {
   const at: number[] = [], cuts: PlacedCut[] = [];
   edits.forEach((edit, i) => {
     if (!edit.beforeCut || edit.at === undefined || edit.rejected || edit.beforeCut.version === head.version) return;
@@ -123,7 +125,7 @@ function* putBackStrays(ctx: Ctx, projectId: string, head: Timeline, fps: number
   let found = strays.get(key);
   if (!found) {
     try {
-      found = yield* placeStrays(ctx, projectId, head, fps, cuts, read);
+      found = yield* placeStrays(ctx, projectId, head, fps, cuts, read, projectMedia);
     } catch (err) {
       ctx.log(`[edit] couldn’t put cuts’ footage back on the latest version ${head.version}: ${errorMessage(err)}`);
       found = [];
@@ -138,7 +140,7 @@ function* putBackStrays(ctx: Ctx, projectId: string, head: Timeline, fps: number
 }
 
 function* placeStrays(ctx: Ctx, projectId: string, head: Timeline, fps: number, cuts: PlacedCut[],
-  read: ReadVersion): Generator<void, (BeforeCut | undefined)[]> {
+  read: ReadVersion, projectMedia: () => ReviewMedia): Generator<void, (BeforeCut | undefined)[]> {
   const perVersion = <T>(make: (base: Timeline, head: Timeline, fps: number) => T) => {
     const made = new Map<string, T | undefined>();
     return (version: string) => {
@@ -166,7 +168,7 @@ function* placeStrays(ctx: Ctx, projectId: string, head: Timeline, fps: number, 
   while (left.some(p => p.lost)) {
     const layer: typeof left = [], later: typeof left = [];
     for (const p of left) (layer.some(l => Math.abs(l.at - p.at) <= 1.5 / fps) ? later : layer).push(p);
-    const { timeline, removed } = putBackPassages(head, layer, fps);
+    const { timeline, removed } = putBackPassages(head, layer, fps, projectMedia());
     const version = storeVersion(ctx, projectId, timeline, { parent: head.version!, description: LAID }).version!;
     layer.forEach((p, i) => { if (p.lost) result[p.n] = { version, removed: removed[i]! }; });
     left = later;
@@ -239,13 +241,13 @@ function withLatestSound(base: Timeline, head: Timeline): Timeline | undefined {
   };
 }
 
-function latestCopy(ctx: Ctx, projectId: string, head: Timeline, fps: number, version: string, read: ReadVersion) {
+function latestCopy(ctx: Ctx, projectId: string, head: Timeline, fps: number, version: string, read: ReadVersion, projectMedia: () => ReviewMedia) {
   const key = JSON.stringify([projectId, version, head.version, fps]);
   if (copies.has(key)) return copies.get(key)!;
   let made: string | null = null;
   try {
     const base = read(version);
-    const copy = base && (reviewCopy(base, head, fps, savedOn(ctx, projectId, version, read)) ?? withLatestSound(base, head));
+    const copy = base && (reviewCopy(base, head, fps, savedOn(ctx, projectId, version, read), projectMedia()) ?? withLatestSound(base, head));
     if (copy) made = copy === head ? head.version! : storeVersion(ctx, projectId, copy,
       { parent: head.version!, description: LAID }).version!;
   } catch (err) {

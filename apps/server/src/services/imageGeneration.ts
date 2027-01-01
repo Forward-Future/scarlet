@@ -9,6 +9,7 @@ import {
   isProjectEditTask,
   mediaModelKey,
   parseModelSetting,
+  type AgentHost,
   type AgentId,
   type GenerateImageReferenceInput,
   type GenerateImageRequest,
@@ -50,9 +51,9 @@ function canRequestImageGeneration(task: Task): boolean {
 }
 
 /** The helper configured for image generation when online and enabled, else undefined. */
-export function imageGeneratorFor(ctx: Ctx, task: Task): Listener | undefined {
+export function imageGeneratorFor(ctx: Ctx, task: Task, getHosts?: () => readonly AgentHost[]): Listener | undefined {
   if (!canRequestImageGeneration(task)) return undefined;
-  return mediaHelperFor(ctx, "imageGeneration");
+  return mediaHelperFor(ctx, "imageGeneration", getHosts);
 }
 
 function imageGeneratorUnavailableReason(ctx: Ctx, asker: Task): string {

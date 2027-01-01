@@ -1,10 +1,11 @@
 // Draws colors through a table with a worker, and checks them against the same lookup done here.
 // node packages/render/native/shared/test-look.mjs <worker> [ffmpeg]
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { startWorker } from "./test-worker.mjs";
 
 const worker = resolve(process.argv[2] ?? ""), ffmpeg = process.argv[3] ?? process.env.SCARLET_FFMPEG ?? "ffmpeg";
 const folder = mkdtempSync(join(tmpdir(), "scarlet-look-test-"));
@@ -66,19 +67,7 @@ const image = make("image.png", ["-frames:v", "1"]);
 const graphic = make("graphic.mov", ["-vf", `${yuv},format=yuva444p10le,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709`, "-c:v", "prores_ks", "-profile:v", "4444", "-qscale:v", "1", ...tags]);
 
 // ---- The worker.
-const child = spawn(worker, [], { stdio: ["pipe", "pipe", "inherit"] });
-let waiting = Buffer.alloc(0);
-const stream = child.stdout[Symbol.asyncIterator]();
-async function read(length) {
-  while (waiting.length < length) {
-    const { done, value } = await stream.next();
-    assert(!done, "the worker stopped");
-    waiting = Buffer.concat([waiting, value]);
-  }
-  const part = waiting.subarray(0, length);
-  waiting = waiting.subarray(length);
-  return part;
-}
+const { child, read } = startWorker(worker);
 /** The middle of every block as codes from 0 to 1: Y, U, V of a movie's picture, or R, G, B of a still. */
 async function draw(layers, movie, scale = 1) {
   const w = width * scale, h = height * scale, layer = { time: 0, x: 0, y: 0, w, h, sx: 0, sy: 0, sw: 1, sh: 1, opacity: 1, radius: 0, shadow: false };

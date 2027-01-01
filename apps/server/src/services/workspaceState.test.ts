@@ -261,6 +261,30 @@ describe("workspace state and edit control", () => {
     expect((await remove()).status).toBe(200);
   });
 
+  it("keeps each requested moment in Needs review until the editor marks that one Done", async () => {
+    const { ctx } = workspace;
+    const task = createTask(ctx, { projectId: project.id, kind: "edit", agent: "claude", instruction: "Show me both greetings",
+      createdBy: { type: "human", name: "Editor" }, context: { branch: "main" } });
+    saveTask(ctx, { ...task, state: "running" });
+    const moments = [{ id: "one", time: 0, text: "First greeting" }, { id: "two", time: 11, end: 14, text: "Second greeting" }];
+    const { change } = proposeChange(ctx, editorUser(), project.id, {
+      taskId: task.id, description: "Found the greetings.", intent: "requested", skipRender: true,
+      ops: moments.map(marker => ({ op: "addMarker", marker: { ...marker, kind: "agent" } })),
+      timelineEdits: moments.map(({ time, end, text }) => ({ label: text, check: text, range: { start: time, end: end ?? time } })),
+    });
+    expect(change.state).toBe("approved");
+    saveTask(ctx, { ...ctx.repos.tasks.get(task.id)!, state: "done", summary: "Found the greetings." });
+    const waiting = async () => (await api<WorkspaceStateResponse>("GET",
+      `/projects/${project.id}/workspace-state?section=needs_review`)).json.edits!.items;
+    expect(await waiting()).toMatchObject([
+      { label: "First greeting", at: 0, status: "flagged" },
+      { label: "Second greeting", range: { start: 11, end: 14 }, status: "flagged" },
+    ]);
+    const done = await api("POST", `/projects/${project.id}/kept-edits`, { threadId: task.id, edits: [{ changeId: change.id, spot: 0 }] });
+    expect(done.status).toBe(204);
+    expect(await waiting()).toMatchObject([{ label: "Second greeting" }]);
+  });
+
   it("classifies Needs review, Working, and Done across edits, calls, suggestions, questions, and mixes", async () => {
     const { ctx } = workspace;
     const user = editorUser();
@@ -747,6 +771,56 @@ describe("workspace state and edit control", () => {
     const state = await api<WorkspaceStateResponse>("GET", `/projects/${project.id}/workspace-state`);
     expect(state.json.edits!.items.filter(item => item.status === "rejected")).toHaveLength(2);
     expect(ctx.repos.versions.duration(project.id, response.json.head!)).toBe(30);
+  });
+
+  it("saves no version to keep, unkeep or adjust an edit, and only the ones its own request needs to reject one", async () => {
+    const { ctx } = workspace;
+    const action = (body: object) => api<EditActionResponse>("POST", `/projects/${project.id}/edits/action`, body);
+    const saved = () => ctx.repos.versions.summaries(project.id, null).map(v => v.version);
+    // Each cut but the last was made on a video that has changed since, so its Before would be a version of its own.
+    const [first] = [cut(2, "Check the pause"), cut(8), cut(14)];
+    const { change: louder } = proposeChange(ctx, editorUser(), project.id, {
+      intent: "requested", description: "Louder", autoApprove: true, skipRender: true,
+      ops: [{ op: "addTrack", track: { id: "titles", kind: "caption", name: "Titles", clips: [{ id: "title", kind: "caption", text: "Hello", timelineIn: 17, timelineOut: 20 }] } }],
+      timelineEdits: [{ label: "Title", range: { start: 17, end: 20 } }],
+    });
+
+    const before = saved();
+    expect(await action({ action: "keep", edits: [first] })).toMatchObject({ status: 200, json: { keptCount: 1 } });
+    expect(Change.parse(ctx.repos.changes.get(first.changeId)).kept).toMatchObject([
+      { spot: 0, threadId: first.threadId, automatic: true, label: "Remove pause at 2", check: "Check the pause", place: { version: louder.toVersion, range: { start: 0.5, end: 3.5 } } },
+    ]);
+    expect(await action({ action: "unkeep", edits: [first] })).toMatchObject({ status: 200, json: { unkeptCount: 1 } });
+    expect(saved()).toEqual(before);
+
+    const adjusted = await action({ action: "adjust_edit", changeId: louder.id, spot: 0, nextRange: { start: 17, end: 19 } });
+    expect(adjusted).toMatchObject({ status: 200, json: { outcome: "adjusted" } });
+    expect(saved().filter(v => !before.includes(v))).toEqual([adjusted.json.head]);
+
+    const rejected = await action({ action: "reject_edit", edits: [first] });
+    expect(rejected).toMatchObject({ status: 200, json: { outcome: "rejected" } });
+    // The new video, and the Before of the cut put back: none for the two other requests' cuts.
+    expect(saved().filter(v => !before.includes(v) && v !== adjusted.json.head)).toHaveLength(2);
+  });
+
+  it("finds an edit by the change that made it once another request has revised it", async () => {
+    const { ctx } = workspace;
+    const first = cut(2, "Check the pause");
+    cut(8);
+    const task = editTask("Cut a little more of the pause at 2");
+    saveTask(ctx, { ...task, state: "running" });
+    const { change } = proposeChange(ctx, editorUser(), project.id, {
+      taskId: task.id, intent: "requested", description: task.instruction, autoApprove: true, skipRender: true,
+      ops: [{ op: "rippleDelete", start: 2, end: 3 }],
+      timelineEdits: [{ label: "Longer cut", range: { start: 2, end: 2 }, check: "Check it again", replaces: { changeId: first.changeId, spot: 0 } }],
+    });
+    saveTask(ctx, { ...ctx.repos.tasks.get(task.id)!, state: "done" });
+    const kept = await api<EditActionResponse>("POST", `/projects/${project.id}/edits/action`, {
+      action: "keep", edits: [{ changeId: first.changeId, spot: 0 }],
+    });
+    expect(kept).toMatchObject({ status: 200, json: { keptCount: 1 } });
+    expect(ctx.repos.changes.get(first.changeId)!.kept).toBeUndefined();
+    expect(ctx.repos.changes.get(change.id)!.kept).toMatchObject([{ spot: 0, threadId: task.id, label: "Longer cut" }]);
   });
 
   it("rejects a section with more edits than a moment has", async () => {

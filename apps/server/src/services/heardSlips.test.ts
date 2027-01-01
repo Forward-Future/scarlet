@@ -9,7 +9,6 @@ import { localUser } from "../auth.js";
 import { proposeChange, submitDialogueCuts } from "./changes.js";
 import { heardSlips, passagesOver, slipsIn, writtenWords, type PlayedWord } from "./heardSlips.js";
 import * as machine from "./machine.js";
-import { saveAsRequest } from "./taskModels.js";
 import { claimTask } from "./taskQueue.js";
 import { taskPrompt } from "./taskPrompts.js";
 import { appendTaskEvent, completeTask, createTask } from "./tasks.js";
@@ -257,37 +256,58 @@ describe("the finished edit, written down by ear", () => {
     expect(we.start - told.end).toBeLessThan(.2);
   });
 
-  it("leaves a small edit, a repair and a request for the visuals unheard", async () => {
-    const { ctx } = app;
-    const cut = pass();
-    completeTask(ctx, cut, { state: "done" });
-    const small = createTask(ctx, { projectId, kind: "edit", agent: "gemini", instruction: "Cut “today”", createdBy: human });
-    claimTask(ctx, host(), small.id);
-    submitDialogueCuts(ctx, localUser(ctx), projectId, { taskId: small.id, fromVersion: head().version, description: "Cut a word", cuts: [{ start: 2, end: 2.5, review: false, kind: "filler", reason: "Asked for." }] });
-    expect(await hear(small, 0)).toEqual({ slips: [] });
-    const visuals = createTask(ctx, { projectId, kind: "hand_off", agent: "gemini", instruction: "Add the graphics", state: "running", createdBy: human,
-      context: { checksTaskId: cut.id, handOff: { typeId: "visuals", name: "Visual pass", brief: "Add the graphics" } } });
-    expect(await hear(visuals, 0)).toEqual({ slips: [] });
+  it("honors an explicit request without inferring its scope from prior cuts", async () => {
+    const task = pass("edit", "Edit the interview");
+    expect(await hear(task)).toEqual({ slips: [] });
+    expect(listens()).toHaveLength(0);
+    expect((await hear(task, 0)).unheard).toMatchObject({ passages: 1 });
+    expect(listens()).toHaveLength(1);
+  });
+
+  it("keeps a selection local, including when the work is handed off", async () => {
+    const lead = pass("edit", "Tighten this", { markedRange: { start: 1, end: 5 } });
+    const cutter = createTask(app.ctx, { projectId, kind: "hand_off", agent: "gemini", instruction: "Cut the dialogue", state: "running", createdBy: human,
+      context: { checksTaskId: lead.id, handOff: { typeId: "dialogue", name: "Dialogue", brief: "Cut the dialogue" } } });
+    for (const task of [lead, cutter]) {
+      expect((await hear(task, 0)).unheard).toMatchObject({ passages: 1, reason: expect.stringContaining("selected passage") });
+    }
     expect(listens()).toHaveLength(0);
   });
 
-  it("hears the edit for the model a request handed its dialogue to", async () => {
-    const { ctx } = app;
+  it("shares a requested check with the dialogue hand-off", async () => {
     const lead = pass("edit", "Edit the interview");
-    const cutter = createTask(ctx, { projectId, kind: "hand_off", agent: "gemini", instruction: "Cut the dialogue", state: "running", createdBy: human,
+    const cutter = createTask(app.ctx, { projectId, kind: "hand_off", agent: "gemini", instruction: "Cut the dialogue", state: "running", createdBy: human,
       context: { checksTaskId: lead.id, handOff: { typeId: "dialogue", name: "Dialogue", brief: "Cut the dialogue" } } });
-    expect(await hear(cutter, 0)).toEqual({ slips: [] });
-    // Its cuts are saved as the request's own, as the app files them.
-    saveAsRequest(ctx, cutter.id, taskId => submitDialogueCuts(ctx, localUser(ctx), projectId, { taskId, fromVersion: head().version, description: "Cut a word",
-      cuts: [{ start: 2, end: 2.5, review: false, kind: "filler", reason: "Asked for." }] }));
     expect((await hear(cutter, 0)).unheard).toMatchObject({ passages: 1 });
+    write(heard);
+    expect((await hear(lead, 0)).slips).toHaveLength(2);
     expect(listens()).toHaveLength(1);
+  });
+
+  it("doesn't count a word cut in two where a listener that takes sound in a tool's result got its next few seconds", async () => {
+    const task = pass();
+    app.ctx.repos.hosts.put({ ...host(), agents: [{ id: "openrouter", installed: true, loggedIn: true, model: "sample/model-hears", models: ["sample/model-hears"],
+      modelOptions: { "sample/model-hears": { efforts: [], speeds: [], inputModalities: ["text", "image", "audio"] } } }] });
+    await hear(task, 0);
+    const [run] = listens();
+    expect(run).toMatchObject({ agent: "openrouter", state: "queued" });
+    claimTask(app.ctx, app.ctx.repos.hosts.get("mac")!, run!.id);
+    const claimed = app.ctx.repos.tasks.get(run!.id)!, { version, from, to } = claimed.context.listenCheck!;
+    // The seams are the prompt's own: where one part it is told to play ends and the next begins.
+    const seams = [...taskPrompt(app.ctx, claimed).instruction.matchAll(/`to` ([\d.]+)/g)].map(m => +m[1]!).filter(t => t < to);
+    expect(seams[0]).toBe(8);
+    const split = words.findIndex(w => w.start <= 8 && w.end >= 8);
+    const text = words.map((w, i) => i === split ? `${w.text.slice(0, 1)}— ${w.text}` : w.text).join(" ").replace("All the", "All— the");
+    appendTaskEvent(app.ctx, claimed, { type: "log", text: "", data: { kind: "helper_delivery", version, from, to, audio: true } });
+    completeTask(app.ctx, app.ctx.repos.tasks.get(run!.id)!, { state: "done", summary: `HEARD\n${text}` });
+    // The false start is still listed: only what the parts themselves cut is left out.
+    expect((await hear(task, 0)).slips.map(s => s.token)).toEqual(["all"]);
   });
 
   it("starts nothing when the editor turned listening off", async () => {
     const task = pass();
     app.ctx.repos.settings.update({ listening: "off" });
-    expect(await hear(task, 5)).toEqual({ slips: [] });
+    expect((await hear(task, 5)).unheard).toEqual({ passages: 1, reason: "The editor turned listening off." });
     expect(listens()).toHaveLength(0);
   });
 

@@ -13,7 +13,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use sha2::{Digest, Sha256};
+use ring::digest;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_updater::{OnBeforeRequest, Update, Updater, UpdaterExt};
 
@@ -321,7 +321,7 @@ struct Package {
 }
 
 fn sha256(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    digest::digest(&digest::SHA256, bytes).as_ref().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn keep(bytes: &[u8]) -> Result<Arc<Package>, String> {
@@ -800,6 +800,18 @@ mod tests {
         assert!(!LinuxPackageManager::Dnf.matches_magic(b"!<arch>\ndebian-binary\n"));
     }
 
+    /// Ubuntu's install script compares this with what `sha256sum` prints, so its form matters as much as its value.
+    #[test]
+    fn a_releases_fingerprint_is_the_one_every_other_sha256_gives() {
+        use sha2::Digest;
+        assert_eq!(sha256(b""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        assert_eq!(sha256(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        let bytes: Vec<u8> = (0..300_007u32).map(|n| ((n * 31) >> 3) as u8).collect();
+        for length in [1, 55, 56, 63, 64, 65, 4096, bytes.len()] {
+            assert_eq!(sha256(&bytes[..length]), format!("{:x}", sha2::Sha256::digest(&bytes[..length])), "{length} bytes");
+        }
+    }
+
     #[test]
     fn a_release_changed_after_it_was_checked_is_not_installed() {
         let package = keep(b"the release").unwrap();
@@ -886,6 +898,22 @@ mod tests {
         let expanded = command.split('`').nth(1).unwrap().replace("$$", "$").replace("${MAINBINARYNAME}", "scarlet-desktop")
             .replace("\"$1\"", r#""C:\Windows\Sysnative\WindowsPowerShell\v1.0\powershell.exe""#);
         assert!(expanded.len() < 1000, "{} characters", expanded.len());
+    }
+
+    #[test]
+    fn windows_installer_clears_every_program_it_copies_last() {
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let hooks = std::fs::read_to_string(manifest_dir.join("windows/hooks.nsh")).unwrap();
+        let config: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(manifest_dir.join("tauri.windows.conf.json")).unwrap(),
+        ).unwrap();
+        for program in config["bundle"]["externalBin"].as_array().unwrap() {
+            let name = program.as_str().unwrap().rsplit('/').next().unwrap();
+            assert!(hooks.contains(&format!("!insertmacro _ScarletClearProgram \"{name}.exe\"")), "{name}");
+        }
+        // Cleared once its own copies have stopped, and before the installer copies anything.
+        let install = hooks.split("!macro NSIS_HOOK_PREINSTALL").nth(1).unwrap().split("!macroend").next().unwrap();
+        assert!(install.find("_ScarletStopInstallDirProcesses").unwrap() < install.find("_ScarletClearPrograms").unwrap());
     }
 
     #[test]

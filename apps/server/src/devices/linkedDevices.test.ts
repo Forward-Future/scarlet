@@ -1,11 +1,12 @@
 import { seedSkillList } from "../services/skillSeed.js";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { execFileSync } from "node:child_process";
 import { appendFile, chmod, mkdir, mkdtemp, open, realpath, readdir, readFile, rename, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
 import { Agent, createServer, request as httpRequest, type IncomingMessage, type RequestOptions, type Server } from "node:http";
 import { connect, type AddressInfo, type Socket } from "node:net";
 import { tmpdir } from "node:os";
+import { createGunzip, gunzipSync } from "node:zlib";
 import { basename, dirname, join } from "node:path";
 import { serve } from "@hono/node-server";
 import { AgentId, DEFAULT_TASK_MODELS, Render, REVIEW_TASK_ID, ScarletClient, StyleGuideColorLook, TASK_HEADER, TASK_MODELS_MAX, taskModelRevision, UsageResponse, type ComputerKind, type FileSend, type ProjectMove } from "@scarlet/shared";
@@ -23,11 +24,13 @@ import { attachWebSocket } from "../ws.js";
 import { AppUpdates } from "./appUpdates.js";
 import { DeviceLinks, jsonRequest } from "./links.js";
 import { digest } from "./files.js";
+import type { HeldAnswers } from "./heldAnswers.js";
 import { ProjectMoves } from "./moves.js";
+import { PACKED_HEADER } from "./transport.js";
 import * as fingerprints from "./fileFingerprints.js";
 import { fileUpload, FileSends } from "./sends.js";
 import { chassisKind, macBatteryIsBuiltIn, onBattery, runsOnBattery } from "./computerKind.js";
-import { Hello, readReply } from "./transport.js";
+import { Hello, HELD_HEADER, PACK_HEADER, readReply, UNPACKED_HEADER } from "./transport.js";
 import type { LinkNet, NetFactory, NetOptions, NetStatus } from "./net.js";
 import { importLut, listLuts } from "../services/luts.js";
 import { importTransitionPack, listTransitionPacks } from "../services/transitions.js";
@@ -36,7 +39,7 @@ import { outOfDiskError } from "../services/diskSpace.js";
 import * as driveAuth from "../services/googleDriveAuth.js";
 import * as graphicArchive from "../services/graphicArchive.js";
 import { mendSummaries } from "../services/skills.js";
-import { claimTask } from "../services/taskQueue.js";
+import { claimTask, noHostCanRun } from "../services/taskQueue.js";
 import { createTask } from "../services/tasks.js";
 import { storeVersion } from "../services/timeline.js";
 import { purgeTrash } from "../services/trash.js";
@@ -135,7 +138,14 @@ class Computer implements LinkNet {
     const [host,forward]=this.options.forward.split(":") as [string,string];
     const tag={"x-scarlet-net":this.options.token,"x-scarlet-computer":caller};
     const server=createServer((req,res)=>{
-      const up=httpRequest({host,port:+forward,method:req.method,path:req.url,agent:false,headers:{...req.headers,...tag}},r=>{res.writeHead(r.statusCode!,r.headers);r.pipe(res);});
+      // As Go's transport does: it asks for gzip when the caller didn't name an encoding, and undoes it before passing the answer on.
+      const gzips=!req.headers["accept-encoding"]&&!req.headers.range&&req.method!=="HEAD";
+      const up=httpRequest({host,port:+forward,method:req.method,path:req.url,agent:false,headers:{...req.headers,...gzips&&{"accept-encoding":"gzip"},...tag}},r=>{
+        const headers={...r.headers};
+        if (!gzips||headers["content-encoding"]!=="gzip") { res.writeHead(r.statusCode!,headers);r.pipe(res);return; }
+        delete headers["content-encoding"]; delete headers["content-length"];
+        res.writeHead(r.statusCode!,headers);r.pipe(createGunzip()).pipe(res);
+      });
       up.on("error",()=>res.destroy()); req.pipe(up);
       // As Go's ReverseProxy does: a caller that goes away ends the request it was making.
       res.on("close",()=>{ if (!res.writableFinished) up.destroy(); });
@@ -603,6 +613,62 @@ it("keeps Connectors private from another account even after both computers appr
   expect((await driveRequest(proxy, editor, "/search", {})).status).toBe(403);
   expect((await fromOther(drivePath + "/projects/prj_test/imports")).status).toBe(403);
   expect(status).not.toHaveBeenCalled();
+});
+
+it("packs a project's large answers for a Scarlet that can read them, and sends an older one plain JSON", async () => {
+  const { studio, laptop, account } = await paired();
+  const { project } = await studio.client.createProject({ name: "Interview" });
+  studio.ctx.repos.projects.update(project.id, { name: "One long interview ".repeat(600) });
+  const path = "/api/projects/" + project.id;
+  const [there, here] = [...account.computers.values()] as [Computer, Computer];
+  // What crosses the network, as each Scarlet asks for it.
+  const port = await there.proxy(here.node);
+  const wire = (headers: Record<string, string>) => new Promise<{ headers: IncomingMessage["headers"]; body: Buffer }>((resolve, reject) => {
+    httpRequest({ host: "127.0.0.1", port, path, headers, agent: false }, async res => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of res) chunks.push(chunk as Buffer);
+      resolve({ headers: res.headers, body: Buffer.concat(chunks) });
+    }).on("error", reject).end();
+  });
+  const older = await wire({}), newer = await wire({ [PACK_HEADER]: "gzip" });
+  expect(older.headers[UNPACKED_HEADER]).toBeUndefined();
+  expect(JSON.parse(older.body.toString()).project.id).toBe(project.id);
+  expect(newer.body.length).toBeLessThan(older.body.length / 3);
+  expect(gunzipSync(newer.body).equals(older.body)).toBe(true);
+  // The window gets what it always got, with nothing of the link's own on it.
+  const seen = await fetch(`${laptop.baseUrl}/api/devices/to/${studio.links.id}${path}`, { headers: { authorization: "Bearer " + laptop.token } });
+  expect(await seen.text()).toBe(older.body.toString());
+  expect(seen.headers.get("content-length")).toBe(String(older.body.length));
+  expect(seen.headers.has(UNPACKED_HEADER)).toBe(false);
+});
+
+it("doesn't send a project again that hasn't changed after the connection drops, and forgets it with the computer", async () => {
+  const { studio, laptop, account } = await paired();
+  const { project } = await studio.client.createProject({ name: "Interview" });
+  const note = "One long interview ".repeat(600);
+  studio.ctx.repos.projects.update(project.id, { name: note });
+  const [there] = [...account.computers.values()] as [Computer];
+  const asked: unknown[] = [];
+  (there as unknown as { servers: Server[] }).servers[0]!.prependListener("request", (req: IncomingMessage) => {
+    if (req.url === "/api/projects/" + project.id) asked.push(!!req.headers[HELD_HEADER]);
+  });
+  const read = async () => {
+    const answer = await fetch(`${laptop.baseUrl}/api/devices/to/${studio.links.id}/api/projects/${project.id}`, { headers: { authorization: "Bearer " + laptop.token } });
+    return (await answer.json() as { project: { name: string } }).project?.name;
+  };
+  expect(await read()).toBe(note);
+  there.online = false;
+  await laptop.links.refresh();
+  there.online = true;
+  await vi.waitFor(async () => { await laptop.links.reconnect(studio.links.id); expect(await read()).toBe(note); }, { timeout: 5000 });
+  studio.ctx.repos.projects.update(project.id, { name: note + "changed" });
+  expect(await read()).toBe(note + "changed");
+  expect(asked[0]).toBe(false);
+  expect(asked.slice(1).every(Boolean)).toBe(true);
+  const { held } = laptop.links as unknown as { held: HeldAnswers };
+  expect(held.for(there.node).get("/api/projects/" + project.id)).toBeDefined();
+  await laptop.links.remove(studio.links.id);
+  expect(held.for(there.node).get("/api/projects/" + project.id)).toBeUndefined();
 });
 
 it("lets a same-account editor import from Drive directly on the Studio only after opt-in, without exposing account controls", async () => {
@@ -1994,6 +2060,25 @@ it("does not acknowledge different built-in text under the same shared ID", asyn
   expect(studio.ctx.repos.skills.get(id)?.content).toBe(content);
 });
 
+it("keeps private skill checks local and catches a lost passage arriving from another computer", async () => {
+  const {studio,laptop,settle,id}=await sharing("Keep the dial.\n");
+  const folder = join(studio.ctx.paths.root, "skill-checks", id);
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(folder, "suite.json"), JSON.stringify({
+    version: 1, model: "sample-model", preserve: ["Keep the dial."],
+    cases: [{ request: "Show the instrument.", layers: [
+      { file: "private.mp4", visible: [{ label: "Dial", area: [0,0,1,1] }] },
+    ] }],
+  }));
+  await laptop.client.updateSkill(id, { content: "Lose the dial.\n" });
+  await settle();
+  expect(studio.ctx.repos.skills.get(id)?.content).toBe("Keep the dial.\n");
+  await expect(stat(join(laptop.ctx.paths.root, "skill-checks", id))).rejects.toMatchObject({ code: "ENOENT" });
+  await laptop.client.updateSkill(id, { content: "Keep the dial.\nAnd the hands.\n" });
+  await settle();
+  expect(studio.ctx.repos.skills.get(id)?.content).toContain("And the hands.");
+});
+
 it("combines edits made to one skill on two computers, keeping both histories",async()=>{
   const {studio,laptop,settle,id}=await sharing("Cut tight.\n\nUse blue.\n");
   await laptop.client.updateSkill(id,{content:"Cut loose.\n\nUse blue.\n"});
@@ -3090,11 +3175,14 @@ it("stops waiting for a Scarlet that crashed when the one running in its place a
   await vi.waitFor(() => expect(asked).toHaveLength(2), { timeout: 5_000 });
 
   const { size } = account.computers, crashed = [...account.computers.values()].find(c => c.options.hostname === "scarlet-mac-studio")!;
-  // Starting again takes longer than an answer does.
-  await new Promise(resolve => setTimeout(resolve, 500));
-  listen(new DeviceLinks(studio.ctx, studio.links.localPort, { name: "Mac Studio", kind: "mac-studio", net: account.factory("editor") }));
-  await vi.waitFor(() => expect(account.computers.get(crashed.node)).not.toBe(crashed));
-  expect([account.computers.size, settled]).toEqual([size, 0]);
+  const recheck = vi.spyOn(links as unknown as { recheck(): void }, "recheck").mockImplementation(() => {});
+  try {
+    // Starting again takes longer than an answer does.
+    await new Promise(resolve => setTimeout(resolve, 500));
+    listen(new DeviceLinks(studio.ctx, studio.links.localPort, { name: "Mac Studio", kind: "mac-studio", net: account.factory("editor") }));
+    await vi.waitFor(() => expect(account.computers.get(crashed.node)).not.toBe(crashed), { timeout: 10_000 });
+    expect([account.computers.size, settled]).toEqual([size, 0]);
+  } finally { recheck.mockRestore(); }
   vi.useFakeTimers({ toFake: ["Date"] });
   try {
     await vi.waitFor(async () => {
@@ -4301,6 +4389,7 @@ it("syncs the whole Task models card after a save and confirms it only when the 
   const motion = { ...DEFAULT_TASK_MODELS[0]!, model: "test:graphics", effort: "high", serviceTier: "fast" };
   const review = { id: REVIEW_TASK_ID, name: "Review", description: "", model: "test:review", effort: "high" };
   const models = {
+    defaultProjectModel: { agent: "claude" as const, model: "sample-model", effort: "high", serviceTier: "fast" },
     listening: { model: "test:ears", effort: "high", serviceTier: "fast" },
     watching: { model: "test:eyes", effort: "high" },
     imageGeneration: { model: "test:images", effort: "medium" },
@@ -4313,6 +4402,7 @@ it("syncs the whole Task models card after a save and confirms it only when the 
     expect(peer()?.state).toBe("synced");
   }, { timeout: 6_000 });
 
+  expect((await laptop.remote(studio.links).settings()).settings).not.toHaveProperty("defaultProjectModel");
   // Choosing Main model for Review removes its override. Untuned choices must clear old tuning.
   const reset = { listening: { model: "test:ears" }, watching: "auto", imageGeneration: "off", taskModels: [motion] };
   await laptop.client.updateSettings(reset);
@@ -4320,6 +4410,7 @@ it("syncs the whole Task models card after a save and confirms it only when the 
   await laptop.links.library.sync();
   expect(studio.ctx.settings()).toMatchObject({ ...reset, talkingToYou: "Only on the studio.", checkIn: "less", telemetryEnabled: false });
   expect(studio.ctx.settings().listening).toEqual(reset.listening);
+  expect(studio.ctx.settings().defaultProjectModel).toEqual(models.defaultProjectModel);
   expect(laptop.links.library.status().taskModelSync?.peers[0]?.state).toBe("synced");
 });
 
@@ -5306,16 +5397,19 @@ it("finishes each move when the other computer signs out and in again while the 
   account.keepsPlaces = true;
   const { ctx, links } = studio, request = links.request.bind(links);
   let meanwhile = async () => {};
+  const asked = new Set<string>(), { finishing } = links.moves as unknown as { finishing: Set<string> };
   const away = vi.spyOn(links, "request").mockImplementation(async (peer, path, init, options) => {
     if (!path.endsWith("/commit")) return request(peer, path, init, options);
     await meanwhile();
+    asked.add(path);
     throw offline();
   });
   const states = () => links.moves.list().map(m => m.state);
-  for (const name of ["Interview", "Trailer"]) {
+  for (const [i, name] of ["Interview", "Trailer"].entries()) {
     const { project } = await studio.client.createProject({ name });
     links.moves.start(project.id, laptop.links.id);
-    await vi.waitFor(() => expect(states().at(-1)).toBe("finishing"), { timeout: 10_000 });
+    // The other computer has been asked and couldn't be reached. One still asking would go on by itself after the restart below.
+    await vi.waitFor(() => expect([states().at(-1), asked.size, finishing.size]).toEqual(["finishing", i + 1, 0]), { timeout: 10_000 });
   }
   // Scarlet starts again here and asks about the first.
   (links.moves as unknown as { jobs: Map<string, unknown> }).jobs.clear();
@@ -5327,7 +5421,8 @@ it("finishes each move when the other computer signs out and in again while the 
   };
   await links.moves.recover();
   await links.moves.recover();
-  expect(states()).toEqual(["done", "done"]);
+  // Reconnecting inside `meanwhile` also triggers a background recover(); wait for its in-flight commit to finish.
+  await vi.waitFor(() => expect(states()).toEqual(["done", "done"]), { timeout: 10_000 });
   expect(ctx.db.prepare("SELECT id FROM linked_outgoing").all()).toEqual([]);
   expect(laptop.ctx.repos.projects.summaries().map(p => p.name).sort()).toEqual(["Interview", "Trailer"]);
 });
@@ -7098,11 +7193,88 @@ it("keeps server management private even after allowing another owner to edit pr
   expect((await fromOther("/app-update/restart", { ready: "1.2.3" })).status).toBe(403);
   expect((await fromOther("/app-update/check", {})).status).toBe(403);
   expect((await fromOther("/api/devices/install-server", { host: "server" })).status).toBe(403);
+  local.ctx.options.managedServer = false;
+  // An ordinary computer's updates and restarts are for its own account too, whoever may edit its projects.
+  local.links.updates.report({ version: "1.0.0", release: true, ready: "1.2.3" });
+  expect((await fromOther("/app-update/restart", { ready: "1.2.3" })).status).toBe(403);
+  expect((await fromOther("/app-update/check", {})).status).toBe(403);
+  expect((await fromOther("/app-update")).status).toBe(403);
+  expect(local.links.updates.report({ version: "1.0.0", release: true, ready: "1.2.3" })).toEqual({ restart: null });
+  expect(await local.links.updates.others()).toEqual([]);
+  expect((await fromOther("/api/projects")).status).toBe(200);
+  expect((await other.links.request(local.links.id, "/provider-updates")).status).toBe(403);
+  expect((await fromOther("/provider-updates/start", { provider: "claude", requestId: crypto.randomUUID() })).status).toBe(403);
+  expect((await fromOther("/api/devices/provider-updates/start", { provider: "claude" })).status).toBe(403);
+});
+
+it("coordinates provider updates end-to-end across same-account linked computers", async () => {
+  const { studio, laptop } = await paired();
+  const studioEditor = editorToken(studio.ctx);
+  const laptopEditor = editorToken(laptop.ctx);
+  const reportStudio = (providers: object) => fetch(studio.baseUrl + "/api/devices/app-update", {
+    method: "PUT",
+    headers: { authorization: "Bearer " + studioEditor, "content-type": "application/json" },
+    body: JSON.stringify({ version: "0.1.0", release: true, providers }),
+  }).then(r => r.json() as Promise<{ restart: string | null; providerUpdates?: { id: string; provider: string; targetVersion?: string }[] }>);
+
+  await reportStudio({ claude: { installed: true, version: "2.0.0", latestVersion: "2.1.0", updatable: true } });
+  const initial = await fetch(laptop.baseUrl + "/api/devices/provider-updates", {
+    headers: { authorization: "Bearer " + laptopEditor },
+  }).then(r => r.json() as Promise<{ computers: { id: string; providers: { claude?: { latestVersion?: string } } }[] }>);
+  expect(initial.computers[0]).toMatchObject({ id: studio.links.id, providers: { claude: { latestVersion: "2.1.0" } } });
+
+  const started = await fetch(laptop.baseUrl + "/api/devices/provider-updates/start", {
+    method: "POST",
+    headers: { authorization: "Bearer " + laptopEditor, "content-type": "application/json" },
+    body: JSON.stringify({ provider: "claude", targetVersion: "2.1.0" }),
+  }).then(r => r.json() as Promise<{ results: { id: string; status: string; requestId?: string }[] }>);
+  expect(started.results).toEqual([expect.objectContaining({ id: studio.links.id, status: "started", requestId: expect.any(String) })]);
+  const requestId = started.results[0]!.requestId!;
+
+  const ask = await reportStudio({ claude: { installed: true, version: "2.0.0", latestVersion: "2.1.0", updatable: true } });
+  expect(ask.providerUpdates).toEqual([{ id: requestId, provider: "claude", targetVersion: "2.1.0" }]);
+  await reportStudio({ claude: { installed: true, version: "2.1.0", updatable: true, requestId, outcome: "updated" } });
+
+  const after = await fetch(laptop.baseUrl + "/api/devices/provider-updates?fresh=1", {
+    headers: { authorization: "Bearer " + laptopEditor },
+  }).then(r => r.json() as Promise<{ computers: { providers: { claude?: { version?: string; outcome?: string; requestId?: string } } }[] }>);
+  expect(after.computers[0]?.providers.claude).toMatchObject({ version: "2.1.0", outcome: "updated", requestId });
+});
+
+it("updates providers on a managed Scarlet Server over the same account and refreshes peers on /hosts/refresh", async () => {
+  const { studio, laptop } = await paired();
+  studio.ctx.options.managedServer = true;
+  const studioEditor = editorToken(studio.ctx);
+  const laptopEditor = editorToken(laptop.ctx);
+  await fetch(studio.baseUrl + "/api/devices/app-update", {
+    method: "PUT",
+    headers: { authorization: "Bearer " + studioEditor, "content-type": "application/json" },
+    body: JSON.stringify({
+      version: "0.1.0", release: true,
+      providers: { claude: { installed: true, version: "2.1.352", latestVersion: "2.1.358", updatable: true } },
+    }),
+  });
+  const started = await fetch(laptop.baseUrl + "/api/devices/provider-updates/start", {
+    method: "POST",
+    headers: { authorization: "Bearer " + laptopEditor, "content-type": "application/json" },
+    body: JSON.stringify({ provider: "claude", targetVersion: "2.1.358" }),
+  }).then(r => r.json() as Promise<{ results: { id: string; status: string; requestId?: string }[] }>);
+  expect(started.results).toEqual([expect.objectContaining({ id: studio.links.id, status: "started", requestId: expect.any(String) })]);
+
+  const refreshed: string[] = [];
+  studio.ctx.bus.on("ws", ev => { if (ev.type === "host.refresh_agents") refreshed.push(ev.type); });
+  expect((await fetch(laptop.baseUrl + "/api/hosts/refresh", { method: "POST", headers: { authorization: "Bearer " + laptop.client.token } })).status).toBe(403);
+  expect((await fetch(laptop.baseUrl + "/api/hosts/refresh", {
+    method: "POST",
+    headers: { authorization: "Bearer " + laptopEditor, "content-type": "application/json" },
+    body: JSON.stringify({ local: false, peers: true }),
+  })).status).toBe(200);
+  await vi.waitFor(() => expect(refreshed).toEqual(["host.refresh_agents"]));
 });
 
 const sharedAgent = { id: "gemini" as const, installed: true, loggedIn: true, models: ["sample-model"] };
 async function sharedPair() {
-  const { studio, laptop } = await paired();
+  const { studio, laptop, account } = await paired();
   const { host } = await laptop.client.registerHost({ name: "Laptop", platform: "test", agents: [sharedAgent] });
   const claim = () => laptop.client.request<{ task: { id: string; startedAt: string; modelRun: string } | null }>(
     "POST", "/hosts/" + host.id + "/claim", { linkedModels: true, agents: ["gemini"], checkAgents: [] });
@@ -7111,7 +7283,7 @@ async function sharedPair() {
   const chatModel = { agent: sharedAgent.id, model: "sample-model" };
   const { project } = await studio.client.createProject({ name: "Interview", chatModel });
   const ask = () => studio.client.createTask(project.id, { kind: "edit", ...chatModel, instruction: "Describe the video", context: {} });
-  return { studio, laptop, project, chatModel, ask, claim, host };
+  return { studio, laptop, account, project, chatModel, ask, claim, host };
 }
 
 it("runs a shared model on the signed-in computer with prompt, tools, heartbeat and completion at the project", async () => {
@@ -7229,6 +7401,37 @@ it("stops a shared model on cancellation and rejects commands from the old attem
   expect((await studio.client.project(project.id)).project.name).toBe("Interview");
 });
 
+it("counts a shared model as gone once its computer has signed out, not while that computer is being reached again", async () => {
+  const { studio, laptop, account, host, ask } = await sharedPair();
+  const { task } = await ask();
+  await studio.client.registerHost({ name: "Studio", platform: "test", agents: [{ id: "gemini", installed: true, loggedIn: false }] });
+  const gone = () => noHostCanRun(studio.ctx, studio.ctx.repos.tasks.get(task.id)!);
+  const offered = async () => (await studio.client.hosts()).hosts.some(h => h.agents.some(a => a.loggedIn));
+  const link = studio.links as unknown as { startedAt: number; models: { lastJoined: number } };
+  link.models.lastJoined = 0;
+  expect(gone()).toBe(false);
+  const net = [...account.computers.values()].find(c => c.options.hostname === "scarlet-mac-studio")!, status = net.status.bind(net);
+  net.status = async () => ({ state: "Starting", peers: [] });
+  link.startedAt = Date.now();
+  await studio.links.refresh();
+  await vi.waitFor(async () => expect(await offered()).toBe(false));
+  expect(gone()).toBe(false);
+  net.status = status;
+  // It is in reach a moment before it says again which models it has.
+  const answers = vi.spyOn(laptop.links.models, "receive").mockImplementation(async () => Response.json({}));
+  await studio.links.refresh();
+  await vi.waitFor(() => expect(studio.links.peers()).toMatchObject([{ status: "online" }]));
+  expect(await offered()).toBe(false);
+  expect(gone()).toBe(false);
+  answers.mockRestore();
+  await laptop.client.heartbeat(host.id, [sharedAgent], []);
+  await vi.waitFor(async () => expect(await offered()).toBe(true));
+  link.models.lastJoined = 0;
+  await laptop.client.heartbeat(host.id, [], []);
+  await vi.waitFor(async () => expect(await offered()).toBe(false));
+  expect(gone()).toBe(true);
+});
+
 it("restores a shared model when the signed-in computer comes back without changing the project", async () => {
   const { studio, laptop, host, project, chatModel } = await sharedPair();
   await laptop.client.heartbeat(host.id, [], []);
@@ -7239,4 +7442,229 @@ it("restores a shared model when the signed-in computer comes back without chang
   await studio.links.signOut();
   expect((await studio.client.hosts()).hosts).toEqual([]);
   expect((await studio.client.project(project.id)).project.chatModel).toEqual(chatModel);
+});
+
+interface LinksInternals {
+  net?: Computer;
+  server?: Server;
+  timer?: NodeJS.Timeout;
+  fastStartupTimer?: NodeJS.Timeout;
+  opening?: Promise<void>;
+  lastError: string;
+  netStatusFailures: number;
+  startedAt: number;
+  listed: number;
+  sockets: Map<Socket, string>;
+  health: Map<string, unknown>;
+  listen(gen: number): Promise<number | undefined>;
+  stop(): void;
+  dialDirect(node: string, ips: string[]): Promise<Socket>;
+  forget(node: string, removed: number): void;
+  rowByNode(node: string): { id: string; node: string; removed: number } | undefined;
+}
+
+it("does not spawn a helper or timers when stopped while start is listening", async () => {
+  const account = new Account();
+  account.approve = true;
+  const local = await machine("Desktop", account);
+  const internals = local.links as unknown as LinksInternals;
+  let releaseListen!: (port: number) => void;
+  const pendingListen = new Promise<number>(resolve => { releaseListen = resolve; });
+  vi.spyOn(internals, "listen").mockImplementationOnce(() => pendingListen);
+
+  const signing = local.links.signIn();
+  await vi.waitFor(() => expect(internals.opening).toBeDefined());
+  internals.stop();
+  releaseListen(45123);
+  await signing;
+
+  expect(account.computers.size).toBe(0);
+  expect(internals.net).toBeUndefined();
+  expect(internals.timer).toBeUndefined();
+  expect(internals.fastStartupTimer).toBeUndefined();
+  expect(internals.opening).toBeUndefined();
+});
+
+it("keeps a concurrent sign-in intact during a slow sign-out and clears stale error state on stop", async () => {
+  const account = new Account();
+  account.approve = true;
+  const local = await machine("Desktop", account);
+  const internals = local.links as unknown as LinksInternals;
+  await local.links.signIn();
+  const firstNet = internals.net!;
+  internals.lastError = "stale failure";
+  internals.netStatusFailures = 4;
+  internals.listed = 12345;
+
+  let finishLogout!: () => void;
+  const origLogout = firstNet.logout.bind(firstNet);
+  vi.spyOn(firstNet, "logout").mockImplementationOnce(async () => {
+    await new Promise<void>(resolve => { finishLogout = resolve; });
+    return origLogout();
+  });
+
+  const signingOut = local.links.signOut();
+  await vi.waitFor(() => expect(finishLogout).toBeTypeOf("function"));
+  expect(local.links.signedIn()).toBe(false);
+  expect(internals.lastError).toBe("");
+  expect(internals.netStatusFailures).toBe(0);
+  expect(internals.startedAt).toBe(0);
+  expect(internals.listed).toBe(0);
+
+  const signedInView = await local.links.signIn();
+  const secondNet = internals.net!;
+  expect(secondNet).not.toBe(firstNet);
+  expect(signedInView.state).toBe("on");
+
+  finishLogout();
+  await signingOut;
+  expect(firstNet.stopped).toBe(true);
+  expect(secondNet.stopped).toBe(false);
+  expect(local.links.signedIn()).toBe(true);
+  expect(internals.net).toBe(secondNet);
+  await local.links.signOut();
+});
+
+it("ignores a late sign-in response after sign-out cancels it", async () => {
+  const account = new Account();
+  account.approve = true;
+  const local = await machine("Desktop", account);
+  const internals = local.links as unknown as LinksInternals;
+
+  let finishLogin!: () => void;
+  const origLogin = Computer.prototype.login;
+  vi.spyOn(Computer.prototype, "login").mockImplementationOnce(async function (this: Computer) {
+    await new Promise<void>(resolve => { finishLogin = resolve; });
+    return origLogin.call(this);
+  });
+
+  const signingIn = local.links.signIn();
+  await vi.waitFor(() => expect(finishLogin).toBeTypeOf("function"));
+  const firstNet = internals.net!;
+  await local.links.signOut();
+  finishLogin();
+  const view = await signingIn;
+  expect(view.state).toBe("off");
+  expect(local.links.signedIn()).toBe(false);
+  expect(internals.net).toBeUndefined();
+  expect(firstNet.stopped).toBe(true);
+});
+
+it("destroys sockets and refuses traffic for a peer removed mid-dial", async () => {
+  const { studio, laptop, account } = await paired();
+  const internals = studio.links as unknown as LinksInternals;
+  const laptopNode = studio.links.peers()[0] ? (studio.ctx.db.prepare("SELECT node FROM device_peers WHERE id=?").get(laptop.links.id) as { node: string }).node : "";
+  expect(laptopNode).toBeTruthy();
+  const laptopIp = account.computers.get(laptopNode)!.ip;
+
+  const studioNet = internals.net!;
+  const origDial = studioNet.dial.bind(studioNet);
+  let releaseDial!: () => void;
+  let dialedSocket: Socket | undefined;
+  vi.spyOn(studioNet, "dial").mockImplementationOnce(async (ip, signal, node) => {
+    const sock = await origDial(ip, signal, node);
+    dialedSocket = sock;
+    await new Promise<void>(resolve => { releaseDial = resolve; });
+    return sock;
+  });
+
+  const dialing = internals.dialDirect(laptopNode, [laptopIp]);
+  const rejected = expect(dialing).rejects.toMatchObject({ status: 403 });
+  await vi.waitFor(() => expect(releaseDial).toBeTypeOf("function"));
+  internals.forget(laptopNode, 1);
+  releaseDial();
+
+  await rejected;
+  expect(dialedSocket?.destroyed).toBe(true);
+  expect([...internals.sockets.values()]).not.toContain(laptopNode);
+  expect(internals.health.has(laptopNode)).toBe(false);
+
+  await studio.links.signOut();
+  await laptop.links.signOut();
+});
+
+/** What a project's records are as they reach the other computer, and how each start of a move sent them there. */
+async function longRecords({ studio, laptop }: Awaited<ReturnType<typeof paired>>, name = "Interview ".repeat(20_000)) {
+  const { project } = await projectToMove(studio);
+  studio.ctx.repos.projects.update(project.id, { name });
+  const records = manifestForPeer((await snapshot(studio.ctx, project.id)).manifest);
+  const request = studio.links.request.bind(studio.links);
+  const begins: Array<{ packed: boolean; bytes: number }> = [];
+  let arrived = "";
+  /** Runs in place of the real request. `n` is which start of the move this is. */
+  let begin = (n: number, send: (init?: RequestInit) => Promise<Response>, _init: RequestInit) => { void n; return send(); };
+  let older = false;
+  vi.spyOn(studio.links, "request").mockImplementation(async (peer, path, init = {}, options) => {
+    if (path.endsWith("/status") && older) {
+      const res = await request(peer, path, init, options);
+      return res.ok ? res : Response.json({ error: { code: "not_found", message: "Transfer not found" } }, { status: res.status });
+    }
+    if (path.endsWith("/seal")) arrived = await readFile(join(laptop.root, "device-transfers", path.split("/")[2]!, "manifest.json"), "utf8");
+    if (!path.endsWith("/begin")) return request(peer, path, init, options);
+    begins.push({ packed: new Headers(init.headers).has(PACKED_HEADER), bytes: Buffer.byteLength(init.body as string | Buffer) });
+    return begin(begins.length, (changed = init) => request(peer, path, changed, options), init);
+  });
+  return { project, records, begins, arrived: () => arrived, older: () => { older = true; }, onBegin: (run: typeof begin) => { begin = run; } };
+}
+const nothingLeft = async ({ ctx, root }: { ctx: Ctx; root: string }) => {
+  expect(ctx.db.prepare("SELECT id FROM linked_incoming").all()).toEqual([]);
+  expect(await readdir(join(root, "device-transfers")).catch(() => [])).toEqual([]);
+  expect(ctx.repos.projects.summaries()).toEqual([]);
+};
+
+it.each([false, true])("moves a long edit history packed, with the same records arriving as in plain text (older Scarlet there: %s)", async older => {
+  const both = await paired(), { studio, laptop } = both;
+  const history = await longRecords(both);
+  if (older) history.older();
+  const move = studio.links.moves.start(history.project.id, laptop.links.id);
+  await vi.waitFor(() => expect(move.state, move.error).toBe("done"), { timeout: 60_000 });
+  const plain = Buffer.byteLength(history.records);
+  expect(history.begins).toEqual([{ packed: !older, bytes: older ? plain : expect.any(Number) }]);
+  if (!older) expect(history.begins[0]!.bytes).toBeLessThan(plain / 10);
+  // Byte for byte what an older Scarlet gets.
+  expect(history.arrived() === history.records).toBe(true);
+  const [recording] = laptop.ctx.repos.projects.listMedia(history.project.id);
+  expect((await readFile(join(laptop.ctx.paths.media(history.project.id), recording!.path))).equals(footage)).toBe(true);
+});
+
+it("leaves nothing of a damaged list behind, and sends it again as plain text", async () => {
+  const both = await paired(), { studio, laptop } = both;
+  // Several MB that hardly pack, so the refusal comes while the rest is still on its way.
+  const history = await longRecords(both, randomBytes(6_000_000).toString("base64"));
+  history.onBegin(async (n, send, init) => {
+    if (n > 1) return send();
+    const damaged = Buffer.from(init.body as Buffer);
+    damaged.fill(0, 0, 100);
+    const answer = await send({ ...init, body: damaged });
+    expect(answer.status).toBe(400);
+    await nothingLeft(laptop);
+    return answer;
+  });
+  const move = studio.links.moves.start(history.project.id, laptop.links.id);
+  await vi.waitFor(() => expect(move.state, move.error).toBe("done"), { timeout: 60_000 });
+  expect(history.begins.map(b => b.packed)).toEqual([true, false]);
+  expect(history.arrived() === history.records).toBe(true);
+});
+
+it("takes a move up again when the connection dropped partway through its packed records", async () => {
+  const both = await paired(), { studio, laptop } = both;
+  const history = await longRecords(both), { db } = studio.ctx;
+  const received = vi.spyOn(laptop.links.moves, "receive");
+  history.onBegin(async (n, send, init) => {
+    if (n > 1) return send();
+    const gone = new AbortController(), half = new Uint8Array(init.body as Buffer).slice(0, 100);
+    void send({ ...init, signal: gone.signal, body: new ReadableStream({ start: c => c.enqueue(half) }) }).catch(() => {});
+    await vi.waitFor(() => expect(received.mock.calls.some(call => call[1].endsWith("/begin"))).toBe(true), { timeout: 10_000 });
+    gone.abort();
+    await vi.waitFor(() => expect(received.mock.settledResults.at(-1)?.type).toBe("rejected"), { timeout: 10_000 });
+    await nothingLeft(laptop);
+    throw offline();
+  });
+  const move = studio.links.moves.start(history.project.id, laptop.links.id);
+  await vi.waitFor(() => expect(db.prepare("SELECT worker FROM linked_outgoing WHERE id=?").get(move.id)).toEqual({ worker: null }), { timeout: 20_000 });
+  expect(studio.ctx.repos.projects.header(history.project.id)).toBeTruthy();
+  await studio.links.moves.recover();
+  await vi.waitFor(() => expect(move.state, move.error).toBe("done"), { timeout: 60_000 });
+  expect(history.begins.map(b => b.packed)).toEqual([true, true]);
+  expect(history.arrived() === history.records).toBe(true);
 });

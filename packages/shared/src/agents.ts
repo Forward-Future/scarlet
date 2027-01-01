@@ -110,6 +110,10 @@ export const ModelOptions = z.object({
   /** Underlying versioned model ID when the catalog entry is a moving alias (e.g. "opus"). */
   resolvedModel: z.string().optional(),
   inputModalities: z.array(z.string()).optional(),
+  /** A built-in tool the session can invoke, independently of its vision inputs. */
+  imageGeneration: z.boolean().optional(),
+  /** A direct model can return images even when it cannot run an editing session. */
+  outputModalities: z.array(z.string()).optional(),
   efforts: z.array(ModelOption),
   speeds: z.array(ModelOption),
   defaultEffort: AgentOptionId.optional(),

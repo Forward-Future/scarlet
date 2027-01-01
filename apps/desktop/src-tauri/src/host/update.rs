@@ -22,12 +22,14 @@ use super::detect::cli_binary;
 use super::install::{install_env, install_failure_reason, install_spawn_options, npm_package, run_native_installer, INSTALL_LOCK};
 use super::spawn::{find_on_path, real_codex, resolve_cli, spawn_lines, SpawnLinesOptions, SpawnOutcome};
 use super::types::{AgentAvailability, CLI_AGENTS};
-use crate::util::child_env;
+use crate::util::{child_env, env_remove_ci, stderr_tail_line, CLI_AUTO_UPDATE_OFF};
 
 /// How often Scarlet looks for newer versions while it stays open.
 pub const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 /// A lookup that failed (offline, say) is tried again this much sooner.
 const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(30 * 60);
+/// Minimum wait between forced registry checks from manual model refreshes.
+const MIN_FORCE_RECHECK: Duration = Duration::from_secs(30);
 const NPM_REGISTRY: &str = "https://registry.npmjs.org";
 /// Where the Antigravity CLI's own installer reads the newest build for each platform.
 const AGY_MANIFESTS: &str = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests";
@@ -199,6 +201,17 @@ pub fn is_newer(latest: &str, installed: &str) -> bool {
     }
 }
 
+/// Whether `installed` is at least `target`. Unparseable versions match only when identical.
+pub fn is_at_least(installed: &str, target: &str) -> bool {
+    if installed == target {
+        return true;
+    }
+    match (semver::Version::parse(installed), semver::Version::parse(target)) {
+        (Ok(i), Ok(t)) => i >= t,
+        _ => false,
+    }
+}
+
 struct Lookup {
     at: Instant,
     latest: Option<String>,
@@ -218,8 +231,18 @@ pub(crate) fn remember_latest(agent: &str, latest: Option<&str>) {
 
 /// The newest published version of the agent's CLI, from the last lookup while it is fresh.
 pub async fn latest_version(agent: &str) -> Option<String> {
+    latest_version_inner(agent, false).await
+}
+
+async fn latest_version_inner(agent: &str, force: bool) -> Option<String> {
     if let Some(l) = LATEST.lock().unwrap().get(agent) {
-        let fresh_for = if l.latest.is_some() { CHECK_EVERY } else { RETRY_AFTER_FAILURE };
+        let fresh_for = if force {
+            MIN_FORCE_RECHECK
+        } else if l.latest.is_some() {
+            CHECK_EVERY
+        } else {
+            RETRY_AFTER_FAILURE
+        };
         if l.at.elapsed() < fresh_for {
             return l.latest.clone();
         }
@@ -282,13 +305,30 @@ fn installed_cli(agent: &str, env: &HashMap<String, String>) -> Option<String> {
     resolve_cli(cli_binary(agent), env).ok()
 }
 
+/// Whether Scarlet can update the installed copy of `agent` in place.
+pub fn is_updatable(agent: &str, home: &Path) -> bool {
+    if matches!(agent, "claude" | "gemini") {
+        return true;
+    }
+    installed_cli(agent, &child_env(home)).is_some_and(|binary| updater_for(agent, Path::new(&binary)).is_some())
+}
+
 /// The update to offer for each installed agent in `agents`, by id, looked up as needed.
 pub async fn offers(agents: &[AgentAvailability], env: &HashMap<String, String>) -> Vec<(String, Option<String>)> {
+    offers_inner(agents, env, false).await
+}
+
+/// Same as `offers`, bypassing the 6-hour cache (subject to a short cooldown) after an explicit refresh.
+pub async fn offers_fresh(agents: &[AgentAvailability], env: &HashMap<String, String>) -> Vec<(String, Option<String>)> {
+    offers_inner(agents, env, true).await
+}
+
+async fn offers_inner(agents: &[AgentAvailability], env: &HashMap<String, String>, force: bool) -> Vec<(String, Option<String>)> {
     let mut out = Vec::new();
     for agent in agents {
         // Ollama, LM Studio and OpenRouter aren't CLIs Scarlet updates.
         let offer = if agent.id != "opencode" && agent.installed && agent.version.is_some() && CLI_AGENTS.contains(&agent.id.as_str()) {
-            let latest = latest_version(&agent.id).await;
+            let latest = latest_version_inner(&agent.id, force).await;
             let binary = installed_cli(&agent.id, env).map(PathBuf::from);
             offer(agent, latest.as_deref(), binary.as_deref())
         } else {
@@ -308,6 +348,8 @@ pub fn note_unchanged(agent: &str, installed: Option<&str>) {
     }
 }
 
+/// Held while an update of `CLI_AGENTS[i]` is running, so two callers never update the same CLI at once.
+static UPDATING: [Mutex<()>; CLI_AGENTS.len()] = [const { Mutex::const_new(()) }; CLI_AGENTS.len()];
 /// Held for a CLI while npm or Homebrew replaces it. npm takes the old copy away before it downloads the new one.
 static REPLACING: [Mutex<()>; CLI_AGENTS.len()] = [const { Mutex::const_new(()) }; CLI_AGENTS.len()];
 
@@ -327,7 +369,6 @@ pub async fn update(agent: &str, home: &Path, is_running: impl Future<Output = b
 }
 
 pub(super) async fn update_in(agent: &str, home: &Path, env: HashMap<String, String>, is_running: impl Future<Output = bool>) -> Result<(), String> {
-    static UPDATING: [Mutex<()>; CLI_AGENTS.len()] = [const { Mutex::const_new(()) }; CLI_AGENTS.len()];
     let Some(index) = CLI_AGENTS.iter().position(|id| *id == agent) else {
         return Err("Scarlet can't update this assistant.".into());
     };
@@ -363,7 +404,14 @@ pub(super) async fn update_in(agent: &str, home: &Path, env: HashMap<String, Str
         })
     };
     let outcome = match &updater {
-        Updater::SelfUpdate => started(spawn_lines(&binary, &["update".to_string()], options(home.to_path_buf(), env), Box::new(log_line(agent))).await)?,
+        Updater::SelfUpdate => {
+            let mut update_env = env;
+            if agent == "gemini" {
+                let vars: Vec<&str> = CLI_AUTO_UPDATE_OFF.iter().map(|(name, _)| *name).collect();
+                env_remove_ci(&mut update_env, &vars);
+            }
+            started(spawn_lines(&binary, &["update".to_string()], options(home.to_path_buf(), update_env), Box::new(log_line(agent))).await)?
+        }
         Updater::Npm { prefix } => {
             let npm_name = if cfg!(windows) { "npm.cmd" } else { "npm" };
             // The npm beside the install first (nvm and Homebrew keep one per Node), then whichever is on PATH.
@@ -396,15 +444,33 @@ pub(super) async fn update_in(agent: &str, home: &Path, env: HashMap<String, Str
         }
     };
     if outcome.code != Some(0) {
-        if let Some(code) = outcome.code {
-            log::warn!("[update] cli-failed provider={agent} via={} exitCode={code}", updater.kind());
-        } else {
-            log::warn!("[update] cli-failed provider={agent} via={}", updater.kind());
+        let detail = stderr_tail_line(&outcome.stderr);
+        if let Some(detail) = detail.as_deref() {
+            log::warn!("{agent} update stderr: {detail}");
         }
-        return Err(install_failure_reason(&outcome, "The update didn't finish. Check your connection and try again.").into());
+        let reason = detail.as_deref().and_then(crate::logs::safe_error_code)
+            .map(|code| format!(" code={code}")).unwrap_or_default();
+        if let Some(code) = outcome.code {
+            log::warn!("[update] cli-failed provider={agent} via={} exitCode={code}{reason}", updater.kind());
+        } else {
+            log::warn!("[update] cli-failed provider={agent} via={}{reason}", updater.kind());
+        }
+        return Err(update_failure_reason(&outcome).into());
     }
     log::info!("[update] cli-finished provider={agent} via={}", updater.kind());
     Ok(())
+}
+
+fn is_update_in_progress(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("update already in progress") || lower.contains("update is already in progress")
+}
+
+fn update_failure_reason(outcome: &SpawnOutcome) -> &'static str {
+    if !outcome.timed_out && is_update_in_progress(&outcome.stderr) {
+        return "Another update is already running. Try again in a moment.";
+    }
+    install_failure_reason(outcome, "The update didn't finish. Check your connection and try again.")
 }
 
 /// What an updater prints goes to the log, so a failed update can be read there.
@@ -439,6 +505,13 @@ mod tests {
         assert!(is_newer("1.0.0", "1.0.0-beta.2"));
         assert!(!is_newer("not a version", "1.0.0"));
         assert!(!is_newer("1.0.1", "unknown"));
+        assert!(is_at_least("2.1.330", "2.1.329"));
+        assert!(is_at_least("2.1.329", "2.1.329"));
+        assert!(!is_at_least("2.1.328", "2.1.329"));
+        assert!(is_at_least("1.0.0", "1.0.0-beta.2"));
+        assert!(!is_at_least("1.0.0-beta.2", "1.0.0"));
+        assert!(is_at_least("custom-build", "custom-build"));
+        assert!(!is_at_least("custom-a", "custom-b"));
     }
 
     #[test]
@@ -661,6 +734,43 @@ mod tests {
         assert!(futures_util::poll!(&mut shared).is_pending(), "two npm updates must not race");
         drop(codex_update);
         assert_eq!(shared.await, editing);
+    }
+
+    #[test]
+    fn explains_when_another_update_is_already_running() {
+        let said = |stderr: &str| update_failure_reason(&SpawnOutcome { code: Some(1), stderr: stderr.into(), ..Default::default() });
+        assert_eq!(said("Error: update already in progress\n"), "Another update is already running. Try again in a moment.");
+        assert_eq!(said("Another update is already in progress."), "Another update is already running. Try again in a moment.");
+        assert_eq!(said("No space left on device"), "Free some disk space and try installing again.");
+        assert_eq!(said("unexpected error"), "The update didn't finish. Check your connection and try again.");
+        let timed_out = SpawnOutcome { timed_out: true, killed: true, stderr: "Error: update already in progress".into(), ..Default::default() };
+        assert_eq!(update_failure_reason(&timed_out), "Installation timed out. Check your connection and try again.");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn gemini_update_drops_auto_update_flag_and_logs_stderr_on_failure() {
+        use std::os::unix::fs::PermissionsExt;
+        use crate::host::runner::testing::shadowed_cli;
+        let _one = UPDATE_TEST.lock().await;
+        crate::util::test_log::capture();
+        let dir = tempfile::tempdir().unwrap();
+        let (mut env, agy) = shadowed_cli(dir.path(), "agy");
+        env.insert("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "1".into());
+        let seen = dir.path().join("seen-env");
+        std::fs::write(&agy, format!(
+            "#!/bin/sh\nprintf '%s' \"${{AGY_CLI_DISABLE_AUTO_UPDATE-unset}}\" > \"{}\"\necho 'Error: update already in progress' >&2\nexit 1\n",
+            seen.display(),
+        )).unwrap();
+        std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let err = update_in("gemini", dir.path(), env, async { false }).await.unwrap_err();
+        assert_eq!(err, "Another update is already running. Try again in a moment.");
+        assert_eq!(std::fs::read_to_string(&seen).unwrap(), "unset");
+        let (level, line) = crate::util::test_log::find(&["gemini update stderr:", "Error: update already in progress"]).expect("missing stderr log");
+        assert_eq!(level, log::Level::Warn, "{line}");
+        let (level, line) = crate::util::test_log::find(&["[update] cli-failed provider=gemini via=self exitCode=1 code=update-in-progress"]).expect("missing cli-failed code");
+        assert_eq!(level, log::Level::Warn, "{line}");
     }
 
     #[tokio::test]

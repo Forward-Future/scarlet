@@ -1,12 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { fitSync, matchAudio, syncPoints, syncRate } from "./audio-sync.js";
-
-function envelope(seed: number, length = 1500) {
-  return Array.from({ length }, () => {
-    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-    return seed / 2 ** 32;
-  });
-}
+import { envelope } from "./audio-sync.testkit.js";
 
 describe("shared audio sync", () => {
   const ref = envelope(41);

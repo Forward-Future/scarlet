@@ -273,6 +273,14 @@ it("reads the editor's own words with the smaller model on the CPU build, and wi
     const timed = await gpu.transcribe({ path: "a.wav", tmpDir: dir, dictation: true });
     expect(timed.timing?.build).toBe("CPU");
     expect(runs.at(-1)).toBe("whisper-cli small.bin");
+
+    const onLargeDictation = vi.fn();
+    const measured = new WhisperCppProvider({ binary: "whisper-cli", model: large, onLargeDictation });
+    const input = { path: "a.wav", tmpDir: dir, dictation: true };
+    await measured.transcribe({ ...input, preview: true });
+    expect(onLargeDictation).not.toHaveBeenCalled();
+    await measured.transcribe(input);
+    expect(onLargeDictation).toHaveBeenCalledOnce();
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
@@ -455,6 +463,59 @@ function clockWav(seconds: number, quiet: Array<[number, number]> = []) {
   }
   return wav;
 }
+
+it.each([
+  ["ffmpeg exited with code null", ""],
+  ["ffmpeg exited with code 1", "pthread_create failed: Resource temporarily unavailable"],
+])("recovers the selected microphone before local recognition after %s %s", async (message, detail) => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-decode-recovery-"));
+  try {
+    const path = join(dir, "two.mka"), baseline = join(dir, "normal.wav"), audio = { audioTrack: 1 };
+    await ffmpeg.ffmpeg(["-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono:d=2", "-itsoffset", "0.5",
+      "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1.5", "-map", "0:a", "-map", "1:a", "-c:a", "pcm_s16le", path]);
+    await ffmpeg.extractWav(path, baseline, { audio });
+    const extract = vi.spyOn(ffmpeg, "extractWav").mockImplementationOnce(async (_file, out, options) => {
+      await writeFile(out, "incomplete");
+      options?.onCutShort?.();
+      throw new FfmpegError(message, [], detail);
+    });
+    const serve = vi.spyOn(whisperWorker, "transcribe").mockImplementation(async request => {
+      expect((await readFile(request.wav)).equals(await readFile(baseline))).toBe(true);
+      const word = { text: " Hello", offsets: { from: 620, to: 940 } };
+      await writeFile(request.out + ".json", JSON.stringify({ transcription: [{ ...word, tokens: [word] }] }));
+    });
+    const whisper = new WhisperCppProvider({ binary: "cpu", gpuBinary: "gpu", model: "sample-model", serve: true });
+    const onCutShort = vi.fn(), save = vi.fn();
+    const result = await whisper.transcribe({ path, tmpDir: dir, audio, onCutShort, checkpoint: { through: 0, result: { segments: [] }, save } });
+    expect(extract.mock.calls.map(([, , options]) => options?.singleThread)).toEqual([false, true]);
+    expect(onCutShort).not.toHaveBeenCalled();
+    expect(serve).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ binary: "gpu", args: expect.arrayContaining(["sample-model"]) }));
+    expect(result.segments[0]?.words).toMatchObject([{ text: "Hello", start: 0.62, end: 0.94 }]);
+    expect(save).toHaveBeenCalledOnce();
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+it("retries a decoder crash only once and leaves cancellation, missing tracks and full disks alone", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scarlet-decode-stop-"));
+  try {
+    const whisper = new WhisperCppProvider({ binary: "whisper-cli" });
+    const stop = new AbortController(), save = vi.fn();
+    const read = () => whisper.transcribe({ path: "a.mov", tmpDir: dir, signal: stop.signal, checkpoint: { through: 0, result: { segments: [] }, save } });
+    const crash = new FfmpegError("ffmpeg.exe exited with code 3221225477", [], "");
+    const extract = vi.spyOn(ffmpeg, "extractWav").mockRejectedValue(crash);
+    await expect(read()).rejects.toBe(crash);
+    expect(extract).toHaveBeenCalledTimes(2);
+    for (const message of ["Stream map matches no streams", "No space left on device", "Invalid data found"]) {
+      const error = new FfmpegError("ffmpeg exited with code 1", [], message);
+      extract.mockRejectedValueOnce(error);
+      await expect(read()).rejects.toBe(error);
+    }
+    extract.mockImplementationOnce(async () => { stop.abort(new Error("stopped")); throw crash; });
+    await expect(read()).rejects.toThrow("stopped");
+    expect(extract).toHaveBeenCalledTimes(6);
+    expect(save).not.toHaveBeenCalled();
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
 
 it("checkpoints a whole silent recording once, but respects cancellation, saved windows and custom adapters", async () => {
   const dir = await mkdtemp(join(tmpdir(), "scarlet-whisper-silence-"));
@@ -1168,21 +1229,7 @@ it("skips FFmpeg extraction when the input is already a 16 kHz mono 16-bit PCM W
   const dir = await mkdtemp(join(tmpdir(), "scarlet-whisper-wav-"));
   try {
     const wavPath = join(dir, "direct.wav");
-    const samples = 16000;
-    const wav = Buffer.alloc(44 + samples * 2);
-    wav.write("RIFF", 0, "ascii");
-    wav.writeUInt32LE(36 + samples * 2, 4);
-    wav.write("WAVEfmt ", 8, "ascii");
-    wav.writeUInt32LE(16, 16);
-    wav.writeUInt16LE(1, 20);
-    wav.writeUInt16LE(1, 22);
-    wav.writeUInt32LE(16000, 24);
-    wav.writeUInt32LE(32000, 28);
-    wav.writeUInt16LE(2, 32);
-    wav.writeUInt16LE(16, 34);
-    wav.write("data", 36, "ascii");
-    wav.writeUInt32LE(samples * 2, 40);
-    await writeFile(wavPath, wav);
+    await writeFile(wavPath, clockWav(1, [[0, 1]]));
 
     const extract = vi.spyOn(ffmpeg, "extractWav");
     vi.spyOn(ffmpeg, "run").mockImplementation(async (_bin, args) => {

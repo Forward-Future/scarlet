@@ -714,7 +714,7 @@ it("retries only a changed file after a late failure, even across a restart", as
   expect(media()).toHaveLength(2);
 });
 
-it.each(["during", "after"])("counts a take as added, and brings it in only once, when another app opens it %s its second read", async when => {
+async function dropFailedLinkedTake() {
   app.ctx.repos.settings.update({ mediaStorage: "link" });
   await add();
   drop("take.wav");
@@ -724,7 +724,11 @@ it.each(["during", "after"])("counts a take as added, and brings it in only once
   await scan();
   await scan();
   await vi.waitFor(() => expect(media()[0]?.status).toBe("failed"), { timeout: 10_000 });
-  const { id } = media()[0]!;
+  return { path, modified, id: media()[0]!.id };
+}
+
+it.each(["during", "after"])("counts a take as added, and brings it in only once, when another app opens it %s its second read", async when => {
+  const { path, modified, id } = await dropFailedLinkedTake();
   expect((await list())[0]?.results).toEqual([{ name: "take.wav", at: expect.any(Number), error: expect.stringMatching(/import/) }]);
   await app.ctx.close();
   open();
@@ -752,16 +756,7 @@ it.each(["during", "after"])("counts a take as added, and brings it in only once
 });
 
 it("brings a take in only once when its second read starts while the folder is importing it as a new one", async () => {
-  app.ctx.repos.settings.update({ mediaStorage: "link" });
-  await add();
-  drop("take.wav");
-  const path = join(folder, "take.wav"), modified = 1_700_000_000;
-  utimesSync(path, modified, modified);
-  vi.spyOn(app.ctx.render, "hashFile").mockRejectedValueOnce(Object.assign(new Error("EIO: i/o error, read"), { code: "EIO" }));
-  await scan();
-  await scan();
-  await vi.waitFor(() => expect(media()[0]?.status).toBe("failed"), { timeout: 10_000 });
-  const { id } = media()[0]!;
+  const { path, modified, id } = await dropFailedLinkedTake();
   // Another app has opened it since, so it counts as a new arrival.
   utimesSync(path, modified + 1, modified);
   await scan(65_000);

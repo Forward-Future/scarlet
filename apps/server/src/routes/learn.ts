@@ -7,6 +7,7 @@ import {
   AddLearnVideoUrlRequest,
   CreateLearnSessionRequest,
   LearnPreviewRenderRequest,
+  LIBRARY_PROJECT_ID,
   RunLearnRequest,
   SaveLearnToLibraryRequest,
   TaskLearnDraft,
@@ -36,9 +37,11 @@ import {
   learnEdits,
   learnGraphicThumbnail,
   learnPreviewImagePath,
+  learnTranscriptPath,
   learnVideoKeyFramePath,
   learnVideoPosterPath,
   listLearnSessions,
+  publicLearnSession,
   renderLearnPreview,
   saveLearnSessionToLibrary,
   updateLearnSession,
@@ -56,7 +59,7 @@ export function learnRoutes(ctx: Ctx) {
     requireScoped(ctx.repos.learnSessions, "learn session", learnId);
 
   r.get("/learn", (c) => {
-    return c.json({ learnSessions: listLearnSessions(ctx) });
+    return c.json({ learnSessions: listLearnSessions(ctx).map(publicLearnSession) });
   });
 
   r.post("/learn", async (c) => {
@@ -64,12 +67,12 @@ export function learnRoutes(ctx: Ctx) {
       ? await jsonBody(c, CreateLearnSessionRequest)
       : {};
     const learnSession = ctx.db.transaction(() => createLearnSession(ctx, c.var.user, body), "immediate")();
-    return c.json({ learnSession }, 201);
+    return c.json({ learnSession: publicLearnSession(learnSession) }, 201);
   });
 
   r.get("/learn/:learnId", (c) => {
     const learnSession = requireLearn(c.req.param("learnId"));
-    return c.json({ learnSession, edits: learnEdits(ctx, learnSession.id) });
+    return c.json({ learnSession: publicLearnSession(learnSession), edits: learnEdits(ctx, learnSession.id) });
   });
 
   r.put("/learn/:learnId", async (c) => {
@@ -80,7 +83,7 @@ export function learnRoutes(ctx: Ctx) {
       () => updateLearnSession(ctx, c.var.user, requireLearn(learnId), body),
       "immediate",
     )();
-    return c.json({ learnSession });
+    return c.json({ learnSession: publicLearnSession(learnSession) });
   });
 
   r.delete("/learn/:learnId", (c) => {
@@ -104,10 +107,10 @@ export function learnRoutes(ctx: Ctx) {
 
     if (c.req.header("content-type")?.startsWith("application/json")) {
       requireLibraryPathAccess(c);
-      const body = await jsonBody(c, z.object({ path: z.string().min(1).max(4096) }).strict());
+      const body = await jsonBody(c, z.object({ path: z.string().min(1).max(4096), originalFor: z.string().min(1).optional() }).strict());
       if (!isAbsolute(body.path)) throw badRequest("bad_path", "Video path must be absolute.");
-      const res = await addLearnVideoFromPath(ctx, learnId, body.path, signal);
-      return c.json(res, 201);
+      const res = await addLearnVideoFromPath(ctx, learnId, body.path, signal, body.originalFor);
+      return c.json({ ...res, learnSession: publicLearnSession(res.learnSession) }, 201);
     }
 
     const tooLarge = () => new HttpError(413, "video_too_large", "Reference videos can be up to 1.5 GB.");
@@ -115,7 +118,7 @@ export function learnRoutes(ctx: Ctx) {
       for await (const part of parseMultipartRequest(c.req.raw, { maxFileSize: MAX_LEARN_VIDEO_BYTES, maxParts: 8 })) {
         if (part.name !== "file" || !part.isFile) continue;
         const res = await addLearnVideoFromStream(ctx, learnId, part.filename || "reference.mp4", part.body, signal);
-        return c.json(res, 201);
+        return c.json({ ...res, learnSession: publicLearnSession(res.learnSession) }, 201);
       }
     } catch (error) {
       if (error instanceof HttpError) throw error;
@@ -131,14 +134,14 @@ export function learnRoutes(ctx: Ctx) {
     const body = await jsonBody(c, AddLearnVideoUrlRequest);
     const signal = AbortSignal.any([ctx.shutdown, c.req.raw.signal]);
     const res = await addLearnVideoFromUrl(ctx, learnId, body.url, signal);
-    return c.json(res, 201);
+    return c.json({ ...res, learnSession: publicLearnSession(res.learnSession) }, 201);
   });
 
   r.delete("/learn/:learnId/videos/:videoId", (c) => {
     const learnId = c.req.param("learnId");
     requireLearn(learnId);
     const learnSession = deleteLearnVideo(ctx, learnId, c.req.param("videoId"));
-    return c.json({ learnSession });
+    return c.json({ learnSession: publicLearnSession(learnSession) });
   });
 
   // Poster thumbnail for a reference video.
@@ -151,6 +154,17 @@ export function learnRoutes(ctx: Ctx) {
     return new Response(new Uint8Array(bytes), {
       headers: { "Content-Type": "image/jpeg", "Cache-Control": "private, max-age=3600" },
     });
+  });
+
+  r.get("/learn/:learnId/videos/:videoId/transcript", async (c) => {
+    const session = requireLearn(c.req.param("learnId"));
+    const video = session.videos.find(v => v.id === c.req.param("videoId"));
+    if (!video?.measurements?.speechGaps?.hasTranscript) throw notFound("reference transcript");
+    const transcript = await readFile(learnTranscriptPath(ctx, session.id, video.id), "utf8").catch(() => {
+      throw notFound("reference transcript");
+    });
+    c.header("Cache-Control", "no-store");
+    return c.json({ videoId: video.id, source: video.measurements.speechGaps.source, transcript });
   });
 
   // Pre-extracted smart key frame for Compare view & agent inspection.
@@ -234,7 +248,7 @@ export function learnRoutes(ctx: Ctx) {
     requireLearn(learnId);
     const body = await jsonBody(c, LearnPreviewRenderRequest);
     const res = await renderLearnPreview(ctx, learnId, body, AbortSignal.any([ctx.shutdown, c.req.raw.signal]));
-    return c.json(res);
+    return c.json(res.learnSession ? { ...res, learnSession: publicLearnSession(res.learnSession) } : res);
   });
 
   r.get("/learn/:learnId/graphics/:graphicId/thumbnail", async (c) => {
@@ -262,9 +276,13 @@ export function learnRoutes(ctx: Ctx) {
       if (!prompt && !videoIds.length) {
         throw badRequest("empty_learn_request", "Drop a reference video or type a message first.");
       }
-      const home = ctx.db.prepare("SELECT id FROM projects WHERE deleted_at IS NULL ORDER BY updated_at DESC LIMIT 1").get() as { id: string } | undefined;
-      if (!home) throw conflict("no_project", "Create a project first. Scarlet runs its requests from one.");
-      const instruction = prompt || `Study the reference ${videoIds.length === 1 ? "video" : "videos"} and build a matching Style and Skill.`;
+      const hasOriginal = session.videos.some(v => v.originalFor && videoIds.includes(v.id));
+      if (session.videos.some(v => v.originalFor && videoIds.includes(v.id) && !videoIds.includes(v.originalFor))) {
+        throw badRequest("missing_finished_video", "Include the finished video with its original recording.");
+      }
+      const instruction = prompt || (hasOriginal
+        ? "Study the finished videos and compare each with its available original to build a matching Style and Skill."
+        : `Study the reference ${videoIds.length === 1 ? "video" : "videos"} and build a matching Style and Skill.`);
       const agent = body.agent ?? ctx.settings().defaultAgent;
       assertSelectedModelsAvailable(ctx, {
         agent,
@@ -272,7 +290,7 @@ export function learnRoutes(ctx: Ctx) {
         kind: "learn_from_video",
       });
       const task = createTask(ctx, {
-        projectId: home.id,
+        projectId: LIBRARY_PROJECT_ID,
         kind: "learn_from_video",
         agent,
         model: body.model,
@@ -315,7 +333,7 @@ export function learnRoutes(ctx: Ctx) {
       saveTask(ctx, { ...task, resultLearnSessionId: saved.id });
       return saved;
     }, "immediate")();
-    return c.json({ learnSession });
+    return c.json({ learnSession: publicLearnSession(learnSession) });
   });
 
   // Delegate watching a Learn reference video stretch to a vision-capable helper model.
@@ -400,7 +418,7 @@ export function learnRoutes(ctx: Ctx) {
       ? await jsonBody(c, SaveLearnToLibraryRequest)
       : {};
     const saved = await saveLearnSessionToLibrary(ctx, c.var.user, learnId, body);
-    return c.json(saved);
+    return c.json({ ...saved, learnSession: publicLearnSession(saved.learnSession) });
   });
 
   return r;

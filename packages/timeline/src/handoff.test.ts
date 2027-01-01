@@ -45,6 +45,11 @@ describe("rates and timecode", () => {
       .toEqual(["Café.mov", "Cafe\u0301 2.mov", "CAFE\u0301 3.MOV"]);
   });
 
+  it("numbers copies whose names a case-insensitive Mac reads alike even after lowercasing", () => {
+    expect(handoffFileNames(["Straße.mov", "STRASSE.mov", "STRAẞE.MOV", "ος.wav", "οσ.wav"]))
+      .toEqual(["Straße.mov", "STRASSE 2.mov", "STRAẞE 3.MOV", "ος.wav", "οσ 2.wav"]);
+  });
+
   it("names the copies as Windows will write them: no trailing dots or spaces, no device names", () => {
     expect(handoffFileNames(["take.mov. ", "notes. . ", "CON.mov", "nul", "Com1.tar.gz", "lpt9.wav", "console.mov", "aux.mov"]))
       .toEqual(["take.mov", "notes", "CON_.mov", "nul_", "Com1_.tar.gz", "lpt9_.wav", "console.mov", "aux_.mov"]);

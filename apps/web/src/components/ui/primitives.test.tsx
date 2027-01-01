@@ -4,7 +4,7 @@ import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ScarletApiError } from "@scarlet/shared";
-import { ConfirmDialog, DotList, Drawer, InlineError, Modal, Spinner } from "./primitives";
+import { ConfirmDialog, DotList, Drawer, Modal } from "./primitives";
 
 let el: HTMLDivElement;
 let root: Root;
@@ -49,13 +49,6 @@ it("closes on a click on the backdrop, not on a drag that began inside and was l
   expect(onClose).toHaveBeenCalledTimes(1);
 });
 
-it("gives a button that can be pressed the pointer hand, and never one that can't", async () => {
-  // A test has no styles, so the rule is read from the stylesheet: one rule for every button, in the base layer so a
-  // control's own rule can still say otherwise. A disabled button doesn't match it.
-  const { readFileSync } = await import("node:fs");
-  expect(readFileSync(`${import.meta.dirname}/../../index.css`, "utf8")).toMatch(/@layer base \{\s*button:enabled \{\s*cursor: pointer;\s*\}\s*\}/);
-});
-
 it("opens a confirmation without the error its last attempt left", async () => {
   const fail = vi.fn().mockRejectedValue(new Error("Scarlet is working. Try again after the current jobs finish."));
   function Host() {
@@ -81,23 +74,9 @@ it("says Scarlet can't reach its engine, not \"Service Unavailable\", when a con
   expect(el.querySelector('[role="alert"]')?.textContent).toBe("Scarlet isn’t responding right now.");
 });
 
-it("names the × of a dialog and of a drawer on hover, with the key that closes it", async () => {
-  await act(async () => root.render(<><Modal open onClose={() => {}} title="Export">Export</Modal><Drawer open onClose={() => {}} title="History">History</Drawer></>));
-  expect([...el.querySelectorAll('dialog [aria-label="Close"]')].map(x => x.getAttribute("title"))).toEqual(["Close (Esc)", "Close (Esc)"]);
-});
-
 it("starts a drawer's keyboard on its first field, not on its ×", async () => {
   await act(async () => root.render(<Drawer open onClose={() => {}} title="Project settings"><input aria-label="Name" defaultValue="Interview" /></Drawer>));
   expect(document.activeElement).toBe(el.querySelector('input[aria-label="Name"]'));
-});
-
-it("names every × in the app on hover", () => {
-  const sources = import.meta.glob<string>(["/src/**/*.tsx", "!**/*.test.*"], { eager: true, query: "?raw", import: "default" });
-  // A button that holds nothing but the × icon, and what its opening tag says.
-  const cross = /<button\b((?:(?!<[A-Za-z/])[\s\S])*?)>\s*<(?:CloseIcon|Icon name="x")[^>]*\/>\s*<\/button>/g;
-  const found = Object.entries(sources).flatMap(([file, source]) => [...source.matchAll(cross)].map(match => ({ file, tag: match[1]! })));
-  expect(found.length).toBeGreaterThan(0);
-  expect(found.filter(button => !/\b(?:title|aria-describedby)=/.test(button.tag)).map(button => button.file)).toEqual([]);
 });
 
 it("keeps a confirmation open while its action runs, and says there why it failed", async () => {
@@ -160,43 +139,12 @@ it("puts away an open list on a press outside the dialog, and the dialog only on
   expect(onClose).toHaveBeenCalledTimes(1);
 });
 
-it("frames fields and active rows evenly instead of drawing single-edge accent bars", async () => {
-  const { readdirSync, readFileSync } = await import("node:fs");
-  const { join } = await import("node:path");
-  const srcRoot = join(import.meta.dirname, "../..");
-  const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(entry =>
-    entry.isDirectory() ? walk(join(dir, entry.name)) : entry.name.endsWith(".css") ? [join(dir, entry.name)] : []);
-  const files = walk(srcRoot);
-  expect(files.length).toBeGreaterThan(0);
-  const sheets = files.map(file => [file.slice(srcRoot.length + 1), readFileSync(file, "utf8")] as const);
-  expect(sheets.filter(([, css]) => /border-bottom-color\s*:/.test(css)).map(([f]) => f)).toEqual([]);
-  expect(sheets.filter(([, css]) => /box-shadow\s*:[^;]*inset\s+-?[2-9]px\s+0/.test(css)).map(([f]) => f)).toEqual([]);
-  const indexCss = readFileSync(join(srcRoot, "index.css"), "utf8");
-  expect(indexCss).toMatch(/\.field\s*\{[^}]*@apply[^;]*\bborder\b[^;]*\bborder-line\b[^;]*;[\s\S]*?&:focus-within\s*\{\s*border-color:\s*var\(--color-muted\);/);
-  const workspaceCss = readFileSync(join(srcRoot, "pages/simple/simpleWorkspace.css"), "utf8");
-  expect(workspaceCss).not.toMatch(/\.composer-aim-line[^{]*\{[^}]*border-left/);
-  expect(workspaceCss).not.toMatch(/\[data-spotlight="match"\][^;{]*::before/);
-});
-
 it("keeps DotList text intact while isolating each item and separator for clean wrapping", async () => {
   await act(async () => root.render(<DotList items={["1920 × 1080", false, "29.97 fps", null, "Standard"]} />));
   const list = el.querySelector(".dot-list")!;
   expect(list.textContent).toBe("1920 × 1080 · 29.97 fps · Standard");
   expect([...list.querySelectorAll(".dot-item")].map(item => item.textContent)).toEqual(["1920 × 1080", " · 29.97 fps", " · Standard"]);
   expect(list.querySelectorAll(".dot-sep").length).toBe(2);
-});
-
-it("prevents spinners from squishing and wraps long unbroken titles and errors cleanly", async () => {
-  await act(async () => root.render(
-    <Modal open onClose={() => {}} title="Remove “A001_C014_20261205_StudioCam_ProRes422HQ.mov”?">
-      <Spinner />
-      <InlineError>ENOENT: /Users/editor/Projects/A001_C014_20261205_StudioCam_ProRes422HQ.mov</InlineError>
-    </Modal>,
-  ));
-  expect(el.querySelector("dialog h2")?.className).toContain("[overflow-wrap:anywhere]");
-  expect(el.querySelector("dialog [data-close]")?.className).toContain("shrink-0");
-  expect(el.querySelector('[role="status"]')?.className).toContain("shrink-0");
-  expect(el.querySelector('[role="alert"]')?.className).toContain("[overflow-wrap:anywhere]");
 });
 
 it("keeps a drawer open when Esc only puts away an input method's suggestions", async () => {

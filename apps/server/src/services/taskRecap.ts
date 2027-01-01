@@ -33,19 +33,24 @@ function unchecked(ctx: Ctx, change: Change): string {
   }
 }
 
+type SessionOpen = { taskId: string; place: number };
+
 /**
  * Where a run's session last opened, in the order things were logged. The host logs `init` as the harness takes an
  * attempt's prompt, so one cut short before that heard nothing of it.
  */
-function lastOpened(ctx: Ctx, attempts: Task[]): { taskId: string; place: number } | undefined {
+function lastOpened(ctx: Ctx, attempts: Task[]): SessionOpen | undefined {
   return ctx.db.prepare(`SELECT task_id AS taskId, rowid AS place FROM task_events INDEXED BY task_events_task
     WHERE task_id IN (SELECT value FROM json_each(?)) AND json_extract(json, '$.data.kind') = 'init' ORDER BY rowid DESC LIMIT 1`)
-    .get(JSON.stringify(attempts.map(t => t.id))) as { taskId: string; place: number } | undefined;
+    .get(JSON.stringify(attempts.map(t => t.id))) as SessionOpen | undefined;
 }
+
+const answerMediaIds = (answer: Pick<TaskEvent, "data">): string[] =>
+  Array.isArray(answer.data?.mediaIds) ? answer.data.mediaIds.filter((id): id is string => typeof id === "string") : [];
 
 /** The editor's answer as the session that asked is told it, with the project media they named. */
 export function answerInstruction(project: Pick<Project, "media">, answer: Pick<TaskEvent, "text" | "data">): string {
-  const ids = Array.isArray(answer.data?.mediaIds) ? answer.data.mediaIds.filter((id): id is string => typeof id === "string") : [];
+  const ids = answerMediaIds(answer);
   const media = ids.length
     ? `\nProject media referenced with this answer: ${ids.map(id => {
       const m = project.media.find(asset => asset.id === id);
@@ -56,36 +61,62 @@ export function answerInstruction(project: Pick<Project, "media">, answer: Pick<
 }
 
 /** The editor's last answer, when the run was cut short before its session opened with it. */
-function unheardAnswer(ctx: Ctx, attempts: Task[]): string[] {
-  const last = attempts.flatMap(t => ctx.repos.taskEvents.list(t.id, "questionsAndAnswers")).at(-1);
+function unheardAnswer(ctx: Ctx, attempts: Task[], opened: SessionOpen | undefined): string[] {
+  let last: ReturnType<Ctx["repos"]["taskEvents"]["list"]>[number] | undefined;
+  for (let i = attempts.length - 1; i >= 0; i--) {
+    const qa = ctx.repos.taskEvents.list(attempts[i]!.id, "questionsAndAnswers");
+    if (qa.length) {
+      last = qa.at(-1);
+      break;
+    }
+  }
   if (last?.type !== "answer") return [];
   const { place } = ctx.db.prepare("SELECT rowid AS place FROM task_events WHERE id = ?").get(last.id) as { place: number };
-  return place < (lastOpened(ctx, attempts)?.place ?? 0) ? [] : [answerInstruction(ctx.repos.projects.get(attempts[0]!.projectId)!, last)];
+  if (place < (opened?.place ?? 0)) return [];
+  const ids = answerMediaIds(last);
+  const media = ids.length ? ctx.repos.projects.assets(attempts[0]!.projectId, new Set(ids)) : [];
+  return [answerInstruction({ media }, last)];
 }
 
 /** The edits a run tried to save after its last saved change and Scarlet refused, newest last, each said once. */
 function refusedSinceLastSave(ctx: Ctx, attempts: Task[]): string[] {
-  const events = attempts.flatMap(t => ctx.repos.taskEvents.list(t.id));
-  const lastSave = events.findLastIndex(e => e.type === "change");
-  const said = new Set<string>();
-  for (const ev of events.slice(lastSave + 1)) {
-    const tool = typeof ev.data?.tool === "string" ? ev.data.tool.replace(/^scarlet\./, "") : "";
-    if (ev.type !== "log" || ev.data?.kind !== "tool_refused" || !tool || (tool !== "hand_off" && toolAnnotations(tool).readOnlyHint)) continue;
-    const refusal = `${tool}: ${cutText(ev.text.replace(/^Error:\s*/, "").replace(/\s+/g, " ").trim(), 400)}`;
-    said.delete(refusal);
-    said.add(refusal);
+  if (!attempts.length) return [];
+  const stmt = ctx.db.prepare(`SELECT json_extract(json, '$.type') AS type,
+      CASE WHEN json_type(json, '$.text') = 'text' THEN json_extract(json, '$.text') END AS text,
+      CASE WHEN json_type(json, '$.data.tool') = 'text' THEN json_extract(json, '$.data.tool') END AS tool
+    FROM task_events
+    WHERE task_id = ?
+      AND (json_extract(json, '$.type') = 'change'
+        OR (json_extract(json, '$.type') = 'log' AND json_extract(json, '$.data.kind') = 'tool_refused'))
+    ORDER BY at DESC, rowid DESC`);
+  const seen = new Set<string>();
+  const newestFirst: string[] = [];
+  // Walk attempts newest-to-oldest instead of one query ordered by task_id or timestamp, keeping attempt order intact.
+  outer: for (let i = attempts.length - 1; i >= 0; i--) {
+    for (const row of stmt.iterate(attempts[i]!.id) as Iterable<{ type: unknown; text: unknown; tool: unknown }>) {
+      if (row.type === "change") break outer;
+      const tool = typeof row.tool === "string" ? row.tool.replace(/^scarlet\./, "") : "";
+      if (!tool || (tool !== "hand_off" && toolAnnotations(tool).readOnlyHint)) continue;
+      const text = typeof row.text === "string" ? row.text : "";
+      const refusal = `${tool}: ${cutText(text.replace(/^Error:\s*/, "").replace(/\s+/g, " ").trim(), 400)}`;
+      if (!seen.has(refusal)) {
+        seen.add(refusal);
+        newestFirst.push(refusal);
+        if (newestFirst.length === 3) break outer;
+      }
+    }
   }
-  return [...said].slice(-3);
+  return newestFirst.reverse();
 }
 
 /**
  * What a run's own session doesn't hold of its work: the saves Scarlet refused after its last saved change, which a run
  * cut short may never have heard, and each saved change as it stands now, which the editor may have decided since.
  */
-function sessionLacks(ctx: Ctx, attempts: Task[]): string[] {
+function sessionLacks(ctx: Ctx, attempts: Task[], lastOpen: SessionOpen | undefined): string[] {
   const lines: string[] = [];
   // Those of the last attempt whose session opened: one cut short after it, before it opened, never heard of them.
-  const opened = lastOpened(ctx, attempts)?.taskId;
+  const opened = lastOpen?.taskId;
   const unsaved = refusedSinceLastSave(ctx, attempts.slice(opened ? attempts.findIndex(t => t.id === opened) : -1));
   if (unsaved.length) {
     // A restart that lands just after a refused save leaves that work undone, and nothing in the saved changes says so
@@ -159,7 +190,7 @@ function workRecapLines(ctx: Ctx, attempts: Task[], planTask: Task, events: Retu
   for (const [mediaId, ranges] of scans) {
     lines.push(`Scanned source seconds on ${mediaId}: ${mergeRanges(ranges).map(r => `${r.start}–${r.end}`).join(", ")}`);
   }
-  lines.push(...sessionLacks(ctx, attempts));
+  lines.push(...sessionLacks(ctx, attempts, lastOpened(ctx, attempts)));
   return lines;
 }
 
@@ -172,7 +203,8 @@ function workRecapLines(ctx: Ctx, attempts: Task[], planTask: Task, events: Retu
 export function sinceStoppedInstruction(ctx: Ctx, task: Task, rootId: string, current?: string): string {
   const run = runAttempts(task.projectId, rootId);
   const attempts = ctx.repos.tasks.select(run.where, run.params, "created_at, rowid").filter(t => t.id !== current);
-  const lines = [...unheardAnswer(ctx, attempts), ...transcriptsLacked(ctx, task), ...(attempts.length ? sessionLacks(ctx, attempts) : [])];
+  const opened = attempts.length ? lastOpened(ctx, attempts) : undefined;
+  const lines = [...unheardAnswer(ctx, attempts, opened), ...transcriptsLacked(ctx, task), ...(attempts.length ? sessionLacks(ctx, attempts, opened) : [])];
   return lines.length ? ["Since you stopped:", ...lines].join("\n") : "";
 }
 
@@ -183,7 +215,8 @@ export function sinceStoppedInstruction(ctx: Ctx, task: Task, rootId: string, cu
 export function recoveryInstruction(ctx: Ctx, task: Task, rootId?: string, current?: string): string {
   const run = rootId && runAttempts(task.projectId, rootId);
   const attempts = run ? ctx.repos.tasks.select(run.where, run.params, "created_at, rowid").filter(t => t.id !== current) : [task];
-  const events = attempts.flatMap(t => ctx.repos.taskEvents.list(t.id, rootId ? "conversation" : "questionsAndAnswers"));
+  const byTask = rootId ? ctx.repos.taskEvents.conversations(attempts.map(t => t.id)) : undefined;
+  const events = byTask ? attempts.flatMap(t => byTask[t.id] ?? []) : ctx.repos.taskEvents.list(task.id, "questionsAndAnswers");
   const first = attempts[0]!;
   const initial = requestInstruction(first).trim()
     || (first.context.attachments?.length ? `Attached ${first.context.attachments.map(a => a.name).join(", ")}.` : "");
@@ -221,10 +254,11 @@ function transcriptsLacked(ctx: Ctx, before?: Task): string[] {
 export function answerHandoffInstruction(ctx: Ctx, task: Task, before?: Task): string {
   const run = task.resumeRootId && runAttempts(task.projectId, task.resumeRootId);
   const attempts = run ? ctx.repos.tasks.select(run.where, run.params, "created_at, rowid") : [task];
-  const events = attempts.flatMap(t => ctx.repos.taskEvents.list(t.id, "conversation"));
+  const byTask = ctx.repos.taskEvents.conversations(attempts.map(t => t.id));
+  const events = attempts.flatMap(t => byTask[t.id] ?? []);
   const priorQa = attempts
     .filter(t => t.id !== task.id)
-    .flatMap(t => ctx.repos.taskEvents.list(t.id, "questionsAndAnswers"));
+    .flatMap(t => (byTask[t.id] ?? []).filter(e => e.type === "question" || e.type === "answer"));
   const work = workRecapLines(ctx, attempts, task, events);
   const first = attempts[0]!;
   const initial = requestInstruction(first).trim()

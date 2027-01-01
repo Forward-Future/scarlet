@@ -51,7 +51,7 @@ beforeAll(async () => {
   // The host speaks for the first 3 s of their recording; the guest from 2.5 s of theirs.
   await recording("host", "red", 0, 3);
   await recording("guest", "blue", 2.5, 6);
-}, 60_000);
+});
 afterAll(() => rm(dir, { recursive: true, force: true }));
 
 /** Host (red) 0–2 s from their 0–2 s; guest (blue) 2–4 s from their 3–5 s: one picture cut at 2 s. */

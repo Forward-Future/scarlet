@@ -1058,7 +1058,10 @@ it("waits to offer the sample project until FFmpeg is installed, since the sampl
   const missing = { installed: false, canInstall: true };
   vi.spyOn(desktopModule, "isDesktop").mockReturnValue(true);
   vi.spyOn(desktop, "ffmpegStatus").mockResolvedValue(missing);
-  vi.spyOn(desktop, "ffmpegInstall").mockResolvedValue({ ...missing, installed: true });
+  let finish!: () => void;
+  vi.spyOn(desktop, "ffmpegInstall").mockImplementation(() => new Promise(resolve => {
+    finish = () => resolve({ ...missing, installed: true });
+  }));
   vi.spyOn(api, "projects").mockResolvedValue({ projects: [] });
   vi.spyOn(api, "trash").mockResolvedValue({ projects: [] });
   vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings });
@@ -1072,9 +1075,10 @@ it("waits to offer the sample project until FFmpeg is installed, since the sampl
   const button = (text: string) => [...container.querySelectorAll("button")].find(b => b.textContent?.trim() === text);
   try {
     await act(async () => root.render(<MemoryRouter><ProjectsPage /></MemoryRouter>));
-    await vi.waitFor(() => expect(button("Install FFmpeg")).toBeTruthy());
+    expect(desktop.ffmpegInstall).toHaveBeenCalledOnce();
+    expect(container.textContent).not.toContain("FFmpeg");
     expect(button("Try a sample project")).toBeUndefined();
-    await act(async () => button("Install FFmpeg")!.click());
+    await act(async () => finish());
     expect(button("Install FFmpeg")).toBeUndefined();
     expect(button("Try a sample project")).toBeTruthy();
   } finally {

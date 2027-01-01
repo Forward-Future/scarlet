@@ -4,7 +4,9 @@ import { audioWorker } from "../transcribe/audioWorker.js";
 import { clip, logId } from "../logText.js";
 import { errorMessage } from "../util.js";
 import { SHOW_EDGE_HEIGHT } from "@scarlet/shared";
+import { computerCrowded } from "./computerLoad.js";
 import { editorFirst } from "./editorFirst.js";
+import { availableMemory, effectiveRenderLimits } from "./machine.js";
 import { faceSamples } from "./faces.js";
 import { lipSync } from "./lipSync.js";
 import { pictureCuts } from "./pictureCuts.js";
@@ -143,7 +145,8 @@ async function heldFor(ctx: Ctx, state: Ahead): Promise<number> {
   const busy = ctx.db.indexed(`SELECT 1 WHERE EXISTS (SELECT 1 FROM tasks WHERE state IN ('claimed','running')) OR EXISTS
     (SELECT 1 FROM renders INDEXED BY renders_pending WHERE state IN ('queued','running') AND state = 'running')`, query => query.get());
   const copying = ctx.db.prepare("SELECT DISTINCT worker_pid FROM source_cache_requests WHERE worker_pid IS NOT NULL").all() as Array<{ worker_pid: number }>;
-  if (busy || copying.some(({ worker_pid }) => engineIsAlive(ctx, worker_pid))) return LOOK_AGAIN_MS;
+  const lowMemory = availableMemory() !== undefined && effectiveRenderLimits(ctx.settings()).lowMemory;
+  if (busy || computerCrowded() || lowMemory || copying.some(({ worker_pid }) => engineIsAlive(ctx, worker_pid))) return LOOK_AGAIN_MS;
   const now = performance.now();
   if (!state.power || now - state.power.asked >= POWER_STANDS_MS) state.power = { asked: now, battery: await onBattery(ctx.shutdown) };
   return state.power.battery ? LOOK_AGAIN_ON_BATTERY_MS : 0;
@@ -153,7 +156,9 @@ async function heldFor(ctx: Ctx, state: Ahead): Promise<number> {
 async function nextReading(ctx: Ctx, state: Ahead): Promise<Reading | number | undefined> {
   const { projects } = state;
   // The editor's playback goes first. Where the processes of a reading can't be put behind it, not even a quick one begins.
-  const playing = editorFirst.editorActive(), quickToo = !playing || editorFirst.lowers;
+  const playing = editorFirst.editorActive();
+  const strained = computerCrowded() || (availableMemory() !== undefined && effectiveRenderLimits(ctx.settings()).lowMemory);
+  const quickToo = (!playing || editorFirst.lowers) && !strained;
   let next: Reading | undefined;
   for (const [projectId, known] of [...projects]) {
     // A project that is paused, put away or gone is heard of again when it goes on.

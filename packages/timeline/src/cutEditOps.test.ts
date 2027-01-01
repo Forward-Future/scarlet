@@ -180,6 +180,14 @@ describe("expandCutEdits", () => {
     expect(expandCutEdits(before, undefined, FPS, [{ op: "adjustCut", at: 10, deltaStart: 0.01, deltaEnd: -0.5 }]).edits[0]!.shift).toBeCloseTo(0.5, 5);
   });
 
+  it("reports a retry time on the saved version even when a previous instruction moved the next join", () => {
+    const before = multiTrackFixture();
+    const first = { op: "restoreCut" as const, at: 10 };
+    expect(() => expandCutEdits(before, undefined, FPS, [first, { op: "restoreCut", at: 18 }]))
+      .toThrow(/moved 18\.000 s to 20\.000 s.*nearest cut join on the saved version is at 16\.000 s/);
+    expect(expandCutEdits(before, undefined, FPS, [first, { op: "restoreCut", at: 16 }]).edits[1]!.at).toBeCloseTo(18);
+  });
+
   it("snaps slight rounding on `at` and reports the nearest join when no cut is at `at`", () => {
     const before = multiTrackFixture();
     // 10.01 is within tolerance of the join at 10.0.
@@ -286,5 +294,14 @@ describe("expandCutEdits", () => {
     const longer = applyOps(still, expandCutEdits(still, media, FPS, [{ op: "adjustCut", at: 26, deltaStart: 2 }]).ops as Parameters<typeof applyOps>[1]);
     expect(timelineDuration(longer)).toBeCloseTo(28, 5);
     expect(playing(longer).every(([frame]) => frame === 20)).toBe(true);
+  });
+
+  it("emits only changed marker fields when a cut edit ripples a downstream to-do marker", () => {
+    const before = emptyTimeline("prj_cut_ops");
+    before.tracks[0]!.clips = [makeMediaClip("cam", 0, 10, 0), makeMediaClip("cam", 12, 30, 10)];
+    before.markers = [{ id: "mk_todo", time: 20, end: 24, kind: "todo", text: "Insert clip here", resolved: false }];
+    const { ops } = expandCutEdits(before, media, FPS, [{ op: "adjustCut", at: 10, deltaEnd: 1 }]);
+    const markerOps = ops.filter(op => op.op === "updateMarker");
+    expect(markerOps).toEqual([{ op: "updateMarker", markerId: "mk_todo", patch: { time: 19, end: 23 } }]);
   });
 });

@@ -14,6 +14,7 @@ import type { Ctx } from "../context.js";
 import { conflict, HttpError, notFound } from "../errors.js";
 import { assertDiskSpace } from "../services/diskSpace.js";
 import { deleteLut, isValidLutFilename, MAX_LUT_BYTES, readLuts, setLinkedLut } from "../services/luts.js";
+import { checkPinnedText } from "../services/skillChecks.js";
 import { deleteSkill, findDuplicateSkill, mirrorSkill, outOfBoxSkill, unmirrorSkill } from "../services/skills.js";
 import { deleteStyleGuide, findDuplicateStyleGuide, listStyleGuides } from "../services/styleGuides.js";
 import { deleteTransitionPack, isValidTransitionFilename, MAX_TRANSITION_PACK_BYTES, readTransitionPacks, setLinkedTransition } from "../services/transitions.js";
@@ -235,9 +236,9 @@ export class SharedLibrary {
     }
     return track;
   }
-  private publishIfChanged() {
+  private publishIfChanged(scan?: ReturnType<SharedLibrary["scan"]>) {
     if (this.ctx.shutdown.aborted) return;
-    const view = this.status();
+    const view = this.buildStatus(Date.now(), scan);
     const sig = JSON.stringify({
       state: view.state,
       kinds: view.kinds,
@@ -270,6 +271,9 @@ export class SharedLibrary {
   }
 
   status(now = Date.now()): LibrarySyncView {
+    return this.buildStatus(now);
+  }
+  private buildStatus(now: number, scan?: ReturnType<SharedLibrary["scan"]>): LibrarySyncView {
     const peers = this.links.enabled() ? this.links.peers() : [];
     const taskModelSync = this.modelStatus(now);
     const peerIds = new Set(peers.map(p => p.id));
@@ -279,9 +283,9 @@ export class SharedLibrary {
     if (!peers.length) {
       return { state: "synced", kinds: emptyKinds("synced"), syncing: false, peers: [], taskModelSync };
     }
-    const scan = this.scan();
-    const { localErrors } = scan;
-    const localMap = this.statusRevisions(scan);
+    const snapshot = scan ?? this.scan();
+    const { localErrors } = snapshot;
+    const localMap = this.statusRevisions(snapshot);
 
     const peerViews: PeerLibrarySync[] = peers.map(peer => {
       const track = this.peerState.get(peer.id);
@@ -491,6 +495,8 @@ export class SharedLibrary {
       .map(r => [itemKey(r.kind,r.id),{...r,deleted:!!r.deleted,over:r.deleted && r.fingerprint ? Number(r.fingerprint) : undefined}]));
     const { items: locals, stockSkills: stock, errors: localErrors } = this.readLocals();
     const formats = new Map((this.ctx.db.prepare("SELECT * FROM linked_style_formats").all() as {id:string;time:number;origin:string;format:number;asked:number}[]).map(f => [f.id,f]));
+    const writes: Array<() => void> = [];
+    const edited: string[] = [];
     for (const {kind,id,format:least=1} of locals) if (kind === "style") {
       const r = saved.get(itemKey(kind,id)), f = formats.get(id);
       if (!r || r.deleted) continue;
@@ -498,7 +504,7 @@ export class SharedLibrary {
       r.format = known ? f.format : least;
       r.asked = !!known && !!f.asked;
       // An earlier Scarlet saved it without one. Noted the first time it's seen, before anything is taken off it here.
-      if (!known) this.note(r);
+      if (!known) writes.push(() => this.note(r));
     }
     let time = Date.now();
     const maxAllowed = time + MAX_FUTURE_SKEW_MS;
@@ -511,16 +517,19 @@ export class SharedLibrary {
       const r = {kind,id,time:++time,origin:this.links.id,deleted:false,fingerprint,
         // An edit to a copy that was cut down leaves it cut down, until another computer fills it in. One that was filled in here is whole.
         ...(kind === "style" && {format:old && !old.deleted ? Math.max(Math.ceil(formatOf(old)),least) : STYLE_FORMAT})};
-      this.save(r); saved.set(k,r);
-      if (this.initializedScan && !this.applying) this.localEditsSinceStart.add(k);
+      writes.push(() => this.save(r)); saved.set(k,r);
+      if (this.initializedScan && !this.applying) edited.push(k);
     }
     // A shared skill set back to the text Scarlet ships is a stock skill here again. That isn't a delete elsewhere.
     // Never mark a kind's saved items deleted when that kind couldn't be read locally.
     for (const [k,r] of saved) if (!r.deleted && !localErrors[r.kind] && !current.has(k) && !stock.has(k)) {
       const gone = {...r,over:r.time,time:++time,origin:this.links.id,deleted:true,fingerprint:""};
-      this.record(gone); saved.set(k,gone);
-      if (this.initializedScan && !this.applying) this.localEditsSinceStart.add(k);
+      writes.push(() => this.record(gone)); saved.set(k,gone);
+      if (this.initializedScan && !this.applying) edited.push(k);
     }
+    // Batch writes after reading and diffing so steady-state scans take no write lock and changes commit once.
+    if (writes.length > 0) this.ctx.db.savepoint(() => { for (const write of writes) write(); });
+    for (const k of edited) this.localEditsSinceStart.add(k);
     this.initializedScan = true;
     // Seeding an identical custom copy changes only its provenance. A later release
     // may change its contents, so never acknowledge a revision on the ID alone.
@@ -554,13 +563,14 @@ export class SharedLibrary {
   }
   private async pull() {
     if (!this.links.enabled()) return;
+    let lastScan: ReturnType<SharedLibrary["scan"]> | undefined;
     for (const peer of this.links.peers().filter(p => p.online)) {
       if (this.ctx.shutdown.aborted) return;
-      await this.pullPeer(peer.id, true);
+      lastScan = await this.pullPeer(peer.id, true);
     }
-    this.publishIfChanged();
+    this.publishIfChanged(lastScan);
   }
-  private async pullPeer(peerId: string, recheckMissing: boolean): Promise<void> {
+  private async pullPeer(peerId: string, recheckMissing: boolean): Promise<ReturnType<SharedLibrary["scan"]> | undefined> {
     const track = this.trackFor(peerId);
     let revisions:Revision[];
     try {
@@ -598,9 +608,11 @@ export class SharedLibrary {
       return;
     }
     if (this.unchecked) this.restoreNames();
-    const {saved, localErrors} = this.scan();
+    const initial = this.scan();
+    const { saved, localErrors } = initial;
     const deleted = new Map(revisions.filter(r => r.deleted && r.kind === "skill").map(r => [r.id,r]));
     const failedKinds = new Set<Kind>();
+    let attempted = false;
     // The style that is the default here comes first: another one taken in as the default clears that here by itself, and
     // what an earlier Scarlet left out of this one would then look taken off there.
     const givesUp = revisions.filter(r => r.kind === "style" && !r.deleted && !localErrors.style && wanted(r,saved.get(itemKey(r.kind,r.id)),peerId)
@@ -611,6 +623,7 @@ export class SharedLibrary {
       if (localErrors[r.kind]) continue;
       const k = itemKey(r.kind,r.id);
       if (!wanted(r,saved.get(k),peerId)) continue;
+      attempted = true;
       try {
         await this.apply(peerId,r,k,deleted);
       } catch(e) {
@@ -627,7 +640,7 @@ export class SharedLibrary {
     for (const kind of sharedLibraryKinds) {
       if (!localErrors[kind] && !failedKinds.has(kind)) delete track.errors[kind];
     }
-    const after = this.scan();
+    const after = attempted ? this.scan() : initial;
     const localMap = this.statusRevisions(after);
     const now = Date.now();
     for (const key of new Set([...localMap.keys(), ...track.revisions.keys()])) {
@@ -637,6 +650,7 @@ export class SharedLibrary {
         track.aheadSince.set(key, now);
       }
     }
+    return after;
   }
   private item(kind:Kind,id:string):Item | null | undefined {
     if (kind === "skill") return this.ctx.repos.skills.get(id);
@@ -711,6 +725,7 @@ export class SharedLibrary {
       }
     }
     const placed = Skill.parse({...merged.skill,id});
+    for (const local of [mine, other]) if (local) checkPinnedText(this.ctx, local, placed.content);
     const changed = !sameSkill(placed,skill) || merged.versions.length !== versions.length;
     this.ctx.db.transaction(() => {
       for (const old of [mine,other]) if (old && old.id !== id) replaceSkill(this.ctx,old,id);

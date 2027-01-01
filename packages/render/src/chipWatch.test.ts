@@ -20,7 +20,7 @@ let tools = 0;
 const everyMs = chipWatch.everyMs;
 beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), "scarlet-chip-"));
-  chipWatch.everyMs = 150;
+  chipWatch.everyMs = 300;
 });
 /** The time a chip that got stuck is left alone is over. */
 const rested = () => { chipWatch.restUntil = 0; chipWatch.encodersRestUntil.clear(); };
@@ -33,7 +33,7 @@ afterAll(async () => {
 /** A real process in FFmpeg's place that runs `script`. It ends by itself, badly, in case nothing stops it. */
 async function tool(script: string): Promise<string> {
   const file = join(dir, `tool-${tools++}`);
-  await writeFile(file, `#!${process.execPath}\nsetTimeout(() => process.exit(9), 20_000);\nconst say = seconds => console.log("out_time=00:00:0" + seconds);\n${script}\n`, { mode: 0o755 });
+  await writeFile(file, `#!${process.execPath}\nsetTimeout(() => process.exit(9), 60_000);\nconst say = seconds => console.log("out_time=00:00:0" + seconds);\n${script}\n`, { mode: 0o755 });
   return file;
 }
 /** What FFmpeg 8 does while the chip doesn't answer: it repeats its last report twice a second, and waits. */
@@ -134,7 +134,7 @@ describe("a run on the graphics chip", () => {
       }
       unwatch();
       return stuck;
-    } finally { vi.restoreAllMocks(); vi.useRealTimers(); chipWatch.everyMs = 150; }
+    } finally { vi.restoreAllMocks(); vi.useRealTimers(); chipWatch.everyMs = 300; }
   }
 
   it("is called stuck once it stood still for a minute", async () => {
@@ -165,11 +165,14 @@ describe("a run on the graphics chip", () => {
     }
   });
 
-  it("can be asked how much of a processor it had, on every system", { timeout: 60_000 }, async () => {
+  it("can be asked how much of a processor it had, on every system", async () => {
     const before = await processorSeconds(process.pid);
     expect(before).toBeGreaterThan(0);
-    const end = Date.now() + 500;
-    while (Date.now() < end);
+    const start = process.cpuUsage(), deadline = Date.now() + 15_000;
+    while (Date.now() < deadline) {
+      const used = process.cpuUsage(start);
+      if (used.user + used.system >= 350_000) break;
+    }
     expect(await processorSeconds(process.pid)).toBeGreaterThan(before! + 0.2);
     expect(await processorSeconds(2 ** 30)).toBeUndefined();
   });

@@ -4,7 +4,7 @@ import { activeDevice, api, errorMessage } from "../lib/client";
 import { changedDuringLoad } from "./changedDuringLoad";
 import { readSettings } from "../lib/settingsSaves";
 import { sameComputer, setThisComputer, showsThisComputer } from "../lib/computerApi";
-import { useHostsStore } from "./hosts";
+import { orderHosts, upsertHost, useHostsStore } from "./hosts";
 import { useLutsStore } from "./luts";
 import { useSkillsStore } from "./skills";
 import { useStyleGuidesStore } from "./styleGuides";
@@ -20,7 +20,7 @@ let readId = 0;
 
 export function applyLinkedProjectHost(host: AgentHost) {
   reports.set(host.id, host);
-  useLinkedProjectCatalog.setState(s => ({ hosts: [...s.hosts.filter(h => h.id !== host.id), host], status: "ready", error: null }));
+  useLinkedProjectCatalog.setState(s => ({ hosts: upsertHost(s.hosts, host), status: "ready", error: null }));
 }
 
 export async function refreshLinkedProjectCatalog() {
@@ -30,7 +30,7 @@ export async function refreshLinkedProjectCatalog() {
   useLinkedProjectCatalog.setState({ status: "loading" });
   try {
     const { hosts } = await api.hosts();
-    if (id === readId) useLinkedProjectCatalog.setState({ hosts: read.merge(hosts), status: "ready", error: null });
+    if (id === readId) useLinkedProjectCatalog.setState({ hosts: orderHosts(read.merge(hosts)), status: "ready", error: null });
   } catch (err) {
     if (id === readId) useLinkedProjectCatalog.setState({ status: "error", error: errorMessage(err) });
   } finally {

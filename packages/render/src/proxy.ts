@@ -4,10 +4,10 @@
  */
 import { randomUUID } from "node:crypto";
 import { mkdir, readdir, stat, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { extname, join } from "node:path";
 import { previewPixelHeight, type AudioTrackSelection } from "@scarlet/timeline";
 import { audioMapArgs } from "./audioTrack.js";
-import { FfmpegError, LOCAL_MEDIA_INPUT, canDeleteAmbientViewing, even, failureReason, logRender, resolveFfprobe, runCapture, runFfmpeg, threadedAvcPreview, withStreamInfoFallback, type RunFfmpegOptions } from "./exec.js";
+import { FfmpegError, LOCAL_MEDIA_INPUT, canDeleteAmbientViewing, even, failureReason, ffmpegVersion, logRender, resolveFfprobe, runCapture, runFfmpeg, threadedAvcPreview, withStreamInfoFallback, type RunFfmpegOptions } from "./exec.js";
 import { removeTemporary, renameWithRetry } from "./heldFile.js";
 import { renderBatch } from "./segmentUtils.js";
 import { seekInput } from "./matroskaSeek.js";
@@ -52,6 +52,12 @@ export interface ProxyOptions {
   preserveAlpha?: boolean;
   onProgress?: (fraction: number) => void;
   onFallback?: (stage: "decode" | "encode") => void;
+  /**
+   * Asked before a whole video's copy is encoded, and again if another encoder takes over. The recipe names everything
+   * besides the recording's own bytes that shapes the copy, so two copies of the same bytes by one recipe are
+   * interchangeable. True when the caller has put such a copy at `output` itself: nothing is encoded then.
+   */
+  takeFinished?: (recipe: string) => Promise<boolean>;
   signal?: AbortSignal;
   ffmpegPath?: string;
   ffprobePath?: string;
@@ -66,6 +72,8 @@ export interface ProxyResult {
   encoder?: string;
   /** Why a hardware encoder was passed over or given up on, when one was. */
   warnings: string[];
+  /** `takeFinished` supplied the copy. */
+  reused?: boolean;
 }
 
 /** One checkpoint of a preview copy: its file and the source seconds it holds. */
@@ -185,6 +193,19 @@ async function heldPictures(input: string, probe: ProbeResult, opts: ProxyOption
     filter: `fps=${ticks}/${step},settb=1/${ticks},setpts='${clock}'` };
 }
 
+/** Raise this when a copy changes in a way FFmpeg's arguments don't show, such as how its parts are joined. */
+const PROXY_FORMAT = 1;
+
+/** Undefined when this FFmpeg can't say what it is: its copies can't be told from another version's. */
+async function proxyRecipe(input: string, probe: ProbeResult, picture: string[], encoding: VideoEncoder, opts: ProxyOptions): Promise<string | undefined> {
+  const version = await ffmpegVersion(opts.ffmpegPath).catch(() => "");
+  if (!version) return;
+  const sound = probe.hasAudio
+    ? [...audioMapArgs({ audioTrack: opts.audioTrack, audioStreamCount: probe.audioStreams?.length }, { channelLayout: "stereo", label: "pa" }), ...PROXY_AUDIO] : [];
+  // A file is read by its ending as well as its bytes: one without an index is never made in parts.
+  return JSON.stringify([PROXY_FORMAT, version, extname(input).toLowerCase(), !!opts.checkpointDir, encoding.cacheKey, picture, sound]);
+}
+
 export async function makeProxy(input: string, output: string, opts: ProxyOptions = {}): Promise<ProxyResult> {
   const { onProgress } = opts;
   if (!onProgress) return encodeProxy(input, output, opts, true);
@@ -268,6 +289,14 @@ async function encodeProxy(input: string, output: string, opts: ProxyOptions, ha
     opts.onFallback?.("encode");
     const result = await encodeProxy(input, output, { ...opts, hwaccel: "none" }, false);
     return { ...result, warnings: [...warnings, `${encoder} could not make this preview copy (${failureReason(error)}); used libx264.`, ...result.warnings] };
+  }
+
+  if (opts.takeFinished && encoding && video && !opts.range) {
+    const recipe = await proxyRecipe(input, probe, video.output, encoding, opts);
+    if (recipe && await opts.takeFinished(recipe)) {
+      return { output, duration: probe.duration, hasVideo, hasAudio: probe.hasAudio, encoder, warnings, reused: true };
+    }
+    opts.signal?.throwIfAborted();
   }
 
   const pictureDuration = probe.videoDuration ?? probe.duration;

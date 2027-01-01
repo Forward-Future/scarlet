@@ -25,19 +25,19 @@ const cube = (gain: number) => `LUT_3D_SIZE 2\n${[0, 1].flatMap(b => [0, 1].flat
 beforeAll(async () => {
   mediaRoot = await realpath(await mkdtemp(join(tmpdir(), "scarlet-native-looks-")));
   const picture = ["-f", "lavfi", "-i", `testsrc2=s=${width}x${height}:r=${fps}:d=2`];
-  const tenBit = ["-c:v", "libx265", "-x265-params", "log-level=error", "-pix_fmt", "yuv420p10le", "-tag:v", "hvc1"];
-  await ff(...picture, "-vf", "format=yuv420p,setparams=range=tv:colorspace=bt709", "-c:v", "libx264", at("camera.mp4"));
+  const tenBit = ["-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "log-level=error", "-pix_fmt", "yuv420p10le", "-tag:v", "hvc1"];
+  await ff(...picture, "-vf", "format=yuv420p,setparams=range=tv:colorspace=bt709", "-c:v", "libx264", "-preset", "ultrafast", at("camera.mp4"));
   await ff("-i", at("camera.mp4"), "-frames:v", "1", "-update", "1", at("picture.png"));
   await ff(...picture, "-vf", `format=yuv420p10le,setparams=${wide}arib-std-b67`, ...tenBit, at("hlg.mov"));
   await ff(...picture, "-vf", `format=yuv420p10le,setparams=${wide}smpte2084`, ...tenBit, at("pq.mov"));
   await ff(...picture, "-vf", "format=yuv420p10le,setparams=range=tv:colorspace=bt709", ...tenBit, at("ten-bit.mov"));
   // A phone's Log recording and the preview copy Scarlet makes of it: as shot, on 8 bits, in the recording's own matrix.
   await ff(...picture, "-vf", `format=yuv420p10le,setparams=${wide}unknown`, ...tenBit, at("log.mov"));
-  await ff(...picture, "-vf", `format=yuv420p,setparams=${wide}unknown`, "-c:v", "libx264", at("log-copy.mp4"));
+  await ff(...picture, "-vf", `format=yuv420p,setparams=${wide}unknown`, "-c:v", "libx264", "-preset", "ultrafast", at("log-copy.mp4"));
   // An action camera, a webcam and an old phone: full range, old television's matrix, and both. A screen recording names its display's colors.
   for (const [name, format, labels] of [["action", "yuvj420p", "range=pc:colorspace=bt709"], ["webcam", "yuv420p", "range=tv:colorspace=smpte170m:color_primaries=smpte170m:color_trc=smpte170m"],
     ["phone", "yuvj420p", "range=pc:colorspace=bt470bg:color_primaries=bt470bg:color_trc=bt709"], ["screen", "yuv420p", "range=tv:colorspace=bt709:color_primaries=smpte432:color_trc=iec61966-2-1"],
-    ["odd", "yuv420p", "range=tv:colorspace=fcc"]] as const) await ff(...picture, "-vf", `format=${format},setparams=${labels}`, "-c:v", "libx264", at(`${name}.mp4`));
+    ["odd", "yuv420p", "range=tv:colorspace=fcc"]] as const) await ff(...picture, "-vf", `format=${format},setparams=${labels}`, "-c:v", "libx264", "-preset", "ultrafast", at(`${name}.mp4`));
   await writeFile(at("film.cube"), cube(.8));
 });
 afterAll(async () => { await rm(mediaRoot, { recursive: true, force: true }); });

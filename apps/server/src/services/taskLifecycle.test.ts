@@ -1,7 +1,8 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it as vitestIt, vi } from "vitest";
+import { partedIt } from "../../../../test/parts";
 import { createProject, timelineFromKeepRanges, type Change, type Project } from "@scarlet/timeline";
 import { ATTEMPT_HEADER, TASK_HEADER, type Task, type TaskPrompt } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
@@ -12,6 +13,9 @@ import { appendTaskEvent, createTask, saveTask } from "./tasks.js";
 import { recoverTasks } from "./taskRecovery.js";
 import { storeVersion } from "./timeline.js";
 import * as machine from "./machine.js";
+
+/** A full run spreads this file's tests over taskLifecycle.part*.test.ts. */
+const it = partedIt(vitestIt);
 
 let dataDir: string;
 let app: ScarletApp;
@@ -332,7 +336,7 @@ it("holds no backup or cleanup for the checks of a finished edit while editing i
     await refused("backup");
     await refused("move");
   };
-  // They can start at any moment.
+  // Pending checks keep the project busy until cleanup or a pause.
   await held();
   await api("POST", `/projects/${project.id}/stop-editing`);
   expect(await Promise.all(checks.map(check => claim(check.id)))).toEqual([null, null]);
@@ -341,7 +345,8 @@ it("holds no backup or cleanup for the checks of a finished edit while editing i
   // The project would leave without them.
   await refused("move");
   await api("POST", `/projects/${project.id}/resume-editing`);
-  expect((await claim(checks[0]!.id))?.state).toBe("claimed");
+  // Obsolete checks whose parent has finished cannot start again.
+  expect(await Promise.all(checks.map(check => claim(check.id)))).toEqual([null, null]);
   await held();
 });
 
@@ -1241,6 +1246,23 @@ it("honors Stop sent just as Scarlet put a run back in line after a quit, a lost
   const resumed = (await api<{ task: Task }>("POST", `/tasks/${next.id}/retry`, {})).body.task;
   await api("POST", `/tasks/${first.id}/cancel`);
   expect(get(resumed.id).state).toBe("queued");
+});
+
+it("leaves a helper cancelled when its request's lost worker and its own are found in the same round", async () => {
+  const asker = await request();
+  // Two attempts lost their workers before, so the request ends here and takes its helpers with it.
+  for (let i = 0; i < 2; i++) saveTask(app.ctx, { ...createTask(app.ctx, { projectId: project.id, kind: "edit", agent: "claude", instruction: "Tighten the intro",
+    createdBy: editor }), state: "failed", interrupted: true, lostWorker: true, resumeRootId: asker.id });
+  const listen = createTask(app.ctx, { projectId: project.id, kind: "listen_check", agent: "gemini", instruction: "Hear it", context: { checksTaskId: asker.id }, createdBy: scarlet });
+  saveTask(app.ctx, { ...listen, state: "running", startedAt: new Date().toISOString() });
+  for (const { id } of [asker, listen]) app.ctx.db.prepare("UPDATE tasks SET worker_pid = NULL, worker_seen_at = ? WHERE id = ?").run(new Date(Date.now() - 120_000).toISOString(), id);
+  const ends: string[] = [];
+  app.ctx.bus.on("ws", e => { if (e.type === "task.updated" && e.task.id === listen.id) ends.push(e.task.state); });
+  recoverTasks(app.ctx);
+  expect(get(asker.id)).toMatchObject({ state: "failed", lostWorker: true });
+  expect(ends).toEqual(["cancelled"]);
+  expect(get(listen.id)).toMatchObject({ state: "cancelled" });
+  expect(get(listen.id).lostWorker).toBeUndefined();
 });
 
 it("carries an interrupted run on in the CLI session its closing report names, when the report of its start was lost", async () => {

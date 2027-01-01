@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 
 use super::super::runner::RunnerCommand;
 use super::super::types::{
-    brief, brief_input, is_question_tool, non_empty_str, pretty_tool_name, question_words, record_plan, tool_call_target,
+    brief, brief_input, is_question_tool, non_empty_str, pretty_tool_name, question_words, record_plan, tool_call_target, tool_failed_text,
     trimmed_str, McpSpec, PlanStep, RunnerEvent,
 };
 use super::super::usage::{add_usage, gemini_usage, AgentUsage};
@@ -146,8 +146,8 @@ pub const SCARLET_TOOLS: &[&str] = &[
     "edits_list", "edit_manage", "change_get", "change_list", "edit_flag", "notes_list", "note_manage", "note_reply", "note_resolve", "render_request", "render_status", "export_manage",
     "scarlet_status", "tasks_list", "task_manage", "project_update", "media_manage", "learning_manage", "skill_manage",
     "style_guide_manage", "settings_update",
-    "task_log", "task_question", "hand_off", "skills_list", "learning_suggest", "skill_save_from_change", "skill_save_edit",
-    "web_image", "web_sound", "web_capture", "web_video", "image_generate", "image_prepare_references", "image_submit", "graphic_render", "graphic_get", "style_guide_get", "style_guide_save", "style_guide_update", "style_guide_sound_import", "style_guide_media_import", "style_guide_preview_render", "style_guide_preview_get", "style_guide_preview_backdrop", "attachment_read",
+    "task_log", "task_question", "independent_review", "hand_off", "skills_list", "learning_suggest", "skill_save_from_change", "skill_save_edit",
+    "web_search", "web_image", "web_sound", "web_capture", "web_video", "image_generate", "image_prepare_references", "image_submit", "graphic_render", "graphic_get", "style_guide_get", "style_guide_save", "style_guide_update", "style_guide_sound_import", "style_guide_media_import", "style_guide_preview_render", "style_guide_preview_get", "style_guide_preview_backdrop", "attachment_read",
     "learn_session_get", "learn_video_frame", "learn_video_clip", "learn_video_audio", "learn_watch", "learn_listen", "learn_save_draft", "learn_preview_render",
     "media_frame", "timeline_frame", "frame_contact_sheet", "frame_contact_sheet_batch", "screen_area",
     "change_review_cut", "color_analyze", "color_match", "color_track",
@@ -550,7 +550,7 @@ fn settle_question(st: &mut GeminiState, id: &Option<String>, name: &str, update
     }
     if refused {
         let detail = first(update, &["rawOutput", "content", "error"]);
-        events.push(RunnerEvent::with("error", format!("{name} failed: {}", brief_input(detail, 400)).trim().to_string(), Value::Object(data)));
+        events.push(RunnerEvent::with("error", tool_failed_text(name, detail), Value::Object(data)));
     }
 }
 
@@ -642,7 +642,7 @@ pub fn parse_gemini_acp_update(update: &Value, st: &mut GeminiState) -> Vec<Runn
                 }
             } else if matches!(status, Some("failed" | "error")) {
                 let detail = first(update, &["rawOutput", "content", "error"]);
-                let text = format!("{name} failed: {}", brief_input(detail, 400)).trim().to_string();
+                let text = tool_failed_text(&name, detail);
                 if let Some(call_id) = id {
                     events.push(RunnerEvent::with("error", text, json!({ "toolId": call_id })));
                 } else {

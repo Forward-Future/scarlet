@@ -432,4 +432,20 @@ describe("pictureFindings", () => {
     }]);
     expect(b[0]!.id).toBe(a[0]!.id);
   });
+
+  it("lists the graphics on screen that were drawn with problems, by the drawing", () => {
+    const media = (warnings: string[]) => [{ id: "card", name: "Four levers.mov", graphic: { source: "graphics/card/index.html", readabilityWarnings: warnings } },
+      { id: "clean", name: "Clean.mov", graphic: { source: "graphics/clean/index.html" } }] as unknown as MediaAsset[];
+    const tl = (more: Partial<ReturnType<typeof clip>> = {}, hidden = false) => ({ version: "v", tracks: [
+      { id: "v1", kind: "video", clips: [clip("cam", "camera", 0, 0, 30)] },
+      { id: "v2", kind: "video", hidden, clips: [{ ...clip("g1", "card", 5, 0, 4), ...more }, clip("g2", "clean", 12, 0, 4)] },
+    ] } as unknown as Timeline);
+    const found = (t: Timeline, warnings = ["a", "b", "c", "d", "e"]) => pictureFindings(t, [], [], [], [], [], [], [], media(warnings));
+    expect(found(tl())).toEqual([{ id: "picture-graphic:card", kind: "graphicProblems", from: 5, to: 9, clip: "g1", mediaId: "card",
+      name: "Four levers.mov", problems: ["a", "b", "c", "d"], more: 1 }]);
+    expect(found(tl({ timelineIn: 8 }))[0]!.id).toBe("picture-graphic:card");
+    // Nobody sees one that is off, see-through or on a hidden track.
+    for (const unseen of [tl({ enabled: false }), tl({ opacity: 0 }), tl({}, true)]) expect(found(unseen)).toEqual([]);
+    expect(found(tl(), [])).toEqual([]);
+  });
 });

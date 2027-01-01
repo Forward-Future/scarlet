@@ -7,20 +7,35 @@ interface Read {
   stop: AbortController;
   users: number;
 }
+export type VideoAccessPool = "read" | "metadata" | "browse";
+
 interface Pool {
   pending: Map<string, Read>;
   running: Set<AbortSignal>;
-  waiting: Set<() => void>;
+  waiting: Map<() => void, () => void>;
 }
-const readPools = new WeakMap<Ctx, Pool>();
-const metadataPools = new WeakMap<Ctx, Pool>();
+const poolsByKind: Record<VideoAccessPool, WeakMap<Ctx, Pool>> = {
+  read: new WeakMap(),
+  metadata: new WeakMap(),
+  browse: new WeakMap(),
+};
 const SLOT_WAIT_MS = 250;
 
-function poolFor(ctx: Ctx, metadataOnly: boolean): Pool {
-  const pools = metadataOnly ? metadataPools : readPools;
+function poolFor(ctx: Ctx, kind: VideoAccessPool): Pool {
+  const pools = poolsByKind[kind];
   let pool = pools.get(ctx);
-  if (!pool) pools.set(ctx, pool = { pending: new Map(), running: new Set(), waiting: new Set() });
+  if (!pool) pools.set(ctx, pool = { pending: new Map(), running: new Set(), waiting: new Map() });
   return pool;
+}
+
+function poolLimit(kind: VideoAccessPool, workers: number): number {
+  const read = Math.max(1, Math.min(4, Math.floor(workers / 2)));
+  if (kind === "read") return read;
+  const metadata = Math.max(1, Math.min(2, Math.floor(workers / 4)));
+  if (kind === "metadata") return metadata;
+  // Isolate interactive browsing from scans, probes and file opens, keeping 4 libuv workers free on desktop
+  // (16 workers) so several folders waiting on OS permission prompts cannot wedge unrelated folders or the engine.
+  return Math.max(1, Math.min(6, workers - read - metadata - (workers >= 12 ? 4 : 0)));
 }
 
 /**
@@ -33,15 +48,18 @@ export async function boundedVideoAccess<T>(
   ctx: Ctx,
   key: string,
   work: (signal: AbortSignal) => Promise<T>,
-  { signal, timeoutMs = 2_000, metadataOnly = false }: { signal?: AbortSignal; timeoutMs?: number; metadataOnly?: boolean } = {},
+  { signal, timeoutMs = 2_000, metadataOnly = false, pool, slotWaitMs = SLOT_WAIT_MS }: {
+    signal?: AbortSignal; timeoutMs?: number; metadataOnly?: boolean; pool?: VideoAccessPool; slotWaitMs?: number;
+  } = {},
 ): Promise<T | undefined> {
   signal?.throwIfAborted();
-  const { pending, running, waiting } = poolFor(ctx, metadataOnly);
+  const kind: VideoAccessPool = pool ?? (metadataOnly ? "metadata" : "read");
+  const { pending, running, waiting } = poolFor(ctx, kind);
   let read = pending.get(key);
   if (!read) {
-    // Let the index fallback run even if every content read is blocked. Desktop has 16 workers, Node defaults to 4.
+    // Let the index fallback and interactive browsing run even if every content read is blocked. Desktop has 16 workers, Node defaults to 4.
     const workers = Number(process.env.UV_THREADPOOL_SIZE) || 4;
-    const limit = Math.max(1, metadataOnly ? Math.min(2, Math.floor(workers / 4)) : Math.min(4, Math.floor(workers / 2)));
+    const limit = poolLimit(kind, workers);
     const full = running.size >= limit;
     if (full && [...running].every(s => s.aborted)) return undefined;
     const stop = new AbortController();
@@ -62,18 +80,23 @@ export async function boundedVideoAccess<T>(
           clearTimeout(timer);
           pending.delete(key);
           running.delete(stop.signal);
-          waiting.values().next().value?.();
+          waiting.keys().next().value?.();
         }
       };
       stop.signal.addEventListener("abort", () => {
         clearTimeout(timer);
-        if (waiting.delete(start)) { clearTimeout(slotTimer); pending.delete(key); }
+        if (waiting.delete(start)) {
+          clearTimeout(slotTimer);
+          pending.delete(key);
+        } else if (running.has(stop.signal) && running.size >= limit && [...running].every(s => s.aborted)) {
+          for (const abortWaiter of [...waiting.values()]) abortWaiter();
+        }
         resolve(undefined);
       }, { once: true });
       // A row of thumbnails can arrive at once. Give fast reads a chance to free a slot.
       if (full) {
-        waiting.add(start);
-        slotTimer = setTimeout(expire, SLOT_WAIT_MS);
+        waiting.set(start, expire);
+        slotTimer = setTimeout(expire, slotWaitMs);
       } else void start();
     });
     read = { result, stop, users: 0 };

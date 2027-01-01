@@ -12,6 +12,7 @@ import {
   prettyToolName,
   questionText,
   toolCallTarget,
+  toolFailedText,
   type McpSpec,
   type RunnerEvent,
 } from "./types.js";
@@ -364,7 +365,7 @@ function toolInput(update: Record<string, unknown>): unknown {
 
 /** The error a tool call that failed, or that Scarlet refused, is reported as. */
 function toolFailed(name: string, update: Record<string, unknown>, id: string | undefined): RunnerEvent {
-  return { type: "error", text: `${name} failed: ${briefInput(update.rawOutput ?? update.content ?? update.error, 400)}`.trim(), data: id ? { toolId: id } : undefined };
+  return { type: "error", text: toolFailedText(name, update.rawOutput ?? update.content ?? update.error), data: id ? { toolId: id } : undefined };
 }
 
 /**

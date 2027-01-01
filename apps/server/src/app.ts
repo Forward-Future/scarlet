@@ -3,7 +3,7 @@ import { cors } from "hono/cors";
 import { matchedRoutes } from "hono/route";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { ZodError } from "zod/v3";
-import { GraphicPageError, MissingFilterError } from "@scarlet/render";
+import { ChromeNotFound, GraphicPageError, MissingFilterError } from "@scarlet/render";
 import { OpError, TimelinePlanningError } from "@scarlet/timeline";
 import { authMiddleware, type AppEnv } from "./auth.js";
 import { createContext, noteEngineStart, type Ctx, type ServerOptions } from "./context.js";
@@ -14,6 +14,7 @@ import { editorFirst } from "./services/editorFirst.js";
 import { graphicsLoad, recentLoad, watchMachine } from "./services/machine.js";
 import { startFileLog } from "./files.js";
 import { logStateChanges } from "./eventLog.js";
+import { FfmpegError } from "./render/ffmpeg.js";
 import { deviceRoutes } from "./routes/devices.js";
 import { authRoutes } from "./routes/auth.js";
 import { changeRoutes } from "./routes/changes.js";
@@ -85,7 +86,7 @@ const SLOW_REQUEST_MS = 30_000;
 /** A request this slow held the window back, even when it then succeeded. */
 const NOTABLE_REQUEST_MS = 1000;
 /** Frequent check-ins and preview requests only need a line when slow or unsuccessful. */
-const ROUTINE_WRITES = /\/hosts\/[^/]+\/(heartbeat|claim)$|\/devices\/app-update$|\/renders$|\/renders\/[^/]+\/owners\/[^/]+$|\/(?:tool-diagnostic|prepare-playback|cut-playback-file)$/;
+const ROUTINE_WRITES = /\/hosts\/[^/]+\/(heartbeat|claim)$|\/devices\/app-update$|\/renders$|\/renders\/[^/]+\/owners\/[^/]+$|\/(?:tool-diagnostic|prepare-playback|cut-playback-file|speech\/local\/preview)$/;
 
 /**
  * Where a request failed validation: the first field and the kind of problem, with a count of the rest.
@@ -294,6 +295,9 @@ export function createApp(options: ServerOptions): ScarletApp {
     if (err instanceof GraphicPageError) {
       return c.json({ error: { code: "graphic_page_failed", message: [err.message, ...err.problems].join("\n") } }, 422);
     }
+    if (err instanceof ChromeNotFound) {
+      return c.json({ error: { code: "chrome_not_found", message: err.message } }, 422);
+    }
     if (err instanceof TimelinePlanningError) {
       return c.json({ error: { code: "timeline_limit", message: err.message } }, 422);
     }
@@ -305,7 +309,9 @@ export function createApp(options: ServerOptions): ScarletApp {
     }
     // A caller that went away aborts its own work, or the body it was still sending. That is a cancellation, not a
     // fault: no stack in the log, and the same answer the routes that check for it give.
-    const cancelled = err.name === "AbortError" || (err as NodeJS.ErrnoException).code === "ECONNRESET" || err.message === "aborted";
+    // A program that was ended for it (yt-dlp, FFmpeg) says "cancelled".
+    const cancelled = err.name === "AbortError" || (err as NodeJS.ErrnoException).code === "ECONNRESET" || err.message === "aborted"
+      || err instanceof FfmpegError && err.message.endsWith(" cancelled");
     if (cancelled && (c.req.raw.signal?.aborted || ctx.shutdown.aborted)) return new Response(null, { status: ctx.shutdown.aborted ? 503 : 499 });
     if (isOutOfDiskError(err)) {
       const diskErr = outOfDiskError();

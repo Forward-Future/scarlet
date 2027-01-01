@@ -11,6 +11,7 @@ import { usePlayerStore } from "../../stores/player";
 import { useProjectStore, type ProjectData } from "../../stores/project";
 import { useUiStore } from "../../stores/ui";
 import { SimpleWorkspace } from "../SimpleWorkspace";
+import { stubWorkspaceApi } from "./simpleWorkspace.testkit";
 
 vi.mock("../../components/agent/AgentChip", async importOriginal => ({
   ...await importOriginal<typeof import("../../components/agent/AgentChip")>(),
@@ -43,16 +44,7 @@ beforeEach(() => {
   document.body.append(container);
   root = createRoot(container);
   const db = buildDb();
-  vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
-  vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
-  vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
-  vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
-  vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
-  vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
-  vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
-  vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
-  vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
-  vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
+  stubWorkspaceApi(db);
   vi.spyOn(api, "threadEdits").mockRejectedValue(new Error("No engine in this test"));
   const project = db.projects.find(p => p.id === PRJ)!;
   const video = project.media.find(m => m.kind === "video")!;

@@ -57,7 +57,8 @@ export function useUpdateMenu() {
     ariaLabel = "Restarting Scarlet";
     title = "Restarting Scarlet to install update…";
     showSpinner = true;
-  } else if (error) {
+  // An update ready here goes before another computer's problem, which the menu still says.
+  } else if (error && (local.error || !(localReady || publishedReady))) {
     tone = "warn";
     label = "Update issue";
     menuValue = "Issue";

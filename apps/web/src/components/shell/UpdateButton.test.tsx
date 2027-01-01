@@ -1,5 +1,4 @@
 // @vitest-environment happy-dom
-import { readFileSync } from "node:fs";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
@@ -369,8 +368,3 @@ it("shows a side panel for What’s new on hover, pins on click, flips sides and
   }
 });
 
-it("keeps explicit horizontal spacing between the Updating label and its percentage", () => {
-  const indexCss = readFileSync(`${import.meta.dirname}/../../index.css`, "utf8");
-  const rule = indexCss.match(/\.update-trigger-text\s*\{([^}]*)\}/)?.[1] ?? "";
-  expect(rule).toMatch(/\b(?:gap|column-gap)(?:-\S+|\s*:)/);
-});

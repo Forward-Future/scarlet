@@ -1,6 +1,8 @@
 import { trackSave } from "../lib/pendingSaves";
 import { create } from "zustand";
-import { relocateBranchHistory, fullRenderContext, isAsideTask, isHandOff, isImageGenerate, isListenCheck, isProjectEditTask, ScarletApiError } from "@scarlet/shared";
+import { relocateBranchHistory, fullRenderContext, isAsideTask, isHandOff, isImageGenerate, isListenCheck, isProjectEditTask, isWatchReviewCheck, ScarletApiError } from "@scarlet/shared";
+
+const isHelperTask = (task: Pick<Task, "kind">) => isHandOff(task) || isListenCheck(task) || isImageGenerate(task) || isWatchReviewCheck(task);
 import type {
   ApproveLearningRequest,
   ApproveResponse,
@@ -34,7 +36,7 @@ import { failure, requestLog } from "../lib/requestLog";
 import { createHeldProjectController, mergeSinceLoad, READ_AGAIN_AFTER_MS, reuseRows, sameVersion, upsert, upsertAnswered, upsertEditingTasks } from "./projectHelpers";
 import { mergeFullRenders, playbackOnLoad, playbackOnMediaUpdate, selectHeadRender, selectRender } from "./projectPlayback";
 import { moveUndoHistory } from "../lib/undo";
-import { askForPreviews, forgetPreviews, noticePreviews } from "./openingPreview";
+import { askForPreviews, forgetPreviews, hasPreviews, noticePreviews, previewGeneration, seedPreviews, takePreviews } from "./openingPreview";
 import { rememberProject } from "../lib/updatePlace";
 import { beginBranchCreate, beginBranchDelete, beginBranchRename, clearVersionPlaces, deleteVersionPlace, renameVersionPlace } from "./versionPlaces";
 import { useUiStore } from "./ui";
@@ -111,7 +113,7 @@ interface ProjectState {
   /** `tries` is the store's own: which try this is at reading the open project again, after a read of it failed. */
   load(id: string, tries?: number, tab?: { workspace?: ProjectData }): Promise<void>;
   loadLearnings(): Promise<void>;
-  refreshHead(projectId?: string): Promise<void>;
+  refreshHead(projectId?: string, opts?: { ifNeeded?: boolean }): Promise<void>;
   loadVersions(): Promise<void>;
   loadBranches(): Promise<void>;
   /** `from: null` starts a new version from the one open now, even before the project has a saved edit. */
@@ -209,6 +211,15 @@ function recoveredLinks(live: MediaAsset[], before: MediaAsset[], checked: Media
 
 export const useProjectStore = create<ProjectState>((set, get, store) => {
   let renderLookup = 0;
+  let fullRenderRead: {
+    client: typeof api;
+    projectId: string;
+    context: string;
+    settingsRev: number;
+    gen: number;
+    epoch: number;
+    promise: Promise<void>;
+  } | undefined;
   let projectLoad = 0;
   let listRevision = 0;
   let listRequest: { client: typeof api; job: Promise<void> } | undefined;
@@ -221,12 +232,32 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
   let headLookup = 0;
   let mediaCheck = 0;
   /** The read of the open project's new working cut that is out, and the one more a burst of new ones asked for. */
-  let headRead: { projectId: string; job: Promise<void>; again?: Promise<void> } | undefined;
+  let headRead: {
+    projectId: string;
+    client: typeof api;
+    epoch: number;
+    lookup: number;
+    head: string | null;
+    job: Promise<void>;
+    again?: Promise<void>;
+    againHead?: string | null;
+    againRevision?: number;
+    againForced: boolean;
+  } | undefined;
   const modelWrites = new Map<string, { choice: Project["chatModel"]; request: ReturnType<typeof api.updateProject> }>();
   const heldProject = createHeldProjectController(modelWrites);
   const { heldFor, showHeld, takeProject } = heldProject;
   const renderLookups = new Set<string>();
   let versionLookup: Promise<void> | undefined;
+  /** The in-flight mix list read for the open project, and at most one trailing read when mix state changes. */
+  let branchLookup: {
+    client: typeof api;
+    projectId: string;
+    epoch: number;
+    key: string;
+    job: Promise<void>;
+    again?: Promise<void>;
+  } | undefined;
   /** The store's one wait to read the open project again, and the project it is for. */
   let readAgain: { id: string; timer: ReturnType<typeof setTimeout> } | undefined;
   const dropReadAgain = () => {
@@ -262,10 +293,15 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
   };
   // Each wait is the open project's own: it goes when the project is closed or another takes its place.
   store.subscribe(({ current }, previous) => {
-    if (current?.id !== previous.current?.id) dropMediaChecks();
+    if (current?.id !== previous.current?.id) {
+      dropMediaChecks();
+      if (previous.current && (!current || opening?.id !== current.id)) forgetPreviews();
+    }
     if (readAgain && current?.id !== readAgain.id) dropReadAgain();
     if (headAgain && current?.id !== headAgain.id) dropHeadAgain();
     if (headRead && current?.id !== headRead.projectId) headRead = undefined;
+    if (fullRenderRead && current?.id !== fullRenderRead.projectId) fullRenderRead = undefined;
+    if (branchLookup && current?.id !== branchLookup.projectId) branchLookup = undefined;
     if (askedEvents && current?.id !== askedEvents.project) askedEvents = undefined;
   });
   const patch = (projectId: string, fn: (d: ProjectData) => Partial<ProjectData>) => {
@@ -281,7 +317,10 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     if (cur?.id !== projectId) return;
     const update = playbackOnMediaUpdate(cur, media);
     patch(projectId, () => update);
-    if (update.renderSettingsRevision !== undefined) void get().refreshFullRenders();
+    if (update.renderSettingsRevision !== undefined) {
+      forgetPreviews();
+      void get().refreshFullRenders();
+    }
   };
   // A second pick is in effect immediately, but must reach the same computer after the first, even if it failed.
   const saveModel = async (projectId: string, body: UpdateProjectRequest) => {
@@ -408,8 +447,13 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     const { learning } = await trackSave(send(projectId));
     patch(projectId, (d) => ({ learnings: upsert(d.learnings ?? [], learning) }));
   };
+  const hasTimeline = (cur: ProjectData | null | undefined, head: string | null | undefined) =>
+    Boolean(head && head !== "draft" && cur?.timeline?.version === head);
   /** Read the open project's working cut and its timeline anew, after the head moved. */
-  const readHead = async (projectId: string) => {
+  const readHead = async (
+    projectId: string,
+    onStart?: (meta: { head: string | null; client: typeof api; epoch: number; lookup: number }) => void,
+  ) => {
     const before = get().current;
     if (before?.id !== projectId) return;
     heldFor(before);
@@ -418,6 +462,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     const epoch = projectLoad;
     const client = api;
     const check = ++mediaCheck;
+    onStart?.({ head: before.project.head, client, epoch, lookup: request });
     const detail = await client.workspace(projectId);
     if (client !== api || request !== headLookup || epoch !== projectLoad || get().current?.id !== projectId) return;
     versionLookup = undefined;
@@ -450,8 +495,15 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     headAgain = { id: projectId, timer: setTimeout(() => {
       headAgain = undefined;
       const now = get().current;
-      if (now?.id === projectId && now.project.head === head) void get().refreshHead(projectId).catch(headUnread(projectId, head, tries + 1));
+      if (now?.id === projectId && now.project.head === head && !hasTimeline(now, head)) {
+        void get().refreshHead(projectId, { ifNeeded: true }).catch(headUnread(projectId, head, tries + 1));
+      }
     }, wait) };
+  };
+  const refreshTimeline = (projectId: string) => {
+    const cur = get().current;
+    if (cur?.id !== projectId || hasTimeline(cur, cur.project.head)) return;
+    return get().refreshHead(projectId, { ifNeeded: true }).catch(headUnread(projectId, cur.project.head));
   };
   // Snapshot before calling the client. The demo can mutate the project it was given.
   const branchSnapshot = ({ id, project }: ProjectData) => ({
@@ -466,15 +518,18 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       set({ list: list.map(p => p === was ? saved : p) });
     }
     void get().loadBranches().catch(() => {});
-    if (project.head !== before.head) return get().refreshHead(before.id).catch(headUnread(before.id, project.head));
-    if (JSON.stringify(project.settings) !== before.settings) void get().refreshFullRenders();
+    if (project.head !== before.head) return refreshTimeline(before.id);
+    if (JSON.stringify(project.settings) !== before.settings) {
+      forgetPreviews();
+      void get().refreshFullRenders();
+    }
   };
   // An undo, rejection or edge move was saved. Use the returned timeline when available, otherwise
   // retry the read independently of the save so a failed refresh never rolls back the edit.
   const showEdit = (id: string, { project, change, timeline }: { project: Project; change: Change; timeline?: Timeline }) => {
     replaceChange(change);
     showRewritten(id, project);
-    if (!showReturnedTimeline(id, timeline)) return get().refreshHead(id).catch(headUnread(id, get().current?.project.head));
+    if (!showReturnedTimeline(id, timeline)) return refreshTimeline(id);
   };
   const saveAdjustment = async (id: string, request: Promise<{ project: Project; change: Change }>) => {
     const { project, change } = await trackSave(request);
@@ -545,7 +600,10 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       listRevision++;
       set({ list: get().list.filter((p) => p.id !== id) });
       clearVersionPlaces(id);
-      if (get().current?.id === id) set({ current: null, status: "idle" });
+      if (get().current?.id === id) {
+        forgetPreviews();
+        set({ current: null, status: "idle" });
+      }
     },
 
     current: null,
@@ -563,6 +621,8 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       forgetPreviews();
       // A read of the working cut that is out was asked before this one: its answer is dropped, so none waits on it.
       headRead = undefined;
+      fullRenderRead = undefined;
+      branchLookup = undefined;
       const request = ++projectLoad;
       const current = get().current;
       const same = current?.id === id;
@@ -711,6 +771,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
         const errorStatus = err instanceof ScarletApiError ? err.status : null;
         const errorCode = err instanceof ScarletApiError ? err.code : null;
         const missingProjectId = trashedProject || projectNotFound(err, id) ? id : null;
+        if (missingProjectId || (!same && !restored)) forgetPreviews();
         set({ status: "error", error: message, errorStatus, errorCode, trashedProject, missingProjectId,
           current: missingProjectId || (!same && !restored) ? null : get().current });
         if (!trashedProject && get().current?.id === id) {
@@ -735,16 +796,37 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
         if (request === projectLoad) patch(id, d => ({ learningsStatus: d.learnings ? undefined : "error" }));
       }
     },
-    async refreshHead(projectId = get().current?.id) {
-      if (!projectId || get().current?.id !== projectId) return;
+    async refreshHead(projectId = get().current?.id, opts?: { ifNeeded?: boolean }) {
+      const cur = get().current;
+      if (!projectId || cur?.id !== projectId) return;
+      const ifNeeded = Boolean(opts?.ifNeeded);
       // One read at a time. A burst of new working cuts while one is out reads once more after it, and every caller
       // in the burst waits for that read: it began after what each of them saw.
-      const out = headRead?.projectId === projectId ? headRead : undefined;
-      if (out) return out.again ??= out.job.catch(() => undefined).then(() => {
-        if (headRead === out) headRead = undefined;
-        return get().refreshHead(projectId);
-      });
-      const read = { projectId, job: readHead(projectId) } as NonNullable<typeof headRead>;
+      const out = headRead?.projectId === projectId && headRead.client === api && headRead.epoch === projectLoad ? headRead : undefined;
+      if (out) {
+        if (ifNeeded && !out.again && out.lookup === headLookup && out.head !== null && out.head !== "draft" && out.head === cur.project.head) {
+          return out.job;
+        }
+        if (!ifNeeded) out.againForced = true;
+        out.againHead = cur.project.head;
+        out.againRevision = cur.project.rowRevision;
+        return out.again ??= out.job.catch(() => undefined).then(() => {
+          if (headRead !== out || out.client !== api || out.epoch !== projectLoad) return;
+          headRead = undefined;
+          const next = get().current;
+          if (!next || next.id !== projectId) return;
+          const rolledBack = next.project.head !== out.againHead &&
+            (out.againRevision === undefined || next.project.rowRevision === undefined || next.project.rowRevision < out.againRevision);
+          if (!out.againForced && !rolledBack && hasTimeline(next, next.project.head)) return;
+          return get().refreshHead(projectId, out.againForced || rolledBack ? undefined : { ifNeeded: true });
+        });
+      }
+      if (ifNeeded && hasTimeline(cur, cur.project.head)) return;
+      const read: NonNullable<typeof headRead> = {
+        projectId, client: api, epoch: projectLoad, lookup: headLookup, head: null, againForced: false,
+        job: Promise.resolve(),
+      };
+      read.job = readHead(projectId, meta => Object.assign(read, meta));
       headRead = read;
       try {
         await read.job;
@@ -791,8 +873,11 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
           const branchChanged = (project.branch ?? "main") !== (cur.project.branch ?? "main");
           patch(cur.id, () => ({ project }));
           if (branchChanged || settingsChanged) void get().loadBranches().catch(() => {});
-          if (headChanged) void get().refreshHead(cur.id).catch(headUnread(cur.id, ev.project.head));
-          else if (settingsChanged) void get().refreshFullRenders();
+          if (headChanged) void refreshTimeline(cur.id);
+          else if (settingsChanged) {
+            forgetPreviews();
+            void get().refreshFullRenders();
+          }
           break;
         }
         case "branch.historyMoved": {
@@ -806,6 +891,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
           break;
         }
         case "branches.updated":
+          branchLookup = undefined;
           patch(cur.id, () => ({ branches: ev.branches }));
           break;
         case "media.updated":
@@ -845,8 +931,8 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
           patch(cur.id, (d) => ({ renders: upsert(d.renders, ev.render) }));
           break;
         case "task.updated":
-          // A hand-off or hearing/vision/image helper isn't part of the conversation either, but its row in Working says which helper runs it.
-          if (isHandOff(ev.task) || isListenCheck(ev.task) || isImageGenerate(ev.task)) { const handOff = ev.task; patch(cur.id, (d) => ({ handOffs: upsert(d.handOffs ?? [], handOff) })); break; }
+          // A hand-off or hearing/vision/image/review helper isn't part of the conversation either, but Working reflects it.
+          if (isHelperTask(ev.task)) { const handOff = ev.task; patch(cur.id, (d) => ({ handOffs: upsert(d.handOffs ?? [], handOff) })); break; }
           // A skill edit or a learning check runs from a project without being part of its conversation.
           if (isAsideTask(ev.task)) break;
           patch(cur.id, (d) => ({ tasks: upsert(d.tasks, ev.task) }));
@@ -883,16 +969,19 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       try {
         const { project } = await trackSave(body.chatModel === undefined ? api.updateProject(projectId, body) : saveModel(projectId, body));
         listRevision++;
-        let savedProject = project, stale = false, heldHead: string | null | undefined;
+        let savedProject = project, stale = false, settingsChanged = false, heldHead: string | null | undefined;
         patch(projectId, d => {
           const h = heldFor(d);
           heldHead = h.saved.head;
           if (h.rename === rename) h.rename = undefined;
+          const beforeSettings = JSON.stringify(d.project.settings);
           const shown = takeProject(d, project);
           stale = !shown;
           savedProject = h.saved;
+          settingsChanged = !stale && JSON.stringify(savedProject.settings) !== beforeSettings;
           return { project: shown ?? showHeld(h) };
         });
+        if (settingsChanged) forgetPreviews();
         // The answer can be older than a head the socket brought meanwhile: when the two disagree, the engine says which is
         // current. A read that fails is tried again, as after an undo.
         if (!stale && heldHead !== undefined && heldHead !== project.head) {
@@ -935,15 +1024,36 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
         const project = takeProject(d, res.project);
         return project ? { project } : {};
       });
-      const head = get().current?.project.head;
-      await get().refreshHead(cur.id).catch(headUnread(cur.id, head));
+      await refreshTimeline(cur.id);
       return res;
     },
     async loadBranches() {
       const cur = get().current;
-      if (!cur || !api.branches) return;
-      const { branches } = await api.branches(cur.id);
-      patch(cur.id, () => ({ branches }));
+      const client = api;
+      if (!cur || !client.branches) return;
+      const projectId = cur.id;
+      const epoch = projectLoad;
+      const key = JSON.stringify([cur.project.branch ?? "main", cur.project.branchId ?? null, cur.project.head ?? null, cur.project.settings]);
+      const out = branchLookup?.client === client && branchLookup.projectId === projectId && branchLookup.epoch === epoch
+        ? branchLookup : undefined;
+      if (out) {
+        if (out.key === key && !out.again) return out.job;
+        return out.again ??= out.job.catch(() => undefined).then(() => {
+          if (branchLookup !== out || out.client !== api || out.epoch !== projectLoad) return;
+          branchLookup = undefined;
+          return get().loadBranches();
+        });
+      }
+      const request: NonNullable<typeof branchLookup> = { client, projectId, epoch, key, job: Promise.resolve() };
+      request.job = client.branches(projectId).then(({ branches }) => {
+        if (request === branchLookup && !request.again && client === api && epoch === projectLoad) {
+          patch(projectId, () => ({ branches }));
+        }
+      }).finally(() => {
+        if (branchLookup === request && !request.again) branchLookup = undefined;
+      });
+      branchLookup = request;
+      return request.job;
     },
     async switchBranch(name, opts) {
       const cur = get().current;
@@ -1054,26 +1164,65 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       const cur = get().current;
       if (!cur) throw new Error("No project loaded");
       const { render } = await api.requestRender(cur.id, body);
+      if (render.kind === "full") forgetPreviews();
       patch(cur.id, (d) => ({
         // Keep a newer socket update if it arrived before the HTTP response.
         renders: selectRender(cur, render.id) === selectRender(d, render.id) ? upsert(d.renders, render) : d.renders,
       }));
       return render;
     },
-    async refreshFullRenders() {
-      const request = ++renderLookup;
+    refreshFullRenders() {
+      const client = api;
+      const epoch = projectLoad;
       const cur = get().current;
-      if (!cur?.project.head) return;
-      patch(cur.id, () => ({ fullRenderKeys: undefined }));
-      const context = fullRenderContext(cur.project);
-      try {
-        const { renders, fullRenderKeys } = await api.renders(cur.id, { kind: "full", version: "head" });
-        const active = get().current;
-        if (request !== renderLookup || !active || fullRenderContext(active.project) !== context || fullRenderKeys?.context !== context) return;
-        patch(cur.id, d => ({ fullRenderKeys, renders: mergeFullRenders(cur, d, renders, fullRenderKeys) }));
-      } catch {
-        // Playback uses segments until the engine confirms a compatible full render.
+      if (!cur?.project.head) {
+        ++renderLookup;
+        fullRenderRead = undefined;
+        return Promise.resolve();
       }
+      const context = fullRenderContext(cur.project);
+      const settingsRev = cur.renderSettingsRevision ?? 0;
+      const gen = previewGeneration();
+      if (fullRenderRead && fullRenderRead.client === client && fullRenderRead.projectId === cur.id &&
+          fullRenderRead.context === context && fullRenderRead.settingsRev === settingsRev &&
+          fullRenderRead.gen === gen && fullRenderRead.epoch === epoch && cur.fullRenderKeys === undefined) {
+        return fullRenderRead.promise;
+      }
+      const request = ++renderLookup;
+      patch(cur.id, () => ({ fullRenderKeys: undefined }));
+      const stillCurrent = () => {
+        const active = get().current;
+        return request === renderLookup && client === api && epoch === projectLoad &&
+          active?.id === cur.id && fullRenderContext(active.project) === context &&
+          (active.renderSettingsRevision ?? 0) === settingsRev;
+      };
+      const entry: NonNullable<typeof fullRenderRead> = {
+        client, projectId: cur.id, context, settingsRev, gen, epoch, promise: Promise.resolve(),
+      };
+      fullRenderRead = entry;
+      entry.promise = (async () => {
+        try {
+          const early = hasPreviews(client, cur.id, "store")
+            ? await takePreviews(client, cur.id, context, "store", stillCurrent)
+            : undefined;
+          let result = early;
+          if (!result) {
+            if (!stillCurrent()) return;
+            const seedGen = previewGeneration();
+            const pending = client.renders(cur.id, { kind: "full", version: "head" });
+            seedPreviews(client, cur.id, pending, "store", seedGen);
+            result = await pending;
+          }
+          const { renders, fullRenderKeys } = result;
+          if (!stillCurrent() || fullRenderKeys?.context !== context) return;
+          patch(cur.id, d => ({ fullRenderKeys, renders: mergeFullRenders(cur, d, renders, fullRenderKeys) }));
+        } catch {
+          // Playback uses segments until the engine confirms a compatible full render.
+        } finally {
+          if (fullRenderRead === entry) fullRenderRead = undefined;
+        }
+      })();
+      return entry.promise;
     },
     async ensureRender(renderId) {
       const cur = get().current;
@@ -1135,7 +1284,9 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
     },
     async cancelTask(taskId, queuedOnly) {
       const { task } = await logged("cancelled", api.cancelTask(taskId, queuedOnly), { task: taskId, queuedOnly: queuedOnly || undefined });
-      patch(task.projectId, (d) => ({ tasks: upsert(d.tasks, task) }));
+      patch(task.projectId, (d) => isHelperTask(task)
+        ? { handOffs: upsert(d.handOffs ?? [], task) }
+        : { tasks: upsert(d.tasks, task) });
       refreshListActivity(task.projectId);
     },
     stopEditing(projectId) {
@@ -1187,7 +1338,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
         if (epoch !== projectLoad) return;
         patch(cur.id, d => {
           if (d.taskEventScopes?.[taskId] === "all" && scope === "conversation") return {};
-          const helper = isHandOff(task) || isListenCheck(task) || isImageGenerate(task);
+          const helper = isHelperTask(task);
           return {
             ...(!helper && d.tasks.find(t => t.id === taskId) === initialTask && JSON.stringify(initialTask) !== JSON.stringify(task)
               ? { tasks: upsert(d.tasks, task) } : {}),
@@ -1210,7 +1361,9 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
       // The response's copy has no progress, and would turn "Waiting to transcribe" into a bar that runs for nothing.
       const newer = current.tasks.find((t) => t.id === task.id && (t.finishedAt || t.progress));
       if (newer) return newer;
-      patch(task.projectId, (d) => ({ tasks: upsert(d.tasks, task) }));
+      patch(task.projectId, (d) => isHelperTask(task)
+        ? { handOffs: upsert(d.handOffs ?? [], task) }
+        : { tasks: upsert(d.tasks, task) });
       return task;
     },
     upsertMedia(projectId, media) {
@@ -1276,6 +1429,7 @@ export const useProjectStore = create<ProjectState>((set, get, store) => {
 
 /** Another library doesn't have the project the editor was in: neither Back nor the next start opens it. */
 export function forgetOpenProject() {
+  forgetPreviews();
   rememberProject(null);
   useUiStore.setState({ settingsReturnTo: null });
   useProjectStore.setState({ current: null, status: "idle" });

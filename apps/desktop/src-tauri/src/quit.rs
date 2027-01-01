@@ -8,7 +8,7 @@ use serde::Deserialize;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
-use crate::host::api::Api;
+use crate::host::{api::Api, providers::label, types::CLI_AGENTS};
 use crate::AppState;
 
 /// The menu item that stands in for the standard Quit, which ends Scarlet without a word.
@@ -68,17 +68,20 @@ pub fn warning(work: &UnderWay, leaving: Leaving) -> Option<String> {
     })
 }
 
-fn quit_warning(work: &UnderWay, changing_library: bool, leaving: Leaving) -> Option<String> {
-    if !changing_library {
-        return warning(work, leaving);
-    }
-    let library = match leaving {
-        Leaving::Quit => "Scarlet is moving or updating your library folder. Quitting now will interrupt it.",
-        Leaving::Restart => "Scarlet is moving or updating your library folder. Restarting now will interrupt it.",
+/// `updating`: the assistant whose CLI is being updated. npm takes the old copy away before it downloads the new one, so
+/// leaving in between would lose it.
+fn quit_warning(work: &UnderWay, changing_library: bool, updating: Option<&str>, leaving: Leaving) -> Option<String> {
+    let doing = match (changing_library, updating) {
+        (false, None) => return warning(work, leaving),
+        (true, None) => "moving or updating your library folder".to_string(),
+        (false, Some(cli)) => format!("updating {cli}"),
+        (true, Some(cli)) => format!("updating {cli} and moving or updating your library folder"),
     };
+    let leave = if leaving == Leaving::Quit { "Quitting" } else { "Restarting" };
+    let interrupted = format!("Scarlet is {doing}. {leave} now will interrupt it.");
     match warning(work, leaving) {
-        Some(other) => Some(format!("{library} {other}")),
-        None => Some(library.to_string()),
+        Some(other) => Some(format!("{interrupted} {other}")),
+        None => Some(interrupted),
     }
 }
 
@@ -158,7 +161,8 @@ pub async fn confirm_if_busy(app: &AppHandle, leaving: Leaving) -> bool {
     };
     let running_here = state.host.status().await.running.len();
     let changing_library = crate::storage::is_changing_library(&state.library);
-    let Some(asked) = quit_warning(&what_would_stop(said, running_here), changing_library, leaving) else {
+    let updating = CLI_AGENTS.into_iter().find(|id| state.host.is_updating(id)).map(label);
+    let Some(asked) = quit_warning(&what_would_stop(said, running_here), changing_library, updating, leaving) else {
         log::info!("{doing} at once: nothing under way");
         return true;
     };
@@ -279,14 +283,24 @@ mod tests {
     #[test]
     fn warns_before_quitting_or_restarting_during_a_library_change() {
         let idle = UnderWay::default();
-        assert_eq!(quit_warning(&idle, false, Leaving::Quit), None);
-        let quit_msg = quit_warning(&idle, true, Leaving::Quit).unwrap();
+        assert_eq!(quit_warning(&idle, false, None, Leaving::Quit), None);
+        let quit_msg = quit_warning(&idle, true, None, Leaving::Quit).unwrap();
         assert!(quit_msg.contains("library folder") && quit_msg.contains("Quitting"));
-        let restart_msg = quit_warning(&idle, true, Leaving::Restart).unwrap();
+        let restart_msg = quit_warning(&idle, true, None, Leaving::Restart).unwrap();
         assert!(restart_msg.contains("library folder") && restart_msg.contains("Restarting"));
         let busy = UnderWay { edits: 1, ..Default::default() };
-        let combined = quit_warning(&busy, true, Leaving::Quit).unwrap();
+        let combined = quit_warning(&busy, true, None, Leaving::Quit).unwrap();
         assert!(combined.contains("library folder") && combined.contains("edit Scarlet is working on"));
+    }
+
+    #[test]
+    fn warns_before_quitting_or_restarting_while_a_cli_updates() {
+        let idle = UnderWay::default();
+        assert_eq!(quit_warning(&idle, false, Some("Codex"), Leaving::Quit).as_deref(), Some("Scarlet is updating Codex. Quitting now will interrupt it."));
+        assert_eq!(quit_warning(&idle, false, Some("Claude Code"), Leaving::Restart).as_deref(), Some("Scarlet is updating Claude Code. Restarting now will interrupt it."));
+        let busy = UnderWay { edits: 1, ..Default::default() };
+        assert_eq!(quit_warning(&busy, false, Some("Codex"), Leaving::Quit).as_deref(),
+            Some("Scarlet is updating Codex. Quitting now will interrupt it. Quitting stops the edit Scarlet is working on. It carries on when you open Scarlet again."));
     }
 
     #[tokio::test]

@@ -245,6 +245,13 @@ export class ScarletClient extends ClientTransport {
   listen(projectId: string, request: { taskId: string; mediaId?: string; version?: string; from: number; to: number; voice?: "me" | "other voices"; question: string; again?: boolean }, wait: number) {
     return this.post<ListenResult>(`/projects/${encodeURIComponent(projectId)}/listen?wait=${Math.max(0, Math.round(wait))}`, request);
   }
+  /** Ask a read-only reviewer about a saved version or collect its answer. */
+  independentReview(projectId: string, request: { taskId: string } & ({ version: string; question: string } | { reviewId: string }), wait: number) {
+    return this.post<{ version: string; reviewId: string } & (
+      | { state: "working" } | { state: "stale"; head?: string | null } | { state: "failed"; error: string }
+      | { state: "done"; answer: string; playback: Array<{ from: number; to: number; heard: boolean; watched: boolean }> }
+    )>(`/projects/${encodeURIComponent(projectId)}/independent-review?wait=${Math.max(0, Math.round(wait))}`, request);
+  }
   /** Hand one kind of work to the model the editor chose for it in Task models, and wait up to `wait` seconds for it. */
   handOff(projectId: string, request: { taskId: string; type?: string; brief?: string; handoffId?: string }, wait: number) {
     return this.post<HandOffResult>(`/projects/${encodeURIComponent(projectId)}/hand-off?wait=${Math.max(0, Math.round(wait))}`, request);
@@ -578,8 +585,9 @@ export class ScarletClient extends ClientTransport {
     return this.postKeptEdits(`/projects/${encodeURIComponent(projectId)}/kept-edits/undo`, body);
   }
   /** The edits the editor kept in a request (`threadId`), oldest first. */
-  keptEdits(projectId: string, threadId: string) {
-    return this.get<{ kept: KeptEdit[] }>(`/projects/${encodeURIComponent(projectId)}/kept-edits?thread=${encodeURIComponent(threadId)}`);
+  keptEdits(projectId: string, threadId: string, since?: string) {
+    const query = since ? `&importsSince=${encodeURIComponent(since)}` : "";
+    return this.get<{ kept: KeptEdit[]; imports?: ImportedMediaSummary[] }>(`/projects/${encodeURIComponent(projectId)}/kept-edits?thread=${encodeURIComponent(threadId)}${query}`);
   }
   proposeChangeSummary(projectId: string, body: ProposeChangeRequest) {
     // Older engines return the full response when they receive the summary query.
@@ -639,10 +647,10 @@ export class ScarletClient extends ClientTransport {
     return this.post<{ note: Note; task?: Task }>(`/projects/${projectId}/notes`, body);
   }
   /** Transcribe a short voice clip (push-to-talk) to text. */
-  speechToText(audio: Blob, opts?: { signal?: AbortSignal; elevenLabsConnection?: string }) {
+  speechToText(audio: Blob, opts?: { signal?: AbortSignal; elevenLabsConnection?: string; local?: "preview" | "final" }) {
     const fd = new FormData();
     fd.append("audio", audio, `speech${audioExt(audio)}`);
-    return this.request<{ text: string }>("POST", withQuery("/speech", { elevenLabsConnection: opts?.elevenLabsConnection }),
+    return this.request<{ text: string }>("POST", opts?.local ? `/speech/local/${opts.local}` : withQuery("/speech", { elevenLabsConnection: opts?.elevenLabsConnection }),
       fd, opts?.signal ? { signal: opts.signal } : undefined);
   }
   /** Pre-warm the local dictation runtime while the editor speaks. */
@@ -811,6 +819,9 @@ export class ScarletClient extends ClientTransport {
   }
   refreshHostQuota(force = false) {
     return this.post<{ ok: boolean }>("/hosts/quota/refresh", { force });
+  }
+  refreshHosts(opts: { local?: boolean; peers?: boolean; peerId?: string } = {}) {
+    return this.post<{ ok: boolean }>("/hosts/refresh", opts);
   }
 
   // Graphics
@@ -1129,10 +1140,10 @@ export class ScarletClient extends ClientTransport {
   deleteLearnSession(learnId: string) {
     return this.delete<Record<string, never>>(`/learn/${apiPathId(learnId)}`);
   }
-  uploadLearnVideo(learnId: string, file: Blob | { path: string }, name?: string) {
+  uploadLearnVideo(learnId: string, file: Blob | { path: string; originalFor?: string }, name?: string) {
     const path = `/learn/${apiPathId(learnId)}/videos`;
     if (!(file instanceof Blob)) {
-      return this.post<{ video: LearnVideo; learnSession: LearnSession }>(path, { path: file.path });
+      return this.post<{ video: LearnVideo; learnSession: LearnSession }>(path, { path: file.path, originalFor: file.originalFor });
     }
     const fd = new FormData();
     fd.append("file", file, name ?? (typeof File !== "undefined" && file instanceof File ? file.name : "reference.mp4"));
@@ -1143,6 +1154,11 @@ export class ScarletClient extends ClientTransport {
   }
   deleteLearnVideo(learnId: string, videoId: string) {
     return this.delete<{ learnSession: LearnSession }>(`/learn/${apiPathId(learnId)}/videos/${apiPathId(videoId)}`);
+  }
+  learnVideoTranscript(learnId: string, videoId: string) {
+    return this.get<{ videoId: string; source: string; transcript: string }>(
+      `/learn/${apiPathId(learnId)}/videos/${apiPathId(videoId)}/transcript`,
+    );
   }
   learnVideoPosterUrl(learnId: string, videoId: string, updatedAt?: string) {
     return this.fileUrl(

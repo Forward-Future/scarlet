@@ -41,6 +41,7 @@ export interface ProbeResult {
   still?: MediaAsset["still"];
   /** One tile's size, for a still kept in tiles: what an import from before `still` saved as the photo's. */
   tileSize?: { width?: number; height?: number };
+  projection?: MediaAsset["projection"];
   kind: MediaKind;
   /** The container identified by the decoder, independent of the supplied filename. */
   formatName?: string;
@@ -110,7 +111,7 @@ export interface RenderEncoding { encoder: string; rendered: number }
 
 export interface RenderAdapter {
   probeMedia(path: string, signal?: AbortSignal): Promise<ProbeResult>;
-  hashFile(path: string, onBytesRead?: (bytes: number) => void, signal?: AbortSignal): Promise<string>;
+  hashFile(path: string, onBytesRead?: (bytes: number) => void, signal?: AbortSignal, options?: { hold?: Int32Array }): Promise<string>;
   extractWaveformFull(path: string, duration: number, pointsPerSecond: number, onProgress?: (fraction: number) => void, signal?: AbortSignal,
     audio?: { audioTrack?: MediaAsset["audioTrack"]; audioStreamCount?: number }): Promise<BinaryWaveformCache | WaveformData>;
   waveformFromCache(cache: WaveformCache, from: number, to: number, points: number): WaveformData;
@@ -133,6 +134,8 @@ export interface RenderAdapter {
     height?: number; audioTrack?: MediaAsset["audioTrack"]; checkpointDir?: string; checkpointConcurrency?: number;
     takePriorityTime?: () => number | undefined; range?: TimeRange; hwaccel?: RenderOptions["hwaccel"];
     preserveAlpha?: boolean; log?: LogConversion; signal?: AbortSignal; onProgress?: (p: number) => void; onFallback?: (stage: "decode" | "encode") => void;
+    /** Asked with all that shapes the copy besides the recording's bytes. True when `output` now holds a finished one. The fallback adapter never asks. */
+    takeFinished?: (recipe: string) => Promise<boolean>;
   }): Promise<void>;
   /** True when footage proxies can be encoded on the GPU. The fallback adapter never can. */
   hardwareProxies?(hwaccel: RenderOptions["hwaccel"]): Promise<boolean>;

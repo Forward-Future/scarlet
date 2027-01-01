@@ -9,7 +9,7 @@ import { basename, dirname, extname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Readable } from "node:stream";
 import { createHash, randomUUID } from "node:crypto";
-import { ChromeNotFound, findChrome, LOCAL_MEDIA_INPUT, logConversionOf, type PictureColor, renameWithRetrySync, renderGraphicStill, resolveFfmpeg, watchClip } from "@scarlet/render";
+import { ChromeNotFound, contactSheet, findChrome, speechActivity, LOCAL_MEDIA_INPUT, logConversionOf, type PictureColor, renameWithRetrySync, renderGraphicStill, resolveFfmpeg, watchClip } from "@scarlet/render";
 import {
   LearnSession,
   learnStudyName,
@@ -38,13 +38,18 @@ import { now } from "../db.js";
 import { badRequest, conflict, HttpError, notFound } from "../errors.js";
 import { clip, humanDuration } from "../logText.js";
 import { extractWav, run } from "../render/ffmpeg.js";
-import { errorMessage } from "../util.js";
+import { errorMessage, mapPer } from "../util.js";
+import { getReadBackProvider, spokenText } from "../transcribe/index.js";
+import { whisperLane } from "./audioWork.js";
 import { actorFor, logActivity, quote } from "./activity.js";
 import { assertDiskSpace } from "./diskSpace.js";
 import { editorFirst } from "./editorFirst.js";
 import { adoptLinkedFiles, attachmentName, convertUnreadablePictures, swapInFolder } from "./graphics.js";
+import { checkRewrite } from "./skillChecks.js";
 import { mergeLearnStyle, mergeValue, withoutLostPairings, type LearnStyleValues } from "./learnMerge.js";
 import { pictureLane } from "./pictureWork.js";
+import { cloneOrSteadyCopy } from "./steadyCopy.js";
+import { FINISHED_TASK } from "./tasks.js";
 import { createSkill, offerWording, parseFrontmatter, updateSkill } from "./skills.js";
 import { createStyleGuide, findDuplicateStyleGuide, updateStyleGuide } from "./styleGuides.js";
 import { aboutWebVideo, MAX_PART_SECONDS, readWebVideoPart, saveWebVideoPart } from "./webVideo.js";
@@ -62,16 +67,7 @@ export const MAX_LEARN_VIDEO_BYTES = 1500 * 1024 * 1024;
 
 const chrome = (ctx: Ctx) => findChrome(undefined, ctx.options.env ?? process.env);
 
-const inFlightPrep = new WeakMap<Ctx, Map<string, Promise<void>>>();
-
-function prepMap(ctx: Ctx): Map<string, Promise<void>> {
-  let map = inFlightPrep.get(ctx);
-  if (!map) {
-    map = new Map();
-    inFlightPrep.set(ctx, map);
-  }
-  return map;
-}
+const prepMap = mapPer<Ctx, string, Promise<void>>();
 
 function trackPrep(ctx: Ctx, learnId: string, videoId: string, job: Promise<void>) {
   const key = `${learnId}:${videoId}`;
@@ -92,6 +88,13 @@ export async function waitForLearnPrep(ctx: Ctx, learnId: string): Promise<void>
 
 function checkSafeId(id: string, label: string) {
   if (!SAFE_ID.test(id)) throw badRequest("invalid_id", `Invalid ${label} id.`);
+}
+
+/** Strip the server-internal merge snapshot before sending a Learn session over HTTP or WebSocket. */
+export function publicLearnSession(session: LearnSession): LearnSession {
+  if (!("lastSave" in session)) return session;
+  const { lastSave: _lastSave, ...rest } = session;
+  return rest;
 }
 
 export function listLearnSessions(ctx: Ctx): LearnSession[] {
@@ -126,7 +129,7 @@ export function createLearnSession(ctx: Ctx, user: User | null, body: CreateLear
     updatedAt: ts,
   });
   const saved = ctx.repos.learnSessions.put(session);
-  ctx.bus.publish({ type: "learn_session.updated", learnSession: saved });
+  ctx.bus.publish({ type: "learn_session.updated", learnSession: publicLearnSession(saved) });
   if (user) {
     logActivity(ctx, {
       projectId: null,
@@ -188,9 +191,10 @@ export function updateLearnSession(
     ...(body.name !== undefined && { name: body.name }),
     styleDraft: withoutLostPairings(nextStyle, session.styleDraft),
     skillDraft: nextSkill,
+    ...((body.styleDraft || body.skillDraft) && { review: undefined }),
     updatedAt: now(),
   });
-  ctx.bus.publish({ type: "learn_session.updated", learnSession: updated });
+  ctx.bus.publish({ type: "learn_session.updated", learnSession: publicLearnSession(updated) });
   if (user && body.name !== undefined && body.name !== session.name) {
     logActivity(ctx, {
       projectId: null,
@@ -267,13 +271,109 @@ function median(values: number[]): number | undefined {
 const round1 = (n: number) => Math.round(n * 10) / 10;
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
+type Span = { start: number; end: number };
+
+/** Longest internal gaps, merging overlapping cues and spans split at decode boundaries. */
+function gapsBetween(spans: Span[]) {
+  const gaps: Span[] = [];
+  let end = 0;
+  for (const span of spans) {
+    if (end > 0 && round2(span.start) > round2(end)) gaps.push({ start: round2(end), end: round2(span.start) });
+    end = Math.max(end, span.end);
+  }
+  return gaps.sort((a, b) => (b.end - b.start) - (a.end - a.start)).slice(0, 5);
+}
+
+type SpeechLine = Span & { text: string };
+
+async function embeddedSpeech(file: string, through: number, signal: AbortSignal) {
+  const cues = await run(resolveFfmpeg(), [
+    "-nostdin", "-v", "error", ...LOCAL_MEDIA_INPUT, "-t", String(through), "-i", file,
+    "-map", "0:s:0", "-f", "srt", "pipe:1",
+  ], { signal, maxStdout: 1024 * 1024 });
+  const seconds = (stamp: string) => stamp.replace(",", ".").split(":").reduce((sum, part) => 60 * sum + Number(part), 0);
+  const lines: SpeechLine[] = [];
+  for (const cue of cues.toString().split(/\r?\n\r?\n/)) {
+    const m = /^(\d+:\d\d:\d\d,\d{3}) --> (\d+:\d\d:\d\d,\d{3}).*\r?\n([\s\S]+)/m.exec(cue);
+    if (!m) continue;
+    const start = seconds(m[1]!), end = Math.min(through, seconds(m[2]!));
+    const text = spokenText([{ text: m[3]!.replace(/<[^>]+>/g, "") }]);
+    if (text && end > start) lines.push({ start, end, text });
+  }
+  return lines;
+}
+
+async function localSpeech(ctx: Ctx, videoId: string, file: string, through: number, signal: AbortSignal) {
+  // Reuse Scarlet's local reader and its scheduler. Studying a reference never starts a cloud transcription.
+  const { provider } = await getReadBackProvider(ctx);
+  if (provider?.name !== "whispercpp") return;
+  const lane = whisperLane(ctx, provider.separateWhisperLane);
+  return lane.run({ mediaId: videoId, kind: "transcript" }, signal, async () => {
+    const dir = join(ctx.paths.tmp, `learn-audio-${randomUUID()}`);
+    await mkdir(dir, { mode: 0o700 });
+    try {
+      const path = join(dir, "speech.wav");
+      await extractWav(file, path, { duration: through, signal });
+      const { segments } = await provider.transcribe({ path, duration: through, tmpDir: dir, signal });
+      const lines: SpeechLine[] = [], spans: Span[] = [];
+      for (const segment of segments) {
+        const text = spokenText([segment]);
+        const start = Math.max(0, segment.start), end = Math.min(segment.end, through);
+        if (!text || end <= start) continue;
+        lines.push({ start, end, text });
+        // Local word clocks may round the last word past the sampled audio.
+        const before = spans.length;
+        for (const word of segment.words) {
+          const from = Math.max(0, word.start), to = Math.min(through, word.end);
+          if (to > from && spokenText([word])) spans.push({ start: from, end: to });
+        }
+        if (spans.length === before) spans.push({ start, end });
+      }
+      return { lines, spans };
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+}
+
+export function learnTranscriptPath(ctx: Ctx, learnId: string, videoId: string) {
+  return join(learnVideoDir(ctx, learnId, videoId), "speech.txt");
+}
+
+async function speechGapSamples(ctx: Ctx, learnId: string, videoId: string, file: string, through: number,
+  signal: AbortSignal): Promise<LearnVideoMeasurements["speechGaps"]> {
+  const captions = await embeddedSpeech(file, through, signal).catch(() => {
+    signal.throwIfAborted(); // No readable subtitle track is common.
+    return [];
+  });
+  const transcript = captions.length ? undefined : await localSpeech(ctx, videoId, file, through, signal).catch(error => {
+    signal.throwIfAborted();
+    ctx.log(`[learn] local transcription unavailable for ${videoId}: ${clip(errorMessage(error))}`);
+  });
+  const lines = transcript?.lines ?? captions;
+  if (lines.length) {
+    // Keep words with this reference only, out of the study list, the initial prompt and the saved Style and Skill.
+    const speech = lines.map(line => `[${round2(line.start)}–${round2(line.end)}] ${line.text}`).join("\n");
+    const hasTranscript = await writeFile(learnTranscriptPath(ctx, learnId, videoId), speech, { mode: 0o600, signal })
+      .then(() => true, () => false);
+    signal.throwIfAborted();
+    const spans = transcript?.spans ?? captions;
+    return { source: transcript ? "local transcript" : "captions", through, hasTranscript,
+      windows: gapsBetween(spans.sort((a, b) => a.start - b.start)) };
+  }
+  const spans: Span[] = [];
+  for (let start = 0; start < through; start += 60) {
+    spans.push(...await speechActivity(file, start, Math.min(through, start + 60), signal));
+  }
+  return { source: "voice activity", through, windows: gapsBetween(spans) };
+}
+
 async function measureReferenceVideo(
   filePath: string,
-  duration: number,
+  analyzedSeconds: number,
   hasAudio: boolean,
   signal?: AbortSignal,
 ): Promise<{ measurements: LearnVideoMeasurements; sceneTimes: number[] }> {
-  const analyzedSeconds = Math.max(0.1, Math.min(duration || MAX_ANALYSIS_SECONDS, MAX_ANALYSIS_SECONDS));
   const sceneTimes: number[] = [];
 
   // 1. Scene cuts via downscaled select + showinfo (reads stderr line by line).
@@ -380,46 +480,6 @@ async function measureReferenceVideo(
     } catch {
       // Best-effort loudness measurement.
     }
-
-    // 3. Silence / pause distribution via silencedetect.
-    const pauses: number[] = [];
-    try {
-      await run(
-        resolveFfmpeg(),
-        [
-          "-hide_banner",
-          "-nostdin",
-          "-loglevel",
-          "info",
-          ...LOCAL_MEDIA_INPUT,
-          "-t",
-          String(analyzedSeconds),
-          "-i",
-          filePath,
-          "-vn",
-          "-af",
-          "silencedetect=n=-38dB:d=0.35",
-          "-f",
-          "null",
-          "-",
-        ],
-        {
-          signal,
-          onStderrLine(line) {
-            const m = /silence_duration:\s*([0-9]+(?:\.[0-9]+)?)/.exec(line);
-            if (m) {
-              const d = Number(m[1]);
-              if (Number.isFinite(d) && d > 0) pauses.push(d);
-            }
-          },
-        },
-      );
-      measurements.pausesPerMinute = round1((pauses.length / analyzedSeconds) * 60);
-      if (pauses.length) measurements.medianPauseSeconds = round2(median(pauses)!);
-      measurements.pausesOver1s = pauses.filter(d => d >= 1.0).length;
-    } catch {
-      // Best-effort pause measurement.
-    }
   }
 
   return { measurements, sceneTimes: dedupedScenes };
@@ -485,7 +545,7 @@ function updateVideoInSession(
       videos: current.videos.map(v => (v.id === videoId ? updater(v) : v)),
       updatedAt: now(),
     });
-    ctx.bus.publish({ type: "learn_session.updated", learnSession: updated });
+    ctx.bus.publish({ type: "learn_session.updated", learnSession: publicLearnSession(updated) });
     return updated;
   }, "immediate")();
 }
@@ -550,13 +610,23 @@ async function prepareLearnVideo(ctx: Ctx, learnId: string, videoId: string, fil
     }
     if (signal.aborted) return;
 
-    // 2. Deterministic measurements + scene cut timestamps
+    // 2. Measurements share the same bounded sample.
+    const through = Math.max(0.1, Math.min(duration || MAX_ANALYSIS_SECONDS, MAX_ANALYSIS_SECONDS));
     const { measurements, sceneTimes } = await lane.run(async signal => {
-      const measured = await measureReferenceVideo(filePath, duration, hasAudio, signal);
+      const measured = await measureReferenceVideo(filePath, through, hasAudio, signal);
       signal.throwIfAborted();
       return measured;
     }, { priority: "background", signal });
     if (signal.aborted) return;
+
+    // Let go of the picture lane before waiting for local recognition.
+    if (hasAudio) {
+      try {
+        measurements.speechGaps = await speechGapSamples(ctx, learnId, videoId, filePath, through, signal);
+      } catch {
+        if (signal.aborted) return;
+      }
+    }
 
     // 3. Smart key frames (for agent & Compare view)
     const frameDir = join(ctx.paths.learnFrames(learnId), videoId);
@@ -564,8 +634,27 @@ async function prepareLearnVideo(ctx: Ctx, learnId: string, videoId: string, fil
     const keyFrames = await extractLearnKeyFrames(ctx, filePath, frameDir, chooseKeyFrameTargets(duration, sceneTimes), probed.color);
     if (signal.aborted) return;
 
+    // Two stills on either side of a moving transition look just like a cut. Keep the samples between them.
+    let closingSheet: LearnVideo["closingSheet"];
+    if (duration > 0) {
+      try {
+        const start = Math.max(0, duration - 12);
+        const sheet = await lane.run(signal => contactSheet(filePath, { start, end: duration }, {
+          origin: 0, fps: probed.fps || 30, count: 36, mode: "uniform", signal, ...frameColor(probed.color),
+        }), { priority: "background", signal });
+        if (sheet.timestamps.length > 1) {
+          const frameId = newId("lf");
+          await writeFile(join(frameDir, frameId + ".jpg"), Buffer.from(sheet.jpeg, "base64"), { mode: 0o600, signal });
+          closingSheet = { frameId, timestamps: sheet.timestamps.map(round2) };
+        }
+      } catch {
+        if (signal.aborted) return;
+        // Stills and direct clip inspection remain available for unsupported media.
+      }
+    }
     updateVideoInSession(ctx, learnId, videoId, v => ({
       ...v,
+      closingSheet,
       duration,
       fps: probed.fps || undefined,
       width: probed.width,
@@ -591,6 +680,69 @@ async function prepareLearnVideo(ctx: Ctx, learnId: string, videoId: string, fil
   }
 }
 
+/** Keep the set of examples fixed while a study is reading them, including during a question. */
+function checkVideoChange(ctx: Ctx, learnId: string) {
+  const running = latestLearnEdit(ctx, learnId);
+  if (running && !FINISHED_TASK.has(running.state)) throw conflict("learn_running", "Wait for Scarlet to finish studying.");
+}
+
+async function saveLearnVideo(
+  ctx: Ctx,
+  learnId: string,
+  fileName: string,
+  writeSource: (dest: string) => Promise<number>,
+  originalFor?: string,
+): Promise<{ video: LearnVideo; learnSession: LearnSession }> {
+  const safeName = attachmentName(fileName || "reference.mp4");
+  const rawExt = extname(safeName).toLowerCase();
+  const ext = [".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi", ".mpg", ".mpeg"].includes(rawExt) ? rawExt : ".mp4";
+  const videoId = newId("lv");
+  const dir = learnVideoDir(ctx, learnId, videoId);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const dest = join(dir, `source${ext}`);
+
+  try {
+    const size = await writeSource(dest);
+    const video: LearnVideo = {
+      id: videoId,
+      name: safeName,
+      originalFor,
+      source: "upload",
+      size,
+      status: "preparing",
+      keyFrames: [],
+      createdAt: now(),
+    };
+    const learnSession = ctx.db.transaction(() => {
+      const current = ctx.repos.learnSessions.get(learnId);
+      if (!current) throw notFound(`learn session ${learnId}`);
+      checkVideoChange(ctx, learnId);
+      if (current.videos.length >= MAX_VIDEOS_PER_SESSION) {
+        throw badRequest("too_many_videos", `Add up to ${MAX_VIDEOS_PER_SESSION} videos per study.`);
+      }
+      if (originalFor && (!current.videos.some(v => v.id === originalFor && !v.originalFor)
+          || current.videos.some(v => v.originalFor === originalFor))) {
+        throw conflict("invalid_original", "Choose a finished video without an original recording.");
+      }
+      const updated = ctx.repos.learnSessions.put({
+        ...current,
+        review: undefined,
+        needsStudy: true,
+        videos: [...current.videos, video],
+        updatedAt: now(),
+      });
+      ctx.bus.publish({ type: "learn_session.updated", learnSession: publicLearnSession(updated) });
+      return updated;
+    }, "immediate")();
+
+    trackPrep(ctx, learnId, videoId, prepareLearnVideo(ctx, learnId, videoId, dest));
+    return { video, learnSession };
+  } catch (error) {
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    throw error;
+  }
+}
+
 export async function addLearnVideoFromStream(
   ctx: Ctx,
   learnId: string,
@@ -605,15 +757,7 @@ export async function addLearnVideoFromStream(
   }
   await assertDiskSpace(ctx.paths.learnLibrary, MIN_FREE_BYTES, "add this reference video", ctx.options.env);
 
-  const safeName = attachmentName(fileName || "reference.mp4");
-  const rawExt = extname(safeName).toLowerCase();
-  const ext = [".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi", ".mpg", ".mpeg"].includes(rawExt) ? rawExt : ".mp4";
-  const videoId = newId("lv");
-  const dir = learnVideoDir(ctx, learnId, videoId);
-  await mkdir(dir, { recursive: true, mode: 0o700 });
-  const dest = join(dir, `source${ext}`);
-
-  try {
+  return saveLearnVideo(ctx, learnId, fileName, async dest => {
     if (Buffer.isBuffer(stream)) {
       if (stream.byteLength > MAX_LEARN_VIDEO_BYTES) throw new HttpError(413, "video_too_large", "Reference videos can be up to 1.5 GB.");
       await writeFile(dest, stream, { mode: 0o600, signal });
@@ -641,36 +785,8 @@ export async function addLearnVideoFromStream(
       });
       await pipeline(nodeReadable, createWriteStream(dest, { mode: 0o600 }), { signal });
     }
-
-    const info = await stat(dest);
-    const video: LearnVideo = {
-      id: videoId,
-      name: safeName,
-      source: "upload",
-      size: info.size,
-      status: "preparing",
-      keyFrames: [],
-      createdAt: now(),
-    };
-
-    const learnSession = ctx.db.transaction(() => {
-      const current = ctx.repos.learnSessions.get(learnId);
-      if (!current) throw notFound(`learn session ${learnId}`);
-      const updated = ctx.repos.learnSessions.put({
-        ...current,
-        videos: [...current.videos, video],
-        updatedAt: now(),
-      });
-      ctx.bus.publish({ type: "learn_session.updated", learnSession: updated });
-      return updated;
-    }, "immediate")();
-
-    trackPrep(ctx, learnId, videoId, prepareLearnVideo(ctx, learnId, videoId, dest));
-    return { video, learnSession };
-  } catch (error) {
-    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
-    throw error;
-  }
+    return (await stat(dest)).size;
+  });
 }
 
 export async function addLearnVideoFromPath(
@@ -678,6 +794,7 @@ export async function addLearnVideoFromPath(
   learnId: string,
   localPath: string,
   signal?: AbortSignal,
+  originalFor?: string,
 ): Promise<{ video: LearnVideo; learnSession: LearnSession }> {
   const existing = ctx.repos.learnSessions.get(learnId);
   if (!existing) throw notFound(`learn session ${learnId}`);
@@ -686,46 +803,15 @@ export async function addLearnVideoFromPath(
   }
   const info = await stat(localPath).catch(() => null);
   if (!info?.isFile()) throw notFound("video file");
-  if (info.size > MAX_LEARN_VIDEO_BYTES) throw new HttpError(413, "video_too_large", "Reference videos can be up to 1.5 GB.");
-  await assertDiskSpace(ctx.paths.learnLibrary, MIN_FREE_BYTES, "add this reference video", ctx.options.env);
+  // Local recordings can exceed the web upload limit. Reserve room as we copy if the disk can't clone them.
+  const checkSpace = (remaining: number) => assertDiskSpace(ctx.paths.learnLibrary, MIN_FREE_BYTES + remaining, "add this reference video", ctx.options.env);
+  await checkSpace(0);
 
-  const safeName = attachmentName(basename(localPath) || "reference.mp4");
-  const rawExt = extname(safeName).toLowerCase();
-  const ext = [".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi", ".mpg", ".mpeg"].includes(rawExt) ? rawExt : ".mp4";
-  const videoId = newId("lv");
-  const dir = learnVideoDir(ctx, learnId, videoId);
-  await mkdir(dir, { recursive: true, mode: 0o700 });
-  const dest = join(dir, `source${ext}`);
-
-  try {
-    await cp(localPath, dest);
-    const video: LearnVideo = {
-      id: videoId,
-      name: safeName,
-      source: "upload",
-      size: info.size,
-      status: "preparing",
-      keyFrames: [],
-      createdAt: now(),
-    };
-    const learnSession = ctx.db.transaction(() => {
-      const current = ctx.repos.learnSessions.get(learnId);
-      if (!current) throw notFound(`learn session ${learnId}`);
-      const updated = ctx.repos.learnSessions.put({
-        ...current,
-        videos: [...current.videos, video],
-        updatedAt: now(),
-      });
-      ctx.bus.publish({ type: "learn_session.updated", learnSession: updated });
-      return updated;
-    }, "immediate")();
-
-    if (!signal?.aborted) trackPrep(ctx, learnId, videoId, prepareLearnVideo(ctx, learnId, videoId, dest));
-    return { video, learnSession };
-  } catch (error) {
-    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
-    throw error;
-  }
+  return saveLearnVideo(ctx, learnId, basename(localPath), async dest => {
+    await cloneOrSteadyCopy(localPath, dest, signal, { checkSpace });
+    signal?.throwIfAborted();
+    return info.size;
+  }, originalFor);
 }
 
 function downloadAndPrepareLearnUrl(ctx: Ctx, learnId: string, videoId: string, url: string, durationHint?: number): Promise<void> {
@@ -808,6 +894,7 @@ export async function addLearnVideoFromUrl(
   const added = ctx.db.transaction(() => {
     const current = ctx.repos.learnSessions.get(learnId);
     if (!current) throw notFound(`learn session ${learnId}`);
+    checkVideoChange(ctx, learnId);
     // After one of its links fails, a message is sent again with all of them, and the study has the others already.
     const same = current.videos.find(v => v.sourceUrl === about.url && v.status !== "failed");
     if (same) return { video: same, learnSession: current };
@@ -817,9 +904,11 @@ export async function addLearnVideoFromUrl(
     const updated = ctx.repos.learnSessions.put({
       ...current,
       videos: [...current.videos, video],
+      review: undefined,
+      needsStudy: true,
       updatedAt: now(),
     });
-    ctx.bus.publish({ type: "learn_session.updated", learnSession: updated });
+    ctx.bus.publish({ type: "learn_session.updated", learnSession: publicLearnSession(updated) });
     return { video, learnSession: updated };
   }, "immediate")();
 
@@ -832,22 +921,28 @@ export function deleteLearnVideo(ctx: Ctx, learnId: string, videoId: string): Le
   const updated = ctx.db.transaction(() => {
     const current = ctx.repos.learnSessions.get(learnId);
     if (!current) throw notFound(`learn session ${learnId}`);
+    checkVideoChange(ctx, learnId);
     const video = current.videos.find(v => v.id === videoId);
     if (!video) throw notFound(`video ${videoId}`);
     const look = current.styleDraft.colorLook;
-    const removed = new Set(video.keyFrames.map(frame => frame.id));
+    const discarded = current.videos.filter(v => v.id === videoId || v.originalFor === videoId);
+    const removed = new Set(discarded.flatMap(v => v.keyFrames.map(frame => frame.id)));
     const next = ctx.repos.learnSessions.put({
       ...current,
-      videos: current.videos.filter(v => v.id !== videoId),
+      videos: current.videos.filter(v => !discarded.includes(v)),
+      review: undefined,
+      needsStudy: current.videos.length > discarded.length,
       ...(look?.references && { styleDraft: { ...current.styleDraft,
         colorLook: { ...look, references: look.references.filter(ref => !removed.has(ref.assetId)) },
       } }),
       updatedAt: now(),
     });
     ctx.db.afterCommit(() => {
-      void rm(learnVideoDir(ctx, learnId, videoId), { recursive: true, force: true }).catch(() => undefined);
-      void rm(join(ctx.paths.learnFrames(learnId), videoId), { recursive: true, force: true }).catch(() => undefined);
-      ctx.bus.publish({ type: "learn_session.updated", learnSession: next });
+      for (const { id } of discarded) {
+        void rm(learnVideoDir(ctx, learnId, id), { recursive: true, force: true }).catch(() => undefined);
+        void rm(join(ctx.paths.learnFrames(learnId), id), { recursive: true, force: true }).catch(() => undefined);
+      }
+      ctx.bus.publish({ type: "learn_session.updated", learnSession: publicLearnSession(next) });
     });
     return next;
   }, "immediate")();
@@ -996,7 +1091,7 @@ export async function renderLearnPreview(
         styleDraft: { ...current.styleDraft, preview },
         updatedAt: now(),
       });
-      ctx.bus.publish({ type: "learn_session.updated", learnSession: next });
+      ctx.bus.publish({ type: "learn_session.updated", learnSession: publicLearnSession(next) });
       return next;
     }, "immediate")();
 
@@ -1068,6 +1163,19 @@ export function applyLearnTaskDraft(ctx: Ctx, learnId: string, draft: TaskLearnD
   const current = ctx.repos.learnSessions.get(learnId);
   if (!current) throw notFound(`learn session ${learnId}`);
 
+  let review: LearnSession["review"];
+  if (draft.review) {
+    const ready = current.videos.filter(v => v.status === "ready" && (!videoIds?.length || videoIds.includes(v.id)));
+    const finished = new Set(ready.filter(v => !v.originalFor).map(v => v.id));
+    const paired = new Set(ready.map(v => v.originalFor));
+    review = { ...draft.review, finishedCount: finished.size };
+    for (const choice of draft.review.choices) {
+      if (new Set(choice.videoIds).size !== choice.videoIds.length ||
+          choice.videoIds.some(id => !finished.has(id) || (choice.fromOriginal && !paired.has(id)))) {
+        throw badRequest("invalid_learn_evidence", "Cite each studied finished video once per rule. For comparisons, cite only those with a studied original.");
+      }
+    }
+  }
   const nextStyle = { ...current.styleDraft };
   if (draft.style) {
     const s = draft.style;
@@ -1110,9 +1218,11 @@ export function applyLearnTaskDraft(ctx: Ctx, learnId: string, draft: TaskLearnD
     name: nextName,
     styleDraft: nextStyle,
     skillDraft: nextSkill,
+    ...((draft.style || draft.skill) && { needsStudy: false, review: undefined }),
+    ...(review && { review }),
     updatedAt: now(),
   });
-  ctx.bus.publish({ type: "learn_session.updated", learnSession: updated });
+  ctx.bus.publish({ type: "learn_session.updated", learnSession: publicLearnSession(updated) });
   return updated;
 }
 
@@ -1230,7 +1340,7 @@ export async function saveLearnSessionToLibrary(
   }
   const slug = parsedSlug.data;
 
-  const publish = ctx.db.transaction((stills: Map<string, PreparedStill>) => {
+  const prepare = () => {
     const current = ctx.repos.learnSessions.get(learnId);
     if (!current) throw notFound(`learn session ${learnId}`);
 
@@ -1239,8 +1349,9 @@ export async function saveLearnSessionToLibrary(
 
     const s = current.styleDraft;
     // What the study writes to its style and skill: Learn's draft, as it lands in the library.
+    const count = current.videos.filter(v => !v.originalFor).length || 1;
     const learnStyle: LearnStyleValues = {
-      description: s.description.trim() || `Learned from ${current.videos.length || 1} reference ${current.videos.length === 1 ? "video" : "videos"}`,
+      description: s.description.trim() || `Learned from ${count} reference ${count === 1 ? "video" : "videos"}`,
       instructions: s.instructions,
       ...(s.captionStyle && Object.keys(s.captionStyle).length ? { captionStyle: s.captionStyle } : {}),
       transitions: s.transitions,
@@ -1270,6 +1381,19 @@ export async function saveLearnSessionToLibrary(
     const skillDesc = callingStyle(k.description.trim()) || `Match the editing pace, structure, and @${styleName} look learned from reference videos.`;
     const learned = { description: skillDesc, content: skillMarkdown(slug, styleName, skillDesc, callingStyle(k.instructions)) };
 
+    // The header has the skill's own name on every side, so a rename is never one of the lines to choose between.
+    const named = (text: string) => parseFrontmatter(text).name ? text.replace(/^name:.*$/m, `name: ${skillName}`) : text;
+    const merged = existingSkill ? mergeText(named(callingStyle(before.skill.content)), named(callingStyle(existingSkill.content)), named(learned.content)) : undefined;
+    return { current, existingStyle, existingSkill, s, learnStyle, before, styleName, skillName, callingStyle, learned, merged };
+  };
+
+  const draft = prepare();
+  const verify = draft.existingSkill && draft.merged
+    ? await checkRewrite(ctx, { skill: draft.existingSkill, content: draft.merged.text }) : undefined;
+  const publish = ctx.db.transaction((stills: Map<string, PreparedStill>) => {
+    const { current, existingStyle, existingSkill, s, learnStyle, before, styleName, skillName, callingStyle, learned, merged } = prepare();
+    if (existingSkill?.id !== draft.existingSkill?.id) throw conflict("skill_changed", "The skill changed. Save the study again.");
+    if (existingSkill && merged) verify!(existingSkill, merged.text);
     const first = withoutLostPairings(learnStyle);
     const { style, lastSave } = existingStyle ? mergeLearnStyle(before.style, existingStyle, learnStyle) : { style: first, lastSave: first };
     // A style keeps only the stills its look names now: one an earlier save copied (they keep the frame's id) goes once nothing in the style uses it.
@@ -1299,10 +1423,7 @@ export async function saveLearnSessionToLibrary(
       : createStyleGuide(ctx, user, { name: slug, ...style }, { source: `learn:${current.id}`, assets });
 
     let savedSkill: Skill;
-    if (existingSkill) {
-      // The header has the skill's own name on every side, so a rename is never one of the lines to choose between.
-      const named = (text: string) => parseFrontmatter(text).name ? text.replace(/^name:.*$/m, `name: ${skillName}`) : text;
-      const merged = mergeText(named(callingStyle(before.skill.content)), named(callingStyle(existingSkill.content)), named(learned.content));
+    if (existingSkill && merged) {
       savedSkill = updateSkill(ctx, user, existingSkill, {
         name: skillName,
         description: mergeValue(callingStyle(before.skill.description), callingStyle(existingSkill.description), learned.description),
@@ -1343,7 +1464,7 @@ export async function saveLearnSessionToLibrary(
       renameWithRetrySync(still.folder, target);
       still.installed = target;
     }
-    ctx.bus.publish({ type: "learn_session.updated", learnSession: updatedSession });
+    ctx.bus.publish({ type: "learn_session.updated", learnSession: publicLearnSession(updatedSession) });
     return { learnSession: updatedSession, styleGuide: savedStyle, skill: savedSkill, copyPreview };
   }, "immediate");
   const { learnSession, styleGuide, skill, copyPreview } = await withLearnStills(ctx, initial, publish);
@@ -1365,7 +1486,7 @@ export async function saveLearnSessionToLibrary(
         const latest = ctx.repos.learnSessions.get(learnId);
         if (!latest?.lastSave) return { learnSession, styleGuide: refreshed, skill };
         const copied = ctx.repos.learnSessions.put({ ...latest, lastSave: { ...latest.lastSave, style: { ...latest.lastSave.style, preview } } });
-        ctx.bus.publish({ type: "learn_session.updated", learnSession: copied });
+        ctx.bus.publish({ type: "learn_session.updated", learnSession: publicLearnSession(copied) });
         return { learnSession: copied, styleGuide: refreshed, skill };
       }, "immediate")();
     } catch (error) {

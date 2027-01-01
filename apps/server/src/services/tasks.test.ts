@@ -8,11 +8,12 @@ import { createApp, type ScarletApp } from "../app.js";
 import { accessToken, localUser } from "../auth.js";
 import { proposeChange } from "./changes.js";
 import { PLAN_STEPS } from "@scarlet/mcp/prompt";
-import { appendTaskEvent, completeTask, createTask, saveTask } from "./tasks.js";
+import { appendTaskEvent, cancelTask, completeTask, createTask, dropWaitingLooks, saveTask, settleHandOffs } from "./tasks.js";
+import { claimTask } from "./taskQueue.js";
 import { splitPromptSuggestion } from "./promptSuggestion.js";
 import { pairQuestionsAndAnswers } from "./runAttempts.js";
 import { earlierRequests, taskPrompt } from "./taskPrompts.js";
-import { recoverTasks } from "./taskRecovery.js";
+import { interruptTask, recoverTasks } from "./taskRecovery.js";
 import { runAttemptIds } from "./runAttempts.js";
 import { learningCheckContext } from "./learnings.js";
 import { seedSkillList } from "./skillSeed.js";
@@ -79,8 +80,8 @@ it("delivers an explicit evidence-only scope to the host and MCP with the reques
   expect(prompt.systemPrompt).not.toContain("SCARLET_NEXT_PROMPT:");
   expect(prompt.instruction).toContain("/tmp/evidence");
   expect(prompt.instruction).toContain("Gather evidence from this stretch.");
-  expect(prompt.instruction).toContain("2.00 s");
-  expect(prompt.instruction).toContain("8.00 s");
+  expect(prompt.instruction).toContain("2.000 s");
+  expect(prompt.instruction).toContain("8.000 s");
   const done = completeTask(app.ctx, task, { state: "done", summary: "Collected evidence." });
   expect(done.changeIds).toEqual([]);
   expect(app.ctx.repos.tasks.select("project_id = ?", [task.projectId]).map(t => t.id)).toEqual([task.id]);
@@ -106,7 +107,7 @@ it("keeps a claimed evidence task read-only at the HTTP boundary and at the edit
   expect((await send("GET", projectPath)).status).toBe(200);
   expect((await send("POST", taskPath + "/events", { type: "log", text: "Inspecting sources" })).status).toBe(200);
   // These inspections use POST. Invalid input reaches their own validation, with no download or render.
-  for (const path of ["/contact-sheet", "/timeline-pictures", "/web-captures", "/documents/read"]) {
+  for (const path of ["/contact-sheet", "/timeline-pictures", "/web-captures", "/web-search", "/documents/read"]) {
     expect((await send("POST", projectPath + path, {})).status, path).toBe(400);
   }
   for (const [method, path, body] of [
@@ -232,6 +233,15 @@ it("drops the draft when switched off during a request or when the request stops
   expect(stopped.promptSuggestion).toBeUndefined();
 });
 
+it("finishes a previous version’s empty review wait without reopening the editing session", async () => {
+  const { ctx } = app;
+  const task = await claimed();
+  const parked = saveTask(ctx, { ...task, state: "running", hostId: null, session: { agent: task.agent, id: "review-wait" },
+    pendingHandOffs: { ids: [], summary: "Finished the edit." } });
+  settleHandOffs(ctx, parked);
+  expect(ctx.repos.tasks.get(task.id)).toMatchObject({ state: "done", summary: "Finished the edit." });
+});
+
 it.each([true, false])("waits for delegated work and rechecks the setting before offering a draft (enabled %s)", async enabled => {
   const { ctx } = app;
   ctx.repos.settings.update({ promptSuggestions: true });
@@ -246,6 +256,108 @@ it.each([true, false])("waits for delegated work and rechecks the setting before
   const done = ctx.repos.tasks.get(task.id)!;
   expect(done).toMatchObject({ state: "done", summary: "Added a title." });
   expect(done.promptSuggestion).toBe(enabled ? "Animate the title" : undefined);
+});
+
+it("counts delegated work once across overlapping claims, idle gaps and the original request resuming", async () => {
+  const { ctx } = app;
+  const start = Date.parse("2026-12-25T10:00:00.000Z");
+  vi.useFakeTimers({ toFake: ["Date"], now: start });
+  const at = (seconds: number) => vi.setSystemTime(start + seconds * 1000);
+  try {
+    const parent = await claimed();
+    const current = () => ctx.repos.tasks.get(parent.id)!;
+    const delegate = (instruction: string) => createTask(ctx, { projectId: parent.projectId, kind: "hand_off",
+      agent: parent.agent, context: { checksTaskId: parent.id }, instruction, createdBy: { type: "scarlet", name: "Scarlet" } });
+    const claim = (child: Task) => saveTask(ctx, { ...child, state: "claimed", startedAt: new Date().toISOString(), workedMs: 0 });
+    at(652);
+    const visual = claim(delegate("Edit the visuals"));
+    const titles = delegate("Check titles");
+    const credits = delegate("Add credits");
+    at(660);
+    const parked = completeTask(ctx, parent, { state: "done", sessionId: "session" });
+    expect(parked.workedMs).toBe(660_000);
+    expect(parked.pendingHandOffs?.workingSince).toBe(new Date().toISOString());
+    at(670);
+    const second = claim(titles);
+    at(680);
+    completeTask(ctx, visual, { state: "done" });
+    at(690);
+    completeTask(ctx, second, { state: "done" });
+    expect(current().workedMs).toBe(690_000);
+    expect(current().pendingHandOffs?.workingSince).toBeUndefined();
+    at(750);
+    const third = claim(credits);
+    expect(current().pendingHandOffs?.workingSince).toBe(new Date().toISOString());
+    at(760);
+    completeTask(ctx, third, { state: "done" });
+    expect(current()).toMatchObject({ state: "queued", workedMs: 700_000 });
+    at(780);
+    const resumed = (await api<{ task: Task }>("POST", `/hosts/${parent.hostId}/claim`, { taskId: parent.id })).body.task;
+    at(785);
+    expect(completeTask(ctx, resumed, { state: "done" }).workedMs).toBe(705_000);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("stops the request clock at the last activity of a lost hand-off until its retry starts", async () => {
+  const { ctx } = app;
+  const start = Date.parse("2026-12-25T10:00:00.000Z");
+  vi.useFakeTimers({ toFake: ["Date"], now: start });
+  try {
+    const parent = await claimed();
+    const child = createTask(ctx, { projectId: parent.projectId, kind: "hand_off", agent: parent.agent,
+      context: { checksTaskId: parent.id }, instruction: "Add titles", createdBy: { type: "scarlet", name: "Scarlet" } });
+    saveTask(ctx, { ...child, state: "running", startedAt: new Date().toISOString(), workedMs: 0 });
+    vi.setSystemTime(start + 10_000);
+    completeTask(ctx, parent, { state: "done" });
+    ctx.db.prepare("UPDATE tasks SET worker_seen_at = ? WHERE id = ?").run(new Date(start + 20_000).toISOString(), child.id);
+    vi.setSystemTime(start + 120_000);
+    recoverTasks(ctx);
+    expect(ctx.repos.tasks.get(parent.id)?.workedMs).toBe(20_000);
+    expect(ctx.repos.tasks.get(parent.id)?.pendingHandOffs?.workingSince).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("excludes idle hand-off wait time from a parent task’s workedMs on resume and on direct completion", async () => {
+  const { ctx } = app;
+  const start = Date.parse("2026-12-25T10:00:00.000Z");
+  vi.useFakeTimers({ toFake: ["Date"], now: start });
+  const at = (seconds: number) => vi.setSystemTime(start + seconds * 1000);
+  try {
+    // 1. With resumable session: 30s active, 120s waiting on hand-off, 15s final turn => 45s workedMs.
+    const parent = await claimed();
+    const child = createTask(ctx, { projectId: parent.projectId, kind: "hand_off", agent: parent.agent,
+      context: { checksTaskId: parent.id }, instruction: "Do part", createdBy: { type: "scarlet", name: "Scarlet" } });
+    at(30);
+    const parked = completeTask(ctx, parent, { state: "done", sessionId: "sess-1" });
+    expect(parked.pendingHandOffs?.ids).toEqual([child.id]);
+    expect(parked.workedMs).toBe(30_000);
+    at(150);
+    completeTask(ctx, child, { state: "done", summary: "Done." });
+    expect(ctx.repos.tasks.get(parent.id)).toMatchObject({ state: "queued", workedMs: 30_000 });
+    at(180);
+    const resumed = (await api<{ task: Task }>("POST", `/hosts/${parent.hostId}/claim`, { taskId: parent.id })).body.task;
+    expect(resumed.workedMs).toBe(30_000);
+    at(195);
+    const finished = completeTask(ctx, resumed, { state: "done", summary: "All done." });
+    expect(finished.workedMs).toBe(45_000);
+
+    // 2. Without resumable session: 20s active, 100s waiting on hand-off => 20s workedMs on completion.
+    at(300);
+    const p2 = await claimed();
+    const c2 = createTask(ctx, { projectId: p2.projectId, kind: "hand_off", agent: p2.agent,
+      context: { checksTaskId: p2.id }, instruction: "Do part 2", createdBy: { type: "scarlet", name: "Scarlet" } });
+    at(320);
+    expect(completeTask(ctx, p2, { state: "done", summary: "Waiting." }).workedMs).toBe(20_000);
+    at(420);
+    completeTask(ctx, c2, { state: "done", summary: "Done 2." });
+    expect(ctx.repos.tasks.get(p2.id)).toMatchObject({ state: "done", workedMs: 20_000 });
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("keeps ordinary answers intact and discards malformed or unsafe draft lines without losing the reply", () => {
@@ -565,11 +677,11 @@ it("pairs questions with the answers that followed", () => {
   ])).toEqual([{ question: "q1", answer: "a1" }]);
 });
 
-it("asks for stages on project edit tasks and keeps their results when a request reopens", async () => {
+it("allows optional stages on project edit tasks and keeps their results when a request reopens", async () => {
   const task = await claimed("codex", "Show the score after each goal.");
   const { systemPrompt, instruction } = taskPrompt(app.ctx, task);
   expect(instruction).toContain(`## Instruction\n${task.instruction}`);
-  expect(systemPrompt).toContain("Choose the stages yourself");
+  expect(systemPrompt).toContain("can group updates under a stage");
   expect(systemPrompt).toContain("stageResult");
   expect(systemPrompt).not.toContain("shows your latest update whole");
   const data = { kind: "editor_progress", stage: "Opening goal", stageResult: "Added the score as the ball crossed the line." };
@@ -993,10 +1105,10 @@ it("finds a run's attempts among its own project's tasks, not by reading every p
   const { body: { task: resumed } } = await api<{ task: Task }>("POST", `/hosts/${host.id}/claim`, { taskId: queued.id });
   await save(resumed, "again");
   expect((await api<{ task: Task }>("POST", `/tasks/${resumed.id}/complete`, { state: "done", ifStartedAt: resumed.startedAt })).body.task.state).toBe("done");
-  // The staged-call check on each save, putting away a stale save, the watch-review hand-off check, and the resumed run's earlier passes on finishing.
+  // The staged-call check on each save, putting away a stale save, hand-offs on resume, and earlier passes on finishing.
   const attempts = runAttemptIds(project.id, run.id).sql;
   const lookups = [...new Set(prepare.mock.calls.map(([sql]) => sql))].filter(sql => sql.includes(attempts));
-  expect(lookups).toHaveLength(5);
+  expect(lookups).toHaveLength(4);
   const scans = lookups.filter(sql => (app.ctx.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[])
     .some(({ detail }) => /^SCAN tasks\b/.test(detail)));
   expect(scans).toEqual([]);
@@ -2144,4 +2256,407 @@ it("preserves warm sessionWorkspaceId across resumes, avoids leaking it after fr
   const done5 = (await api<{ task: Task }>("POST", `/tasks/${t5.id}/complete`, { state: "done", summary: "Done.", sessionId: "sess_r5_fresh" })).body.task;
   expect(done5.sessionWarmUntil).toBeUndefined();
   app.ctx.repos.settings.update({ talkingToYou: "" });
+});
+
+it("holds a re-queued session for its linked computer when online and idle, and falls back when offline, busy, or expired", async () => {
+  const { ctx } = app;
+  const nowIso = new Date().toISOString();
+  const staleIso = new Date(Date.now() - 10 * 60_000).toISOString();
+  const agents = [{ id: "codex" as const, installed: true, loggedIn: true }];
+  const owner = localUser(ctx);
+  const putHost = (id: string, lastSeenAt = nowIso) =>
+    ctx.repos.hosts.put({ id, name: id, userId: owner.id, platform: "darwin", agents, online: lastSeenAt === nowIso, lastSeenAt });
+  const local = putHost("local_host");
+  const linked = putHost("linked_peer1");
+
+  const claimEdit = (host: typeof local) => claimTask(ctx, host, undefined, ["codex"], undefined, []);
+  const makeEdit = (instruction: string) =>
+    createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction, createdBy: { type: "human", name: owner.name } });
+
+  // A brand-new edit with no session still gives the local host first refusal.
+  const fresh = makeEdit("Start fresh");
+  expect(claimEdit(linked)).toBeNull();
+  const claimedFresh = claimEdit(local);
+  expect(claimedFresh?.id).toBe(fresh.id);
+  completeTask(ctx, claimedFresh!, { state: "cancelled" });
+
+  // A task with a live session started on the linked computer (while local is offline) parks on a hand-off and wakes up via settleHandOffs.
+  const parent = makeEdit("Edit video");
+  putHost(local.id, staleIso);
+  const onLinked = claimEdit(linked)!;
+  expect(onLinked.id).toBe(parent.id);
+  putHost(local.id, nowIso);
+  const initialized = appendTaskEvent(ctx, onLinked, { type: "log", text: "init", data: { kind: "init", sessionId: "sess_linked_1" } }).task;
+  expect(initialized.sessionHostId).toBe(linked.id);
+  const child = createTask(ctx, { projectId: project.id, kind: "hand_off", agent: "codex", context: { checksTaskId: parent.id }, instruction: "Draw title", createdBy: { type: "scarlet", name: "Scarlet" } });
+  const parked = completeTask(ctx, initialized, { state: "done", summary: "Waiting on title." });
+  expect(parked.sessionHostId).toBe(linked.id);
+  completeTask(ctx, child, { state: "done", summary: "Title ready." });
+  const queued = ctx.repos.tasks.get(parent.id)!;
+  expect(queued.state).toBe("queued");
+  expect(queued.sessionHostId).toBe(linked.id);
+  expect(queued.sessionHoldUntil).toBeDefined();
+
+  // While the linked computer is online and idle, local waits and linked reclaims despite local being online.
+  expect(claimEdit(local)).toBeNull();
+  const reclaimed = claimEdit(linked)!;
+  expect(reclaimed.id).toBe(parent.id);
+  expect(reclaimed.hostId).toBe(linked.id);
+  expect(reclaimed.sessionHoldUntil).toBeUndefined();
+
+  // Re-park via a question + answer and test the three fallback paths.
+  const asked = appendTaskEvent(ctx, reclaimed, { type: "question", text: "Keep intro?" }).task;
+  const answered = appendTaskEvent(ctx, asked, { type: "answer", text: "Yes" }).task;
+  expect(answered.sessionHostId).toBe(linked.id);
+  expect(answered.sessionHoldUntil).toBeDefined();
+
+  // 1. Offline linked host -> local claims immediately.
+  putHost(linked.id, staleIso);
+  const afterOffline = claimEdit(local)!;
+  expect(afterOffline.id).toBe(parent.id);
+  expect(afterOffline.hostId).toBe(local.id);
+
+  // Restore queued state held for linked.
+  const holdFuture = new Date(Date.now() + 60_000).toISOString();
+  const restoreHeld = (sessionHoldUntil = holdFuture) =>
+    saveTask(ctx, { ...afterOffline, state: "queued", hostId: null, session: { agent: "codex", id: "sess_linked_1" }, sessionHostId: linked.id, sessionHoldUntil });
+
+  // 2. Busy linked host (running another non-aside codex task) -> local claims immediately.
+  putHost(linked.id, nowIso);
+  restoreHeld();
+  const otherProject = ctx.repos.projects.insert(createProject("Other"));
+  const blocker = createTask(ctx, { projectId: otherProject.id, kind: "edit", agent: "codex", instruction: "Busy", createdBy: { type: "human", name: owner.name } });
+  saveTask(ctx, { ...blocker, state: "running", hostId: linked.id });
+  const afterBusy = claimEdit(local)!;
+  expect(afterBusy.id).toBe(parent.id);
+  completeTask(ctx, ctx.repos.tasks.get(blocker.id)!, { state: "done" });
+
+  // 3. Expired hold -> local claims immediately.
+  restoreHeld(new Date(Date.now() - 1_000).toISOString());
+  const afterExpiry = claimEdit(local)!;
+  expect(afterExpiry.id).toBe(parent.id);
+});
+
+// 2026-12-24: an update restarted Scarlet mid-edit. Its computer was back 13 s later without its models, so a linked
+// computer took the edit and started it over.
+it("waits for the computer that was running an edit to come back after a restart", () => {
+  const { ctx } = app;
+  const owner = localUser(ctx);
+  const agents = [{ id: "codex" as const, installed: true, loggedIn: true }];
+  const putHost = (id: string, found = agents, lastSeenAt = new Date().toISOString()) =>
+    ctx.repos.hosts.put({ id, name: id, userId: owner.id, platform: "darwin", agents: found, online: true, lastSeenAt });
+  const claimEdit = (host: ReturnType<typeof putHost>) => claimTask(ctx, host, undefined, ["codex"], undefined, []);
+  const local = putHost("local_host");
+  const linked = putHost("linked_peer1");
+  const edit = createTask(ctx, { projectId: project.id, kind: "edit", agent: "codex", instruction: "Edit video", createdBy: { type: "human", name: owner.name } });
+  const running = appendTaskEvent(ctx, claimEdit(local)!, { type: "log", text: "init", data: { kind: "init", sessionId: "sess_1" } }).task;
+  expect(running.id).toBe(edit.id);
+
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    // Scarlet quits for an update that takes longer than the hold, and opens again.
+    interruptTask(ctx, edit.id);
+    vi.setSystemTime(Date.now() + 3 * 60_000);
+    putHost(linked.id);
+    recoverTasks(ctx, true);
+    const resumed = ctx.repos.tasks.get(ctx.repos.tasks.get(edit.id)!.retryTaskId!)!;
+    expect(resumed).toMatchObject({ state: "queued", session: { id: "sess_1" }, sessionHostId: local.id });
+
+    // Its own computer hasn't reported back, then has, but is still looking for its models.
+    expect(claimEdit(linked)).toBeNull();
+    vi.setSystemTime(Date.now() + 13_000);
+    putHost(local.id, []);
+    expect(claimEdit(linked)).toBeNull();
+    const back = claimEdit(putHost(local.id))!;
+    expect(back).toMatchObject({ id: resumed.id, hostId: local.id, session: { id: "sess_1" } });
+
+    // One that doesn't come back gives the edit up after a minute.
+    interruptTask(ctx, back.id);
+    vi.setSystemTime(Date.now() + 3 * 60_000);
+    recoverTasks(ctx, true);
+    expect(claimEdit(putHost(linked.id))).toBeNull();
+    vi.setSystemTime(Date.now() + 61_000);
+    expect(claimEdit(putHost(linked.id))?.hostId).toBe(linked.id);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("queues one follow-up final check when an edit, timestamped request, or revision with doubleCheck finishes with saved changes", async () => {
+  const { ctx } = app;
+  const owner = localUser(ctx);
+  await api("POST", "/hosts/register", { name: "test", platform: "test", agents: [{ id: "codex", installed: true }] });
+  ctx.repos.projects.putMedia(project.id, { id: "cam", name: "Camera", kind: "video", path: "cam.mov", duration: 30 }, "ready");
+  const { version: head } = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "cam", [{ start: 0, end: 30 }]), { parent: null });
+  ctx.repos.projects.update(project.id, { head });
+  const finalChecks = () => ctx.repos.tasks.select(
+    "project_id = ? AND kind = 'edit' AND json_extract(json, '$.context.finalReview') = 1",
+    [project.id],
+    "rowid",
+  );
+
+  // Completed with no changes -> skipped.
+  const noChange = createTask(ctx, {
+    projectId: project.id, kind: "edit", agent: "codex", model: "sample-model",
+    instruction: "Check if anything needs cutting", context: { doubleCheck: true },
+    createdBy: { type: "human", name: owner.name }, wordsRead: true,
+  });
+  saveTask(ctx, { ...noChange, state: "running" });
+  completeTask(ctx, ctx.repos.tasks.get(noChange.id)!, { state: "done" });
+  expect(finalChecks()).toEqual([]);
+
+  // Failed -> skipped.
+  const failed = createTask(ctx, {
+    projectId: project.id, kind: "edit", agent: "codex", model: "sample-model",
+    instruction: "Edit whole video", context: { doubleCheck: true },
+    createdBy: { type: "human", name: owner.name }, wordsRead: true,
+  });
+  saveTask(ctx, { ...failed, state: "running", changeIds: ["chg_1"] });
+  completeTask(ctx, ctx.repos.tasks.get(failed.id)!, { state: "failed", error: "stopped" });
+  expect(finalChecks()).toEqual([]);
+
+  // Timestamped edit via the notes endpoint -> preserves doubleCheck and queues one scoped check anchored to the requested version even if head advances.
+  const noteRes = await api<{ task?: Task }>("POST", `/projects/${project.id}/notes`, {
+    time: 12, end: 18, text: "Trim here", version: head, assignTo: "codex:sample-model", doubleCheck: true,
+  });
+  expect(noteRes.status).toBe(201);
+  const spotted = noteRes.body.task!;
+  expect(spotted.context.doubleCheck).toBe(true);
+  const { version: nextHead } = storeVersion(ctx, project.id, timelineFromKeepRanges(project.id, "cam", [{ start: 0, end: 24 }]), { parent: head });
+  ctx.repos.projects.update(project.id, { head: nextHead });
+  saveTask(ctx, { ...spotted, state: "running", changeIds: ["chg_2"] });
+  completeTask(ctx, ctx.repos.tasks.get(spotted.id)!, { state: "done" });
+  expect(finalChecks()).toHaveLength(1);
+  expect(finalChecks()[0]).toMatchObject({
+    kind: "edit", state: "queued", agent: "codex", model: "sample-model",
+    context: { finalReview: true, message: "Final check", checksTaskId: spotted.id, threadId: spotted.id, version: head, time: 12, end: 18 },
+  });
+  expect(finalChecks()[0]!.instruction).toContain("Double-check the edit just made");
+
+  // Revision of a staged change via the revise endpoint -> preserves doubleCheck and queues one scoped check even when a resumed attempt only carries an earlier ready save.
+  const staged = proposeChange(ctx, owner, project.id, {
+    fromVersion: nextHead, description: "Tighten ending", intent: "suggestion", autoApprove: false,
+    ops: [{ op: "rippleDelete", start: 20, end: 22 }],
+  }).change;
+  const revRes = await api<{ task: Task }>("POST", `/changes/${staged.id}/revise`, {
+    text: "Keep a little more tail", assignTo: "codex:sample-model", doubleCheck: true,
+    position: { time: 20, end: 22, clipIds: [], version: nextHead },
+  });
+  expect(revRes.status).toBe(200);
+  const revision = revRes.body.task;
+  expect(revision.context.doubleCheck).toBe(true);
+  proposeChange(ctx, owner, project.id, {
+    fromVersion: nextHead, description: "Tighten ending v2", intent: "suggestion", autoApprove: false,
+    ops: [{ op: "rippleDelete", start: 20.5, end: 22 }], taskId: revision.id,
+  });
+  const resumed = createTask(ctx, {
+    projectId: project.id, kind: "revise", agent: "codex", model: "sample-model",
+    instruction: "Resume revision", resumeRootId: revision.id, context: revision.context,
+    createdBy: { type: "human", name: owner.name }, wordsRead: true,
+  });
+  saveTask(ctx, { ...revision, state: "failed", retryTaskId: resumed.id });
+  saveTask(ctx, { ...resumed, state: "running" });
+  completeTask(ctx, ctx.repos.tasks.get(resumed.id)!, { state: "done" });
+  expect(finalChecks()).toHaveLength(2);
+  expect(finalChecks()[1]).toMatchObject({
+    kind: "edit", state: "queued",
+    context: { finalReview: true, message: "Final check", checksTaskId: resumed.id, threadId: revision.context.threadId, changeId: staged.id, time: 20, end: 22, version: nextHead },
+  });
+  expect(finalChecks()[1]!.instruction).toContain("Double-check the edit just made");
+
+  // Revision of an applied edit -> queues one scoped check preserving changeId and editIndex.
+  const editRevision = createTask(ctx, {
+    projectId: project.id, kind: "edit", agent: "codex", model: "sample-model",
+    instruction: "Make the zoom subtler",
+    context: { doubleCheck: true, changeId: "chg_applied", editIndex: 1, time: 6, version: nextHead, threadId: "thr_edit" },
+    createdBy: { type: "human", name: owner.name }, wordsRead: true,
+  });
+  saveTask(ctx, { ...editRevision, state: "running", changeIds: ["chg_applied_v2"] });
+  completeTask(ctx, ctx.repos.tasks.get(editRevision.id)!, { state: "done" });
+  expect(finalChecks()).toHaveLength(3);
+  expect(finalChecks()[2]).toMatchObject({
+    context: { finalReview: true, checksTaskId: editRevision.id, threadId: "thr_edit", changeId: "chg_applied", editIndex: 1, time: 6, version: nextHead },
+  });
+
+  // Whole-video edit with saved change -> queues exactly one whole-video final check inheriting thread, head version, and model.
+  const big = createTask(ctx, {
+    projectId: project.id, kind: "edit", agent: "codex", model: "sample-model", effort: "medium",
+    instruction: "Edit the whole interview", context: { doubleCheck: true, skillIds: ["sk_1"] },
+    createdBy: { type: "human", name: owner.name }, wordsRead: true,
+  });
+  saveTask(ctx, { ...big, state: "running", changeIds: ["chg_3"] });
+  completeTask(ctx, ctx.repos.tasks.get(big.id)!, { state: "done" });
+  const queued = finalChecks();
+  expect(queued).toHaveLength(4);
+  expect(queued[3]).toMatchObject({
+    kind: "edit", state: "queued", agent: "codex", model: "sample-model", effort: "medium",
+    createdBy: { type: "human", name: owner.name },
+    context: { finalReview: true, message: "Final check", checksTaskId: big.id, threadId: big.id, version: nextHead, skillIds: ["sk_1"] },
+  });
+  expect(queued[3]!.instruction).toContain("current video");
+
+  // Completing a final check itself does not chain another check.
+  saveTask(ctx, { ...queued[3]!, state: "running", changeIds: ["chg_4"] });
+  completeTask(ctx, ctx.repos.tasks.get(queued[3]!.id)!, { state: "done" });
+  expect(finalChecks()).toHaveLength(4);
+});
+
+it("batches open side-check lookups with an indexed state filter while preserving cancellation rules and order", () => {
+  const { ctx } = app;
+  const scarlet = { type: "scarlet", name: "Scarlet" } as const;
+  const editor = { type: "human", name: "Editor" } as const;
+  const base = Date.parse("2026-06-01T00:00:00.000Z");
+  const put = (id: string, kind: Task["kind"], state: Task["state"], offsetSec: number, checksTaskId?: string) => ctx.repos.tasks.put({
+    id,
+    projectId: project.id,
+    kind,
+    agent: kind === "edit" || kind === "hand_off" ? "codex" : "gemini",
+    model: "sample-model",
+    state,
+    instruction: id,
+    context: { branch: "main", ...(checksTaskId ? { checksTaskId } : {}) },
+    createdAt: new Date(base + offsetSec * 1000).toISOString(),
+    ...(state === "running" || state === "claimed" ? { startedAt: new Date(base + offsetSec * 1000).toISOString() } : {}),
+    createdBy: kind === "edit" ? editor : scarlet,
+    hostId: null,
+    changeIds: [],
+    question: null,
+    summary: null,
+  });
+
+  const recordCheckQueries = (fn: () => void) => {
+    const sqls: string[] = [];
+    const orig = ctx.db.prepare.bind(ctx.db);
+    const spy = vi.spyOn(ctx.db, "prepare").mockImplementation((sql: string) => {
+      if (sql.includes("checksTaskId")) sqls.push(sql);
+      return orig(sql);
+    });
+    const updated: string[] = [];
+    const queued: string[] = [];
+    const pub = vi.spyOn(ctx.bus, "publish").mockImplementation((event: WsEvent) => {
+      if (event.type === "task.updated" && event.task.state === "cancelled") updated.push(event.task.id);
+    });
+    const tq = vi.spyOn(ctx.bus, "taskQueued").mockImplementation((ev: { taskId: string }) => {
+      queued.push(ev.taskId);
+    });
+    try { fn(); } finally { spy.mockRestore(); pub.mockRestore(); tq.mockRestore(); }
+    return { sqls, updated, queued };
+  };
+
+  // (a) & (c): dropWaitingLooks uses 1 query on tasks_project_state (project_id=? AND state=?) and spares running area_check.
+  const finished = put("tsk_done", "edit", "done", 0);
+  // Seed timestamps in reverse kind order to prove per-kind grouping overrides created_at across kinds.
+  put("tsk_drop_layer_late", "layer_check", "queued", 2, finished.id);
+  put("tsk_drop_layer_early", "layer_check", "queued", 1, finished.id);
+  put("tsk_drop_handoff", "hand_off", "running", 3, finished.id);
+  put("tsk_drop_img", "image_generate", "waiting_for_user", 4, finished.id);
+  put("tsk_drop_watch", "watch_review_check", "claimed", 5, finished.id);
+  put("tsk_drop_listen", "listen_check", "running", 6, finished.id);
+  put("tsk_drop_area_run", "area_check", "running", 7, finished.id);
+  put("tsk_drop_area_q", "area_check", "queued", 8, finished.id);
+  put("tsk_drop_learn", "learning_check", "queued", 9, finished.id);
+  put("tsk_drop_instr", "instruction_check", "queued", 10, finished.id);
+  put("tsk_drop_layout", "layout_check", "queued", 11, finished.id);
+  put("tsk_drop_already_done", "listen_check", "done", 12, finished.id);
+
+  const keepRun = recordCheckQueries(() => dropWaitingLooks(ctx, finished, { keepHandOffs: true }));
+  expect(keepRun.sqls).toHaveLength(1);
+  expect(keepRun.sqls[0]).toContain("state IN ('queued', 'claimed', 'running', 'waiting_for_user')");
+  const keepPlan = (ctx.db.prepare(`EXPLAIN QUERY PLAN ${keepRun.sqls[0]}`).all() as { detail: string }[]).map(r => r.detail);
+  expect(keepPlan).toContain("SEARCH tasks USING INDEX tasks_project_state (project_id=? AND state=?)");
+  expect(keepRun.updated).toEqual([
+    "tsk_drop_area_q",
+    "tsk_drop_listen",
+    "tsk_drop_watch",
+    "tsk_drop_img",
+    "tsk_drop_layer_early",
+    "tsk_drop_layer_late",
+  ]);
+  expect(keepRun.queued).toEqual(keepRun.updated);
+  expect(ctx.repos.tasks.get("tsk_drop_area_run")?.state).toBe("running");
+  expect(ctx.repos.tasks.get("tsk_drop_handoff")?.state).toBe("running");
+  expect(ctx.repos.tasks.get("tsk_drop_learn")?.state).toBe("queued");
+  expect(ctx.repos.tasks.get("tsk_drop_instr")?.state).toBe("queued");
+  expect(ctx.repos.tasks.get("tsk_drop_layout")?.state).toBe("queued");
+  expect(ctx.repos.tasks.get("tsk_drop_already_done")?.state).toBe("done");
+
+  // Default dropWaitingLooks cancels hand_off between image_generate and layer_check in 1 query for parent (+1 when recursing into hand_off).
+  put("tsk_drop_img_2", "image_generate", "queued", 14, finished.id);
+  put("tsk_drop_layer_2", "layer_check", "queued", 13, finished.id);
+  const dropRun = recordCheckQueries(() => dropWaitingLooks(ctx, finished));
+  expect(dropRun.sqls).toHaveLength(2);
+  expect(dropRun.updated).toEqual(["tsk_drop_img_2", "tsk_drop_handoff", "tsk_drop_layer_2"]);
+  expect(ctx.repos.tasks.get("tsk_drop_area_run")?.state).toBe("running");
+
+  // (b): cancelTask preserves exact per-kind order (and created_at ASC within each kind) and handles nested hand_off in 1 query per parent.
+  const withdrawn = put("tsk_w", "edit", "running", 20);
+  put("tsk_w_layer", "layer_check", "queued", 21, withdrawn.id);
+  const handOff = put("tsk_w_handoff", "hand_off", "running", 22, withdrawn.id);
+  put("tsk_w_ho_area", "area_check", "queued", 23, handOff.id);
+  put("tsk_w_img", "image_generate", "queued", 24, withdrawn.id);
+  put("tsk_w_watch", "watch_review_check", "queued", 25, withdrawn.id);
+  put("tsk_w_listen_2", "listen_check", "running", 27, withdrawn.id);
+  put("tsk_w_listen_1", "listen_check", "queued", 26, withdrawn.id);
+  put("tsk_w_area_run", "area_check", "running", 29, withdrawn.id);
+  put("tsk_w_area_q", "area_check", "queued", 28, withdrawn.id);
+  put("tsk_w_learn", "learning_check", "running", 30, withdrawn.id);
+
+  const cancelWithdrawn = recordCheckQueries(() => cancelTask(ctx, withdrawn, { withdrawn: true }));
+  expect(cancelWithdrawn.sqls).toHaveLength(2);
+  for (const sql of cancelWithdrawn.sqls) {
+    const plan = (ctx.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map(r => r.detail);
+    expect(plan).toContain("SEARCH tasks USING INDEX tasks_project_state (project_id=? AND state=?)");
+  }
+  expect(cancelWithdrawn.updated).toEqual([
+    "tsk_w",
+    "tsk_w_learn",
+    "tsk_w_area_q",
+    "tsk_w_area_run",
+    "tsk_w_listen_1",
+    "tsk_w_listen_2",
+    "tsk_w_watch",
+    "tsk_w_img",
+    "tsk_w_handoff",
+    "tsk_w_ho_area",
+    "tsk_w_layer",
+  ]);
+  expect(cancelWithdrawn.queued).toEqual([
+    "tsk_w_learn",
+    "tsk_w_area_q",
+    "tsk_w_area_run",
+    "tsk_w_listen_1",
+    "tsk_w_listen_2",
+    "tsk_w_watch",
+    "tsk_w_img",
+    "tsk_w_ho_area",
+    "tsk_w_handoff",
+    "tsk_w_layer",
+    "tsk_w",
+  ]);
+
+  // (d): learning_check is cancelled only when withdrawn or pre-cancel state is queued.
+  for (const state of ["claimed", "running", "waiting_for_user"] as const) {
+    const stopped = put(`tsk_${state}_stop`, "edit", state, 40);
+    put(`tsk_${state}_learn`, "learning_check", "queued", 41, stopped.id);
+    put(`tsk_${state}_area`, "area_check", "running", 42, stopped.id);
+    const res = recordCheckQueries(() => cancelTask(ctx, stopped));
+    expect(res.sqls).toHaveLength(1);
+    expect(ctx.repos.tasks.get(`tsk_${state}_learn`)?.state).toBe("queued");
+    expect(ctx.repos.tasks.get(`tsk_${state}_area`)?.state).toBe("cancelled");
+  }
+
+  const stoppedQueued = put("tsk_q_stop", "edit", "queued", 50);
+  put("tsk_q_stop_learn", "learning_check", "running", 51, stoppedQueued.id);
+  put("tsk_q_stop_area", "area_check", "queued", 52, stoppedQueued.id);
+  const stopQueued = recordCheckQueries(() => cancelTask(ctx, stoppedQueued));
+  expect(stopQueued.sqls).toHaveLength(1);
+  expect(stopQueued.updated).toEqual(["tsk_q_stop", "tsk_q_stop_learn", "tsk_q_stop_area"]);
+  expect(ctx.repos.tasks.get("tsk_q_stop_learn")?.state).toBe("cancelled");
+
+  // Guard against corrupt self-referential checksTaskId on a hand_off.
+  const selfRef = put("tsk_self_ho", "hand_off", "running", 60, "tsk_self_ho");
+  const selfRun = recordCheckQueries(() => dropWaitingLooks(ctx, selfRef));
+  expect(selfRun.sqls).toHaveLength(1);
+  expect(selfRun.updated).toEqual([]);
+  expect(ctx.repos.tasks.get("tsk_self_ho")?.state).toBe("running");
 });

@@ -1,3 +1,6 @@
+import { useState } from "react";
+import { errorMessage } from "../../lib/client";
+import { saveSettings } from "../../lib/settingsSaves";
 import { Link } from "react-router-dom";
 import { AGENT_LABEL, onlineAgents, useHostsStore } from "../../stores/hosts";
 import { hiddenModelChoices, modelChoices, newProjectModel, useModelPreferences } from "../../stores/modelPicker";
@@ -17,6 +20,7 @@ export function ManageSignIn() {
 export function DefaultModelSettings() {
   const { hosts, customOpenaiModels, customClaudeModels, customGeminiModels, status, error } = useHostsStore();
   const prefs = useModelPreferences();
+  const [saveError, setSaveError] = useState<string>();
   const appModel = useUiStore(s => s.agent);
   const agents = onlineAgents(hosts, customOpenaiModels, customClaudeModels, customGeminiModels);
   const choices = modelChoices(agents);
@@ -45,6 +49,7 @@ export function DefaultModelSettings() {
               value={starting ? `${starting.agent}:${starting.model ?? ""}` : ""}
               effort={starting?.effort}
               serviceTier={starting?.serviceTier}
+              allowReselect={!prefs.defaultProjectModel}
               choices={selectable}
               agents={agents}
               missing={missing}
@@ -52,11 +57,19 @@ export function DefaultModelSettings() {
               onChange={({ model, effort, serviceTier }) => {
                 const picked = selectable.find(m => m.key === model);
                 if (!picked) return;
-                prefs.setDefaultProjectModel({
+                const defaultProjectModel = {
                   agent: picked.agent,
                   ...(picked.model !== undefined ? { model: picked.model } : {}),
                   ...(effort ? { effort } : {}),
                   ...(serviceTier ? { serviceTier } : {}),
+                };
+                prefs.setDefaultProjectModel(defaultProjectModel);
+                setSaveError(undefined);
+                void saveSettings({ defaultProjectModel }).catch(err => {
+                  if (useModelPreferences.getState().defaultProjectModel === defaultProjectModel) {
+                    setSaveError(errorMessage(err));
+                    void useHostsStore.getState().loadModelSettings();
+                  }
                 });
               }}
             />
@@ -67,7 +80,7 @@ export function DefaultModelSettings() {
         // Every model a signed-in agent offers is listed, so none at all means its list couldn't be read.
         : <p className="text-[13px] text-muted [&:not(:first-child)]:mt-3">{agents.length ? "Couldn’t read the model list. Refresh models in Providers to try again."
           : "Models appear when Claude Code, Codex or Gemini is online."} <ManageSignIn /></p>)}
-      <InlineError>{error}</InlineError>
+      <InlineError>{saveError ?? error}</InlineError>
     </section>
   );
 }

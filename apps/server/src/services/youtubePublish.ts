@@ -110,9 +110,11 @@ function persistUpload(ctx: Ctx, entry: StoredYouTubeUpload, workerPid: number |
  * Save how far an upload that runs here has got. Another open copy of Scarlet on this library can cancel it, and has
  * only the row to say so in: that cancel stands, and stops the upload here as the editor's own does.
  */
-function persistRunning(ctx: Ctx, entry: ActiveUpload): void {
-  const { changes } = ctx.db.prepare("UPDATE youtube_uploads SET state = ?, worker_pid = ?, json = ? WHERE id = ? AND state <> 'cancelled'")
-    .run(entry.job.phase, process.pid, JSON.stringify(toStored(entry)), entry.job.id);
+function persistRunning(ctx: Ctx, entry: ActiveUpload, { unsynced = false }: { unsynced?: boolean } = {}): void {
+  const statement = ctx.db.prepare("UPDATE youtube_uploads SET state = ?, worker_pid = ?, json = ? WHERE id = ? AND state <> 'cancelled'");
+  const payload = JSON.stringify(toStored(entry));
+  const write = () => statement.run(entry.job.phase, process.pid, payload, entry.job.id).changes;
+  const changes = unsynced ? ctx.db.unsynced(write) : write();
   if (!changes) cancelYouTubeUpload(ctx, entry.job.id);
 }
 
@@ -201,50 +203,33 @@ export function listProjectYouTubeUploads(ctx: Ctx, projectId: string): YouTubeU
 }
 
 export function cancelYouTubeUpload(ctx: Ctx, uploadId: string): YouTubeUploadJob {
-  const store = uploadStore(ctx);
-  const entry = store.byId.get(uploadId);
-  if (!entry) {
-    const stored = readStoredUpload(ctx, uploadId);
-    if (!stored) throw notFound(`YouTube upload ${uploadId}`);
-    if (!isUploadActive(stored.job.phase)) return { ...stored.job };
-    const { worker } = ctx.db.prepare("SELECT worker_pid AS worker FROM youtube_uploads WHERE id = ?").get(uploadId) as { worker: number | null };
-    const wasRendering = stored.job.phase === "rendering";
-    if (stored.job.renderId && stored.renderOwner) {
-      ctx.renders.release(stored.job.renderId, stored.renderOwner);
-    }
-    stored.job = { ...stored.job, phase: "cancelled", finishedAt: now() };
-    persistUpload(ctx, stored, null);
-    if (wasRendering && ctx.repos.projects.header(stored.job.projectId)?.mediaPaused) {
-      ctx.renders.stopProject(stored.job.projectId, true);
-    }
-    emitUpload(ctx, stored.job);
-    // Another open copy of Scarlet that is sending it follows the cancel, and reports how it ended.
-    if (worker === null || !engineIsAlive(ctx, worker)) {
-      recordYouTubeUploadFinished(ctx, { state: "cancelled", visibility: stored.req.visibility, reusedRender: !!stored.job.reusedRender });
-    }
-    ctx.log(`[youtube] upload cancelled id=${uploadId}`);
-    return { ...stored.job };
+  const entry = uploadStore(ctx).byId.get(uploadId);
+  const record: StoredYouTubeUpload | null = entry ?? readStoredUpload(ctx, uploadId);
+  if (!record) throw notFound(`YouTube upload ${uploadId}`);
+  if (!isUploadActive(record.job.phase)) return { ...record.job };
+  const worker = entry
+    ? null
+    : (ctx.db.prepare("SELECT worker_pid AS worker FROM youtube_uploads WHERE id = ?").get(uploadId) as { worker: number | null }).worker;
+  const wasRendering = record.job.phase === "rendering";
+  if (entry) {
+    entry.explicitCancel = true;
+    entry.controller.abort();
   }
-  if (!isUploadActive(entry.job.phase)) return { ...entry.job };
-
-  const wasRendering = entry.job.phase === "rendering";
-  entry.explicitCancel = true;
-  entry.controller.abort();
-  if (entry.job.renderId && entry.renderOwner) {
-    ctx.renders.release(entry.job.renderId, entry.renderOwner);
+  if (record.job.renderId && record.renderOwner) {
+    ctx.renders.release(record.job.renderId, record.renderOwner);
   }
-  entry.job = {
-    ...entry.job,
-    phase: "cancelled",
-    finishedAt: now(),
-  };
-  persistUpload(ctx, entry, null);
-  if (wasRendering && ctx.repos.projects.header(entry.job.projectId)?.mediaPaused) {
-    ctx.renders.stopProject(entry.job.projectId, true);
+  record.job = { ...record.job, phase: "cancelled", finishedAt: now() };
+  persistUpload(ctx, record, null);
+  if (wasRendering && ctx.repos.projects.header(record.job.projectId)?.mediaPaused) {
+    ctx.renders.stopProject(record.job.projectId, true);
   }
-  emitUpload(ctx, entry.job);
+  emitUpload(ctx, record.job);
+  // Another open copy of Scarlet that is sending it follows the cancel, and reports how it ended.
+  if (!entry && (worker === null || !engineIsAlive(ctx, worker))) {
+    recordYouTubeUploadFinished(ctx, { state: "cancelled", visibility: record.req.visibility, reusedRender: !!record.job.reusedRender });
+  }
   ctx.log(`[youtube] upload cancelled id=${uploadId}`);
-  return { ...entry.job };
+  return { ...record.job };
 }
 
 function requestUploadRender(
@@ -537,11 +522,11 @@ async function runPublishPipeline(
   req: YouTubePublishRequest,
   signal: AbortSignal,
 ): Promise<void> {
-  const update = (patch: Partial<YouTubeUploadJob>) => {
+  const update = (patch: Partial<YouTubeUploadJob>, opts?: { unsynced?: boolean }) => {
     // A video YouTube has made is on the channel, however the upload was stopped: it ends done, with its link.
     if (entry.job.phase === "done" || (entry.job.phase === "cancelled" && patch.phase !== "done")) return;
     entry.job = { ...entry.job, ...patch };
-    if (isUploadActive(entry.job.phase)) persistRunning(ctx, entry);
+    if (isUploadActive(entry.job.phase)) persistRunning(ctx, entry, opts);
     else persistUpload(ctx, entry, null);
     emitUpload(ctx, entry.job);
   };
@@ -556,7 +541,7 @@ async function runPublishPipeline(
       const cleared = entry.job.remainingSeconds !== undefined && remainingSeconds === undefined;
       if (!cleared && t - lastProgressAt < PROGRESS_THROTTLE_MS && progress < 1) return;
       lastProgressAt = t;
-      quietProgress(ctx, `YouTube export progress (${entry.job.id})`, () => update({ phase: "rendering", progress, remainingSeconds }));
+      quietProgress(ctx, `YouTube export progress (${entry.job.id})`, () => update({ phase: "rendering", progress, remainingSeconds }, { unsynced: true }));
     }, signal);
     signal.throwIfAborted();
 
@@ -662,7 +647,7 @@ async function runPublishPipeline(
           bytesUploaded: uploaded,
           bytesTotal: total,
           progress: total > 0 ? Math.min(1, uploaded / total) : 1,
-        }));
+        }, { unsynced: true }));
       },
     });
 

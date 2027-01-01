@@ -26,6 +26,11 @@ export async function importLocalFile(projectId: string, path: string, onCheck: 
 export const MEDIA_FORMAT_HINT = "Common formats include MP4 and MOV video, WAV and MP3 audio, and PNG and JPEG images.";
 export const MEDIA_FORMATS = "MP4, MOV, WAV, MP3, PNG, JPEG";
 
+/** The second a thumbnail shows: one second in, or the middle of a shorter clip. A still has only its first frame. */
+export function thumbTime(m: Pick<MediaAsset, "duration">): number {
+  return m.duration ? Math.min(1, m.duration / 2) : 0;
+}
+
 export function isPreparingMedia(m: MediaAsset): boolean {
   return m.status === "ingesting" || (m.status === undefined && m.kind !== "image" && !m.duration);
 }

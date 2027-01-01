@@ -167,6 +167,9 @@ it("keeps the screen recording in a shot saved again from where a page drawn for
   save(lay(30, 36, [{ mediaId: "page" }]).ops as EditOp[]);
   // The review and its repair hear of it as the editor's own, though neither recording's own clip was framed for it.
   expect(savedShotStretches(ctx(), here())).toEqual([{ start: 30, end: 36, name: look.name, when: look.when }]);
+  // In a video of another shape the review isn't told the layout is as the editor finished it.
+  expect(savedShotStretches(ctx(), here(), { width: 3840, height: 2160 })[0]).not.toHaveProperty("otherShape");
+  expect(savedShotStretches(ctx(), here(), { width: 1080, height: 1920 })).toEqual([{ start: 30, end: 36, name: look.name, when: look.when, otherShape: expect.stringContaining("Saved in a 16:9 video, and this one is 9:16") }]);
   const inset = here().tracks.flatMap(t => t.clips).find(c => c.kind === "media" && c.mediaId === "cam" && c.shot && c.timelineIn === 30)!;
   save([{ op: "updateClip", clipId: inset.id, patch: { transform: corner(0.3) } }]);
   await saveShot(ctx(), editor, head(), { ...look, from: 30, to: 36 });

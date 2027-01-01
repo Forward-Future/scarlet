@@ -1,3 +1,5 @@
+import { exportFileNameKey, fitExportName } from "@scarlet/timeline";
+
 /** What a file name can't hold on some system: path separators, control characters and the ones Windows reserves. */
 const UNSAFE = /[\u0000-\u001f\\/:*?"<>|]+/g;
 
@@ -37,12 +39,6 @@ export function isWindowsReservedFileName(name: string): boolean {
   return DEVICE.test(name);
 }
 
-function shorten(name: string, bytes: number) {
-  const characters = [...name];
-  while (Buffer.byteLength(characters.join("")) > bytes) characters.pop();
-  return characters.join("").trimEnd();
-}
-
 /**
  * An .mp4 name for each mix from a template such as `{project} - {mix}`, valid on Windows, macOS and Linux. Names that
  * a case-insensitive disk would take for the same file get " (2)" and on. Undefined for a template that names a folder
@@ -58,8 +54,8 @@ export function exportFileNames(template: string, project: string, mixes: readon
     const name = safeFileName(filled.normalize("NFC").replace(HIDDEN, "")).replace(/\s+/g, " ").replace(/^[\s.]+|[\s.]+$/g, "").replace(DEVICE, "$&_") || "video";
     for (let n = 1; ; n++) {
       const end = (n > 1 ? ` (${n})` : "") + ".mp4";
-      const file = shorten(name, NAME_BYTES - Buffer.byteLength(end)) + end;
-      const same = file.toLowerCase().normalize("NFC");
+      const file = fitExportName(name, end);
+      const same = exportFileNameKey(file);
       if (taken.has(same)) continue;
       taken.add(same);
       return file;

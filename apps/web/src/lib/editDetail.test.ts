@@ -615,4 +615,19 @@ describe("an edit on a video that has changed since", () => {
     expect(editComparison(first, row!, { timeline: both, before: base, writtenOn: base, media, fps: 30 }))
       .toEqual({ before: "Whoosh 0 dB · Pop 0 dB · 1 more", after: "Whoosh −6 dB · Pop −6 dB · 1 more" });
   });
+
+  it("does not treat a single named edit split across disjoint ranges as a collapsed whole-save sweep", () => {
+    const two = save({
+      ...steps([level("whoosh", 0.5), level("pop", 0.5), level("ding", 0.25)]),
+      ranges: [{ start: 25, end: 26 }, { start: 35, end: 36 }, { start: 45, end: 46 }],
+      ...named([25, 36], [45, 46]),
+    });
+    const after = { ...applyOps(base, two.ops as TimelineOp[]), version: two.toVersion };
+    const [first] = listed([two], after, new Map([[base, null], [after, base.version]]));
+    expect(first?.affected).toEqual([
+      { start: 25, end: 26, kind: "audio", split: true },
+      { start: 35, end: 36, kind: "audio", split: true },
+    ]);
+    expect(cards(two)).toEqual(["Whoosh 0 dB · Pop 0 dB → Whoosh −6 dB · Pop −6 dB", "Ding 0 dB → Ding −12 dB"]);
+  });
 });

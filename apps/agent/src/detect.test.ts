@@ -550,4 +550,22 @@ describe("defaultExec", { timeout: 20_000 }, () => {
     expect(result.stdout).toBe("");
     expect(result.code).not.toBe(0);
   });
+
+  it.skipIf(process.platform !== "darwin")("discovers Codex bundled inside ~/Applications and system Applications on macOS", async () => {
+    const home = await tempDir();
+    const sysApps = await tempDir();
+    const env = { PATH: "", HOME: home, SCARLET_APPLICATIONS_DIR: sysApps };
+    expect(await findOnPath("codex", env)).toBeNull();
+    const sysBinDir = join(sysApps, "ChatGPT.app", "Contents", "Resources", "codex-cli", "bin");
+    await mkdir(sysBinDir, { recursive: true });
+    const sysFake = join(sysBinDir, "codex");
+    await writeFile(sysFake, "#!/bin/sh\necho codex\n", { mode: 0o755 });
+    expect(await findOnPath("codex", env)).toBe(sysFake);
+    expect(await findOnPath("codex", { ...env, SCARLET_APPLICATIONS_DIR: "" })).toBeNull();
+    const userCodexDir = join(home, "Applications", "Codex.app", "Contents", "Resources");
+    await mkdir(userCodexDir, { recursive: true });
+    const userFake = join(userCodexDir, "codex");
+    await writeFile(userFake, "#!/bin/sh\necho codex\n", { mode: 0o755 });
+    expect(await findOnPath("codex", env)).toBe(userFake);
+  });
 });

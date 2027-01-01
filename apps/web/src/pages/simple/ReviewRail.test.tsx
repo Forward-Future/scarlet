@@ -279,7 +279,7 @@ it("only stops or removes the chosen Working row and keeps timestamps and handed
     rows: [
       graphic(0, 80, "Online payment checkout", {
         place: "working", pending: true, busy: true, word: "Adding…", workingStatus: "Adding…",
-        workingTaskIds: ["task_0"], workingRunId: "task_0", isCardAction: true, tipDetail: "Looking through your edits",
+        workingTaskIds: ["task_0"], workingRunId: "task_0", isCardAction: true, tip: () => ({ detail: "Looking through your edits" }),
       }),
       graphic(1, 343, "A plain message and its scrambled text", {
         place: "working", pending: true, busy: true, word: "Adding…", workingStatus: "Opus 5.5",
@@ -571,12 +571,12 @@ it("shows the kind of a previously kept safe edit and no Unkeep on any Done row"
       rows: [
         graphic(0, 0, "Sync count", {
           place: "done", decided: true, decision: "Kept", safeEdit: true, editKind: "cut", value: "Cut",
-          tipMeta: "Cut 0:00 – 0:44 · 44 s · Kept",
+          tip: () => ({ meta: "Cut 0:00 – 0:44 · 44 s · Kept" }),
           members: [{ threadId: "t1", edit: safeEdit }],
         }),
         graphic(1, 10, "Tighten pause", {
           place: "done", decided: true, decision: "Kept", safeEdit: false, editKind: "cut", value: "Cut",
-          tipMeta: "Cut 0:10 – 0:12 · 2 s · Kept",
+          tip: () => ({ meta: "Cut 0:10 – 0:12 · 2 s · Kept" }),
           members: [{ threadId: "t1", edit: flaggedEdit }],
         }),
       ],
@@ -906,6 +906,31 @@ it("starts a conversation timer on the first claim and never counts time in the 
   }
 });
 
+it("keeps the Working timer moving while a visual pass takes over the request", async () => {
+  const store = new RailStore();
+  const ago = (seconds: number) => new Date(Date.now() - seconds * 1000).toISOString();
+  const parent = Task.parse({
+    id: "edit", projectId: PRJ, kind: "edit", agent: "claude", instruction: "Edit the interview",
+    createdBy: { type: "human", name: "Editor" }, state: "running", createdAt: ago(660),
+    startedAt: ago(660), workedMs: 660_000, pendingHandOffs: { ids: ["visual"], workingSince: ago(0) },
+  });
+  const visual = Task.parse({ ...parent, id: "visual", kind: "hand_off", context: { checksTaskId: parent.id },
+    createdAt: ago(8), startedAt: ago(8), workedMs: 0, pendingHandOffs: undefined });
+  const thread = buildThreads({ changes: [], tasks: [parent], notes: [] })[0]!;
+  useProjectStore.setState({ current: { ...useProjectStore.getState().current!, tasks: [parent], handOffs: [visual] } });
+  const elapsed = () => container.querySelector(".conversation-row .review-work-elapsed-time")?.textContent;
+  try {
+    await act(async () => root.render(<ReviewRail projectId={PRJ} store={store}
+      conversations={emptyConversations({ rows: [{ thread, section: "working" }] })}
+      open={{ working: true, done: false }} onOpen={vi.fn()} />));
+    expect(elapsed()).toBe("11m 0s");
+    act(() => { vi.advanceTimersByTime(5000); });
+    expect(elapsed()).toBe("11m 5s");
+  } finally {
+    store.dispose();
+  }
+});
+
 it("counts the reviewed request and check once through repair retries, excluding other requests in the thread", async () => {
   const store = new RailStore();
   const ago = (seconds: number) => new Date(Date.now() - seconds * 1000).toISOString();
@@ -1008,7 +1033,7 @@ it("shows only elapsed work on edits, sums resumed attempts and freezes when pau
       rows: [
         graphic(0, 10, "/matt-talking-head", {
           place: "working", pending: true, busy: true, word: "Working…", workingStatus: "Working…",
-          workingTaskIds: [activeAttempt.id], workingRunId: prevAttempt.id, open: undefined, tipMeta: "Whole video",
+          workingTaskIds: [activeAttempt.id], workingRunId: prevAttempt.id, open: undefined, tip: () => ({ meta: "Whole video" }),
         }),
         graphic(1, 25, "Paused zoom", {
           place: "working", pending: true, busy: false, word: "Paused", workingStatus: "Paused",
@@ -1112,10 +1137,10 @@ it("omits hover and focus tooltips on edit and conversation cards in Edits and c
       threadOrder: 0, listLoaded: true,
       rows: [
         graphic(0, 12, "Trim awkward pause", {
-          place: "you", needs: true, tipMeta: "Cut 0:12 – 0:14 · 2 s", tipDetail: "Check the join.",
+          place: "you", needs: true, tip: () => ({ meta: "Cut 0:12 – 0:14 · 2 s", detail: "Check the join." }),
         }),
         graphic(1, 30, "Punch in on reveal", {
-          place: "done", decided: true, decision: "Kept", tipMeta: "Zoom · 120% · Kept",
+          place: "done", decided: true, decision: "Kept", tip: () => ({ meta: "Zoom · 120% · Kept" }),
         }),
       ],
     });
@@ -1458,6 +1483,47 @@ it("renders timed reply thumbnails with aligned time width, skips folded Done th
     await act(async () => timedEl.querySelector<HTMLButtonElement>(".conversation-chat button")!.click());
     expect(open).toHaveBeenCalledTimes(1);
     expect(open.mock.calls[0]?.[0]).toBe("t_timed");
+  } finally {
+    store.dispose();
+  }
+});
+
+it("shows an optional final check row with Skip in Working without altering headings or empty text", async () => {
+  const store = new RailStore();
+  const base = buildDb().tasks[0]!;
+  const now = Date.now();
+  const parent = Task.parse({ ...base, id: "tsk_parent", state: "running", instruction: "Edit the whole interview", startedAt: new Date(now - 300_000).toISOString(), changeIds: [] });
+  const check = Task.parse({ ...base, id: "tsk_rev", kind: "watch_review_check", state: "running", instruction: "Double-check pacing", context: { checksTaskId: parent.id, finalReview: true }, startedAt: new Date(now - 12_000).toISOString(), changeIds: [] });
+  const parentThread = buildThreads({ changes: [], tasks: [parent], notes: [] })[0]!;
+  const current = useProjectStore.getState().current!;
+  useProjectStore.setState({ current: { ...current, tasks: [parent], handOffs: [check] } });
+  const onStopWorking = vi.fn();
+  try {
+    store.report("__pending_spots__", {
+      threadOrder: 1,
+      listLoaded: true,
+      rows: [{
+        ...graphic(0, 0, "Double-checking your video", {
+          key: `review/${check.id}`, threadId: "__pending_spots__", place: "working", placeLabel: "All",
+          pending: true, busy: true, optionalCheck: true, workingStatus: "Ready to watch now",
+          workingTaskIds: [check.id], workingRunId: parent.id, open: undefined, members: [],
+        }),
+      }],
+    });
+    await act(async () => root.render(
+      <ReviewRail projectId={PRJ} store={store} open={{ working: true, done: false }} onOpen={vi.fn()}
+        conversations={emptyConversations({ threadForRow: () => parentThread })}
+        onStopWorking={onStopWorking} />,
+    ));
+    const working = container.querySelector('.review-sec-body[aria-label="Working"]')!;
+    const row = working.querySelector<HTMLLIElement>("li.is-optional-check")!;
+    expect(row.querySelector(".simple-edit-words")?.firstChild?.textContent).toBe("Double-checking your video");
+    expect(row.querySelector(".review-work-step")?.textContent).toBe("Ready to watch now");
+    expect(row.querySelector(".review-work-elapsed-time")?.textContent).toBe("12s");
+    const skip = row.querySelector<HTMLButtonElement>('button[data-log-control="skip-final-check"]')!;
+    expect(skip.textContent).toBe("Skip");
+    await act(async () => skip.click());
+    expect(onStopWorking).toHaveBeenCalledExactlyOnceWith([check.id], false);
   } finally {
     store.dispose();
   }

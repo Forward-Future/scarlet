@@ -45,6 +45,15 @@ describe("the interface", () => {
     expect(bare).toEqual([]);
   });
 
+  it("names every × in the app on hover", () => {
+    // A button that holds nothing but the × icon, and what its opening tag says.
+    const cross = /<button\b((?:(?!<[A-Za-z/])[\s\S])*?)>\s*<(?:CloseIcon|Icon name="x")[^>]*\/>\s*<\/button>/g;
+    const found = renderer.filter(path => path.endsWith(".tsx"))
+      .flatMap(path => [...readFileSync(path, "utf8").matchAll(cross)].map(match => ({ file: posix(path), tag: match[1]! })));
+    expect(found.length).toBeGreaterThan(0);
+    expect(found.filter(button => !/\b(?:title|aria-describedby)=/.test(button.tag)).map(button => button.file)).toEqual([]);
+  });
+
   it("says Cut and Styles, in its words and in the notes beside them", () => {
     // "Cut" for footage taken out (never "Took out", "Takes out", "Take out"); "Styles", renamed from "Style guides".
     const old = /\b(Took out|Takes out|Take out|Style guides?)\b/;

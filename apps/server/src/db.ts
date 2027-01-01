@@ -116,24 +116,34 @@ export class Db {
     else effect();
   }
 
-  /** Returns a function that runs `fn` inside BEGIN/COMMIT (ROLLBACK on throw). */
-  transaction<A extends unknown[], R>(fn: (...args: A) => R, mode: "deferred" | "immediate" = "deferred"): (...args: A) => R {
+  /**
+   * Returns a function that runs `fn` inside BEGIN/COMMIT (ROLLBACK on throw). With `{ unsynced: true }`, runs the
+   * transaction through `unsynced` so `PRAGMA synchronous` is restored before `afterCommit` effects run.
+   */
+  transaction<A extends unknown[], R>(
+    fn: (...args: A) => R,
+    mode: "deferred" | "immediate" = "deferred",
+    opts?: { unsynced?: boolean },
+  ): (...args: A) => R {
     return (...args: A) => {
-      this.raw.exec(mode === "immediate" ? "BEGIN IMMEDIATE" : "BEGIN");
       const effects: Array<() => void> = [];
-      this.commitEffects = effects;
-      let result: R;
-      try {
-        result = fn(...args);
-        this.raw.exec("COMMIT");
-      } catch (e) {
-        // SQLite ends the transaction itself on some errors (a full disk, RAISE(ROLLBACK)); keep that error.
-        // Node before 22.16 has no isTransaction: roll back as before.
-        if (this.raw.isTransaction !== false) this.raw.exec("ROLLBACK");
-        throw e;
-      } finally {
-        this.commitEffects = undefined;
-      }
+      const run = () => {
+        this.raw.exec(mode === "immediate" ? "BEGIN IMMEDIATE" : "BEGIN");
+        this.commitEffects = effects;
+        try {
+          const result = fn(...args);
+          this.raw.exec("COMMIT");
+          return result;
+        } catch (e) {
+          // SQLite ends the transaction itself on some errors (a full disk, RAISE(ROLLBACK)); keep that error.
+          // Node before 22.16 has no isTransaction: roll back as before.
+          if (this.raw.isTransaction !== false) this.raw.exec("ROLLBACK");
+          throw e;
+        } finally {
+          this.commitEffects = undefined;
+        }
+      };
+      const result = opts?.unsynced ? this.unsynced(run) : run();
       for (const effect of effects) {
         try {
           effect();
@@ -194,6 +204,18 @@ function initializeDb(db: Db, log: (line: string) => void) {
   // linked computers did that every few seconds: about 1 MB/s on an idle engine, and a freeze whenever the drive was busy
   // (2026-12-13). Those files never hold saved work, so keeping them in memory leaves every save as durable as before.
   db.pragma("temp_store = MEMORY");
+  // A library with nothing in it yet has nothing to lose, so its many small steps don't each wait for the drive, which
+  // takes a Windows computer an estimated second. A power cut leaves some first part of the steps, as it always could, and
+  // the next start does the rest. Any other library waits at every step.
+  if (db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get() || db.pragma("user_version", { simple: true }) !== 0) return installSchema(db, log);
+  db.unsynced(() => installSchema(db, log));
+  // Now wait once for all of it, before anything of the editor's is saved. Saving the version again, as it stands,
+  // is a write like any other, and that puts the whole journal on the drive with it.
+  db.transaction(() => db.pragma(`user_version = ${db.pragma("user_version", { simple: true })}`), "immediate")();
+}
+
+/** Bring a library's tables, indexes and triggers up to date. Each step is safe to stop after and to repeat. */
+function installSchema(db: Db, log: (line: string) => void) {
   migrate(db, undefined, log);
   // These private in-flight results can coexist with a newer library schema used by another Scarlet build.
   db.exec(`CREATE TABLE IF NOT EXISTS transcription_work (
@@ -288,6 +310,12 @@ function initializeDb(db: Db, log: (line: string) => void) {
   CREATE INDEX IF NOT EXISTS idx_url_imports_project ON url_imports(project_id, created_at ASC);`);
   // When the player was last handed each playback file, by the file's number on its drive and its size (services/playedFiles.ts).
   db.exec("CREATE TABLE IF NOT EXISTS played_files (file TEXT PRIMARY KEY, played_at INTEGER NOT NULL) WITHOUT ROWID;");
+  // The whole preview copies in each project, so another with the same recording can take one (services/finishedCopies.ts).
+  db.exec(`CREATE TABLE IF NOT EXISTS finished_copies (
+    name TEXT NOT NULL, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    recipe TEXT NOT NULL, size INTEGER NOT NULL, hash TEXT NOT NULL, PRIMARY KEY (name, project_id)
+  ) WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS finished_copies_project ON finished_copies(project_id);`);
   // What came from an editing kit: which item here an item of its maker's became, and what both were then.
   db.exec(`CREATE TABLE IF NOT EXISTS kit_items (
     source_id TEXT PRIMARY KEY, local_id TEXT NOT NULL, source_hash TEXT NOT NULL, local_hash TEXT NOT NULL

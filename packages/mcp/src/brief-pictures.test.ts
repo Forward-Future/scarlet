@@ -925,7 +925,7 @@ describe("graphicEndsBeforeCut", () => {
       { op: "addClip", trackId: "v2", clip: { id: "g1", kind: "media", mediaId: "lt_fade", sourceIn: 0, sourceOut: 4.5, timelineIn: 5.5 } },
     ]);
     expect(graphicEndsBeforeCut(trimmedClean, gfxMedia, hd)).toEqual([]);
-    expect(GRAPHIC_ENDS_BEFORE_CUT_NEXT).toContain("exitDuration: 0");
+    expect(GRAPHIC_ENDS_BEFORE_CUT_NEXT).toContain("graphicEnd and cutAt");
   });
 
   it("sees the cut beside a panel zoomed inside its half of a split screen, and none where a reversed shot is only split", () => {
@@ -1134,7 +1134,7 @@ describe("graphicEndsBeforeCut", () => {
     expect(graphicHoldsDuringReturn(frozen, gfxMedia, hd)).toEqual([{
       clip: "cirg", mediaId: "lt", graphicEnd: 9.96, moveFrom: 9.25, moveTo: 10, underClip: "cam1", underMediaId: "camera",
     }]);
-    expect(GRAPHIC_HOLDS_DURING_RETURN_NEXT).toContain("exitDuration");
+    expect(GRAPHIC_HOLDS_DURING_RETURN_NEXT).toContain("moveFrom and moveTo");
 
     // 2. Smoothly fading overlay (baked fadesOut: true) during the exact same camera return + jump cut: clean on both checks.
     const smoothBaked = withReturn([

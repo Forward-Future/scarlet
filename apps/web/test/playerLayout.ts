@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { join } from "node:path";
+import { measureLayoutBinary } from "./measureLayout";
 import { expect } from "vitest";
 import baseCss from "../src/index.css?inline";
 import workspaceCss from "../src/workspace.css?inline";
@@ -69,7 +69,7 @@ export function checkPlayerLayout(examples: PlayerExample[]) {
     }
     return layouts;
   })()`;
-  const output = execFileSync("xcrun", ["swift", join(import.meta.dirname, "measureLayout.swift")], {
+  const output = execFileSync(measureLayoutBinary(), [], {
     input: JSON.stringify({ html, measure }), encoding: "utf8", timeout: 90_000,
   });
   const layouts: { aspect: number; shape: string; width: number; height: number; viewport: DOMRect; monitor: DOMRect;

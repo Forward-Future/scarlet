@@ -12,9 +12,14 @@ import { FRAME_SLACK, ffColor } from "./graphTransform.js";
 
 /** Characters about a full em wide (Chinese, Japanese, Korean, full-width forms, emoji); others count half. */
 const WIDE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303F\uFF01-\uFF60\uFFE0-\uFFE6]|\p{Extended_Pictographic}/u;
-const graphemes = (s: string) => Array.from(new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(s), g => g.segment);
+const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+const graphemeUnits = (g: string) => (WIDE.test(g) ? 2 : 1);
 /** A run's width in half-em units: a character as the eye sees it, an emoji or a CJK character two. */
-const units = (s: string) => graphemes(s).reduce((n, g) => n + (WIDE.test(g) ? 2 : 1), 0);
+const units = (s: string) => {
+  let n = 0;
+  for (const { segment } of graphemeSegmenter.segment(s)) n += graphemeUnits(segment);
+  return n;
+};
 
 /**
  * Greedy word wrap; drawtext does not wrap on its own. Widths are counted per character as seen, a wide one double,
@@ -31,8 +36,8 @@ export function wrapText(text: string, maxChars: number): string {
       if (w > maxChars) {
         if (cur) lines.push(cur);
         cur = ""; width = 0;
-        for (const g of graphemes(word)) {
-          const gw = units(g);
+        for (const { segment: g } of graphemeSegmenter.segment(word)) {
+          const gw = graphemeUnits(g);
           if (cur && width + gw > maxChars) { lines.push(cur); cur = ""; width = 0; }
           cur += g; width += gw;
         }
@@ -60,20 +65,31 @@ export interface CaptionDrawOptions extends CaptionRange {
   ink?: (color: string) => string;
 }
 
+const CAPTION_WRITE_CONCURRENCY = 24;
+
 /** Write wrapped caption text files and build the FFmpeg `drawtext` filter list. */
 export async function buildCaptionDrawtexts(opts: CaptionDrawOptions): Promise<string[]> {
   const { settings, width: W, height: H, tmp, fontOpts, warn, ink = ffColor } = opts;
   let captionN = 0;
   const drawtexts: string[] = [];
+  const writes: Array<readonly [file: string, content: string]> = [];
+  const resolvedFonts = new Map<string, ReturnType<typeof resolveFontFile>>();
   for (const { clip, placement: p, style, text, wide } of captionCues(opts)) {
     const { fontSizePx: fontsize, outlinePx } = captionPixels(style, H, settings.height);
     // ~0.5em average glyph width; good enough to keep lines inside maxWidth.
     const maxChars = Math.max(1, Math.floor((style.maxWidth * W) / (fontsize * 0.5)));
     const textFile = path.join(tmp, `caption-${captionN++}.txt`);
-    await fs.writeFile(textFile, wrapText(text, maxChars), "utf8");
+    writes.push([textFile, wrapText(text, maxChars)]);
 
     const o: string[] = [];
-    const font = resolveFontFile(style.fontFamily, fontOpts, wide, style.fontWeight);
+    const fontKey = JSON.stringify([style.fontFamily, wide, style.fontWeight ?? null]);
+    let font: ReturnType<typeof resolveFontFile>;
+    if (resolvedFonts.has(fontKey)) {
+      font = resolvedFonts.get(fontKey);
+    } else {
+      font = resolveFontFile(style.fontFamily, fontOpts, wide, style.fontWeight);
+      resolvedFonts.set(fontKey, font);
+    }
     // drawtext draws in one font and in one colour: an emoji comes out as a box or blank in the export.
     if (/\p{Extended_Pictographic}/u.test(text)) warn("a caption has emoji, which exported captions draw as boxes or leave out");
     if (font) {
@@ -106,6 +122,9 @@ export async function buildCaptionDrawtexts(opts: CaptionDrawOptions): Promise<s
       warn("per-word caption highlighting is not supported by the ffmpeg renderer; captions drawn without highlight");
     }
     drawtexts.push(`drawtext=${o.join(":")}`);
+  }
+  for (let i = 0; i < writes.length; i += CAPTION_WRITE_CONCURRENCY) {
+    await Promise.all(writes.slice(i, i + CAPTION_WRITE_CONCURRENCY).map(([file, content]) => fs.writeFile(file, content, "utf8")));
   }
   return drawtexts;
 }

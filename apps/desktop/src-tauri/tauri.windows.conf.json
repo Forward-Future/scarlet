@@ -5,7 +5,8 @@
     "resources": { "binaries/whisper-gpu/": "whisper-gpu/", "binaries/speaker-gpu/": "speaker-gpu/" },
     "windows": {
       "nsis": {
-        "installerHooks": "windows/hooks.nsh"
+        "installerHooks": "windows/hooks.nsh",
+        "compression": "zlib"
       }
     }
   }

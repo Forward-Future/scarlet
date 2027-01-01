@@ -14,7 +14,7 @@ import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { badRequest, HttpError, notFound } from "../errors.js";
 import type { ProbeResult } from "../render/adapter.js";
-import { listSaved, mendSaved, readSaved, writeSaved, type SavedList } from "./savedList.js";
+import { friendlySavedName, listSaved, mendSaved, readSaved, writeSaved, type SavedList } from "./savedList.js";
 
 export const MAX_TRANSITION_PACK_BYTES = 200 * 1024 * 1024;
 const ALLOWED_EXT = new Set([".mov", ".mp4", ".m4v", ".webm", ".mkv", ".avi"]);
@@ -55,16 +55,6 @@ export function transitionPackExtension(filename: string): string {
     throw badRequest("unsupported_transition_file", "Choose a video file (.mov, .mp4, .webm, or .mkv) for a transition pack.");
   }
   return ext;
-}
-
-/** Friendly pack display name from a filename ("35mm-film_burn.mp4" → "35mm film burn"). */
-function friendlyPackName(filename: string): string {
-  const stem = basename(filename, extname(filename))
-    .replace(/[_-]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  if (!stem) return UNNAMED;
-  return stem.charAt(0).toUpperCase() + stem.slice(1);
 }
 
 /** Pick the best compositing mode for an imported transition clip when the user didn't specify one. */
@@ -128,7 +118,7 @@ export async function importTransitionPack(
     const info = await stat(part);
     if (!info.size) throw badRequest("empty_file", "That transition file is empty.");
     const facts = packFacts(await ctx.render.probeMedia(part, signal), input.filename, input.mode);
-    const name = (input.name?.trim() || friendlyPackName(input.filename)).slice(0, 120);
+    const name = (input.name?.trim() || friendlySavedName(input.filename, UNNAMED)).slice(0, 120);
     // The probe has just read this file, so a crash on another is that file's own.
     await mendTransitionPacks(ctx, true);
     await renameWithRetry(part, dest, signal);

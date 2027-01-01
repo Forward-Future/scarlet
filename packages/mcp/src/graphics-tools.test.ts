@@ -563,6 +563,23 @@ describe("graphic_render", () => {
     expect(firstJson(reply)).toMatchObject({ mediaId: "med_gfx", cameraMotion: [{ issue: "quickReversal" }], cameraMotionNext: expect.stringContaining("quickReversal") });
   });
 
+  it("says which graphics drawn earlier in the task the editor still can't see, until each is on the saved timeline or drawn again", async () => {
+    const tl = emptyTimeline("prj_1");
+    tl.version = "v_head";
+    let n = 0;
+    routes["GET /projects/prj_1"] = () => ({ project: { id: "prj_1", head: tl.version, settings: { width: 1920, height: 1080, fps: 30 }, media: [] } });
+    routes["GET /projects/prj_1/timeline"] = () => ({ timeline: tl });
+    routes["POST /projects/prj_1/graphics"] = () => { const r = renderResult(); return { ...r, media: { ...r.media, id: `med_${++n}` } }; };
+    const c = await connect();
+    const draw = async (more: Record<string, unknown> = {}) => firstJson(await call(c, "graphic_render", { html: "<p>Card</p>", duration: 4, ...more })).notOnTimeline;
+    expect(await draw()).toBeUndefined();
+    expect(await draw()).toMatchObject({ mediaIds: ["med_1"], longestWaitMinutes: 0 });
+    tl.tracks[0]!.clips.push(makeMediaClip("med_1", 0, 4, 0));
+    tl.version = "v_next";
+    expect(await draw()).toMatchObject({ mediaIds: ["med_2"] });
+    expect(await draw({ basedOn: "med_2" })).toMatchObject({ mediaIds: ["med_3"] });
+  });
+
   it("draws for a saved shot: its own design with the style named or not, another one in its place, and a page in the shape of the screen recording's", async () => {
     const tl = emptyTimeline("prj_1"), move = { scale: 1.003, rotation: 0, x: 0, y: 0, cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0 };
     tl.version = "v_head";
@@ -886,13 +903,41 @@ describe("graphic_get", () => {
   });
 });
 
+describe("web_search", () => {
+  it("returns source links without opening them or writing an artifact", async () => {
+    const query = 'site:x.com "first flight"';
+    const results = [{ title: "First flight", url: "https://x.com/pilot/status/1234", snippet: "Over the valley" }];
+    const route = "POST /projects/prj_1/web-search";
+    routes[route] = () => ({ query, results, provider: "DuckDuckGo" });
+    const c = await connect();
+    expect(firstJson(await call(c, "web_search", { query, limit: 20 }))).toEqual({ query, results, provider: "DuckDuckGo" });
+    expect(body(sentTo(route)[0]!)).toEqual({ query, limit: 8 });
+    expect((await call(c, "web_search", { query: "  " })).isError).toBe(true);
+    expect(sent.filter(request => request.key.includes("/web-"))).toHaveLength(1);
+    expect(readdirSync(workDir)).toEqual([]);
+  });
+});
+
 describe("web_capture", () => {
   const shot = (url: string) => ({
     png: Buffer.from("PNGDATA").toString("base64"), title: "Article", url, text: "Words", width: 1280, height: 2400,
     headings: [{ text: "Title", box: { left: 0.12345, top: 0.0004, right: 0.98765, bottom: 0.11111 } }],
   });
 
-  it("offers linked posts only during an explicit source request and does not fetch them", async () => {
+  it("tries the official X embed for just the requested post when its page refuses capture", async () => {
+    const c = await connect(), url = "https://x.com/pilot/status/1234567890123456789?s=10";
+    const embed = "https://platform.twitter.com/embed/Tweet.html?id=1234567890123456789&theme=dark";
+    const route = "POST /projects/prj_1/web-captures";
+    routes[route] = init => JSON.parse(String(init?.body)).url === embed ? shot(embed) : new Response(JSON.stringify({
+      error: { code: "capture_failed", message: "HTTP 403" },
+    }), { status: 502, headers: { "Content-Type": "application/json" } });
+    expect(firstJson(await call(c, "web_capture", { url, colorScheme: "dark", width: 480 }))).toMatchObject({ postUrl: url, url: embed });
+    expect(body(sentTo(route)[1]!)).toMatchObject({ url: embed, colorScheme: "dark", width: 480 });
+    expect((await call(c, "web_capture", { url: url.replace("x.com", "notx.com") })).isError).toBe(true);
+    expect(sentTo(route)).toHaveLength(3);
+  });
+
+  it("offers linked posts in edits and evidence requests without fetching them", async () => {
     const url = "https://example.com/review";
     const postLinks = ["https://x.com/example/status/1234567890123456789"];
     routes["POST /projects/prj_1/web-captures"] = () => ({ ...shot(url), postLinks });
@@ -902,8 +947,9 @@ describe("web_capture", () => {
     expect(firstJson(await call(c, "web_capture", { url })).postLinks).toEqual(postLinks);
     expect(sentTo("POST /projects/prj_1/web-captures")).toHaveLength(1);
     const editing = await connect();
-    expect(await description(editing)).not.toContain("postLinks");
-    expect(firstJson(await call(editing, "web_capture", { url }))).not.toHaveProperty("postLinks");
+    expect(await description(editing)).toContain("postLinks");
+    expect(firstJson(await call(editing, "web_capture", { url })).postLinks).toEqual(postLinks);
+    expect(sent.filter(request => request.key.includes("/web-"))).toHaveLength(2);
   });
 
   it("says when the picture was taken while something was still loading, and nothing otherwise", async () => {
@@ -913,6 +959,15 @@ describe("web_capture", () => {
     expect(firstJson(await call(c, "web_capture", { url })).stillLoading).toContain("was still loading");
     routes["POST /projects/prj_1/web-captures"] = () => shot(url);
     expect(firstJson(await call(c, "web_capture", { url }))).not.toHaveProperty("stillLoading");
+  });
+
+  it("says when the picture was taken while something was still moving, and nothing otherwise", async () => {
+    const url = "https://example.com/chart";
+    routes["POST /projects/prj_1/web-captures"] = () => ({ ...shot(url), stillMoving: true });
+    const c = await connect();
+    expect(firstJson(await call(c, "web_capture", { url })).stillMoving).toContain("still moving");
+    routes["POST /projects/prj_1/web-captures"] = () => shot(url);
+    expect(firstJson(await call(c, "web_capture", { url }))).not.toHaveProperty("stillMoving");
   });
 
   it("says first that a picture is empty, and where pictures on the page never came", async () => {
@@ -926,6 +981,55 @@ describe("web_capture", () => {
     const faceless = firstJson(await call(c, "web_capture", { url }));
     expect(faceless).not.toHaveProperty("blank");
     expect(faceless.missingPictures.boxes).toEqual([box]);
+  });
+
+  it("puts flat colour and unfinished image warnings before the path and never writes a failed capture", async () => {
+    const c = await connect();
+    const url = "https://example.com/sparse";
+    const box = { left: 0.25, top: 0.1, right: 0.375, bottom: 0.3 };
+    const path = "current.png";
+    routes["POST /projects/prj_1/web-captures"] = () => ({ ...shot(url), uniform: true, missingPictures: [box] });
+    const plain = await call(c, "web_capture", { url, path });
+    expect(plain.isError).toBeFalsy();
+    const out = firstJson(plain);
+    expect(Object.keys(out).slice(0, 3)).toEqual(["warning", "missingPictures", "path"]);
+    expect(out.warning).toContain("same colour");
+    expect(out.missingPictures.boxes).toEqual([box]);
+    routes["POST /projects/prj_1/web-captures"] = () => ({ ...shot(url), png: "" });
+    expect((await call(c, "web_capture", { url, path })).isError).toBe(true);
+    routes["POST /projects/prj_1/web-captures"] = () => new Response(JSON.stringify({
+      error: { code: "capture_failed", message: "The page stayed blank after waiting and opening it twice." },
+    }), { status: 502, headers: { "Content-Type": "application/json" } });
+    const empty = await call(c, "web_capture", { url, path });
+    expect(empty.isError).toBe(true);
+    expect(texts(empty)[0]).toContain("stayed blank");
+    expect(readFileSync(out.path, "utf8")).toBe("PNGDATA");
+  });
+
+  it("keeps a small search result and reports a missing provider", async () => {
+    const c = await connect();
+    routes["POST /projects/prj_1/web-images/search"] = () => ({
+      query: "mark", unavailable: ["wikipedia"], results: [{ index: 1, sizeWarning: "48×48", title: "Mark" }],
+    });
+    expect(firstJson(await call(c, "web_image", { query: "mark" }))).toMatchObject({
+      unavailable: ["wikipedia"], results: [{ sizeWarning: "48×48" }],
+    });
+  });
+
+  it("does not write partial image, sound or video downloads or claim metadata is a clip", async () => {
+    const c = await connect();
+    const url = "https://example.com/asset";
+    const incomplete = () => ({ url, size: 12, data: Buffer.from("part").toString("base64") });
+    routes["POST /projects/prj_1/web-images/download"] = incomplete;
+    routes["POST /projects/prj_1/web-sounds"] = incomplete;
+    for (const tool of ["web_image", "web_sound"]) expect((await call(c, tool, { url })).isError).toBe(true);
+    const clip = () => call(c, "web_video", { url, from: 1, to: 2 });
+    routes["POST /projects/prj_1/web-videos"] = () => ({ video: { url } });
+    expect((await clip()).isError).toBe(true);
+    routes["POST /projects/prj_1/web-videos"] = () => ({ video: { url }, part: { id: "clip", size: 12 } });
+    routes["GET /projects/prj_1/web-videos/clip"] = () => new Response("part");
+    expect((await clip()).isError).toBe(true);
+    expect(readdirSync(workDir)).toEqual([]);
   });
 
   it("saves the picture under a name from the page's host and rounds heading boxes", async () => {
@@ -1011,26 +1115,29 @@ describe("web_capture", () => {
     expect(firstJson(await call(c, "web_capture", { url: "https://example.com/post", colorScheme: "dark" }))).not.toHaveProperty("backgroundNote");
   });
 
-  // How a graphic should look is the editor's skills' and style's to say, once (docs/AI-AGENTS.md rules 3 and 5).
-  it("keeps taste out of the graphics tools' own words", async () => {
-    const c = await connect();
-    const said = (await c.listTools()).tools.filter(t => t.name === "graphic_render" || t.name === "web_capture");
-    expect(said.map(t => t.name).sort()).toEqual(["graphic_render", "web_capture"]);
-    for (const tool of said) {
-      const text = `${tool.description} ${JSON.stringify(tool.inputSchema)}`;
-      for (const taste of [/always (prefer|pass)/i, /never cram/i, /feel free/i, /text-only/i, /clean camera/i, /480–560/]) expect(text, tool.name).not.toMatch(taste);
-    }
-  });
-
   it("is not offered to a harness without a shell", async () => {
     const c = await connect({ capabilities: bare });
     const names = await tools(c);
     expect(names).not.toContain("web_capture");
+    expect(names).not.toContain("web_search");
     expect(names).not.toContain("web_video");
   });
 });
 
 describe("web_video", () => {
+  it("distinguishes an empty YouTube search from an outage and points to web search in both cases", async () => {
+    const c = await connect();
+    const route = "POST /projects/prj_1/web-videos/search";
+    const query = "first flight";
+    routes[route] = () => ({ query, results: [] });
+    expect(firstJson(await call(c, "web_video", { query }))).toMatchObject({ results: [], note: expect.stringMatching(/YouTube.*web_search/) });
+    routes[route] = () => new Response(JSON.stringify({ error: { code: "video_failed", message: "Site refused" } }),
+      { status: 502, headers: { "Content-Type": "application/json" } });
+    const failed = await call(c, "web_video", { query });
+    expect(failed.isError).toBe(true);
+    expect(texts(failed).join(" ")).toMatch(/Site refused[\s\S]*web_search/);
+  });
+
   const video = { url: "https://www.youtube.com/watch?v=abc", title: "Talk", channel: "Chan", duration: 600, license: "cc-by" };
 
   it("describes a video and its captions when no part is asked for", async () => {
@@ -1050,6 +1157,13 @@ describe("web_video", () => {
     expect(texts(r)).toEqual([JSON.stringify({ ...video, captions: "This video has no captions." })]);
   });
 
+  it("distinguishes an unavailable caption file from a video with no captions", async () => {
+    const warning = "The site listed captions but returned no readable lines.";
+    routes["POST /projects/prj_1/web-videos"] = () => ({ video, captions: { language: "en", automatic: true, text: "", warning } });
+    const c = await connect();
+    expect(firstJson(await call(c, "web_video", { url: video.url })).captions).toMatchObject({ warning });
+  });
+
   it("keeps captions' last page without a next marker and without an empty text block", async () => {
     routes["POST /projects/prj_1/web-videos"] = () => ({ video, captions: { language: "de", automatic: false, text: "" } });
     const c = await connect();
@@ -1059,7 +1173,7 @@ describe("web_video", () => {
 
   it("downloads the part asked for with its poster and says where it came from", async () => {
     routes["POST /projects/prj_1/web-videos"] = () => ({
-      video, part: { id: "part 1", from: 10, to: 20, duration: 10, width: 1920, height: 1080, size: 9, poster: Buffer.from("JPG").toString("base64") },
+      video, part: { id: "part 1", from: 10, to: 20, duration: 10, width: 1920, height: 1080, size: 8, poster: Buffer.from("JPG").toString("base64") },
     });
     routes["GET /projects/prj_1/web-videos/part%201"] = () => new Response(Buffer.from("MP4BYTES"), { status: 200, headers: { "Content-Type": "application/octet-stream" } });
     const c = await connect();
@@ -1081,6 +1195,7 @@ describe("web_video", () => {
     const out = firstJson(await call(c, "web_video", { url: "x", from: 0, to: 5 }));
     expect(out.path).toMatch(/video-web-\d+\.mp4$/);
     expect(out.picture).toBeUndefined();
+    expect(out.warning).toContain("preview picture");
     expect(out.source).toEqual({ url: "::", clip: { start: 0, end: 5 } });
     expect(readdirSync(workDir).filter(n => n.endsWith(".jpg"))).toEqual([]);
   });

@@ -42,7 +42,14 @@ impl LibraryHold {
         let file = config_file.parent().map_or(Ok(()), fs::create_dir_all).and_then(|_| {
             fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(config_file.with_file_name(LIBRARY_HOLD_NAME))
         }).inspect_err(|e| log::warn!("storage: can't tell when Scarlet is open elsewhere: {e}")).ok();
-        let waiting = file.as_ref().is_some_and(|file| matches!(file.try_lock_shared(), Err(fs::TryLockError::WouldBlock)));
+        let waiting = file.as_ref().is_some_and(|file| match retry_try_lock(|| file.try_lock_shared()) {
+            Ok(()) => false,
+            Err(fs::TryLockError::WouldBlock) => true,
+            Err(fs::TryLockError::Error(e)) => {
+                log::warn!("storage: couldn't take shared library hold: {e}");
+                false
+            }
+        });
         Arc::new(Self { file, waiting: waiting.into() })
     }
 
@@ -54,17 +61,34 @@ impl LibraryHold {
         while file.lock_shared().is_err_and(|e| e.kind() == io::ErrorKind::Interrupted) {}
     }
 
-    /// None while Scarlet is also open elsewhere.
+    /// None while Scarlet is also open elsewhere or the lock cannot be acquired safely.
     fn alone(self: &Arc<Self>) -> Option<SoleHold> {
         if let Some(file) = &self.file {
             // One file can't be held both ways on every system, so the shared hold goes first.
             let _ = file.unlock();
-            if matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)) {
-                self.share();
-                return None;
+            match retry_try_lock(|| file.try_lock()) {
+                Ok(()) => {}
+                Err(fs::TryLockError::WouldBlock) => {
+                    self.share();
+                    return None;
+                }
+                Err(fs::TryLockError::Error(e)) => {
+                    log::warn!("storage: couldn't take exclusive library hold: {e}");
+                    self.share();
+                    return None;
+                }
             }
         }
         Some(SoleHold(self.clone()))
+    }
+}
+
+fn retry_try_lock(mut lock: impl FnMut() -> Result<(), fs::TryLockError>) -> Result<(), fs::TryLockError> {
+    loop {
+        match lock() {
+            Err(fs::TryLockError::Error(e)) if e.kind() == io::ErrorKind::Interrupted => continue,
+            other => return other,
+        }
     }
 }
 
@@ -838,7 +862,12 @@ fn copy_link(from: &Path, to: &Path) -> bool {
 /// on a Mac: there the name is taken first, and the copy renamed over it.
 fn publish(temp: tempfile::NamedTempFile, to: &Path) -> io::Result<()> {
     let Err(refused) = temp.persist_noclobber(to) else { return Ok(()); };
-    if !matches!(refused.error.kind(), io::ErrorKind::Unsupported | io::ErrorKind::PermissionDenied) { return Err(refused.error); }
+    // Rust doesn't count macOS's ENOTSUP as Unsupported, and exFAT answers with it on recent versions.
+    #[cfg(target_os = "macos")]
+    let unsupported = refused.error.raw_os_error() == Some(libc::ENOTSUP);
+    #[cfg(not(target_os = "macos"))]
+    let unsupported = false;
+    if !unsupported && !matches!(refused.error.kind(), io::ErrorKind::Unsupported | io::ErrorKind::PermissionDenied) { return Err(refused.error); }
     fs::OpenOptions::new().write(true).create_new(true).open(to)?;
     refused.file.persist(to).map_err(|e| { let _ = fs::remove_file(to); e.error })?;
     Ok(())
@@ -1138,9 +1167,19 @@ fn settle_library(library: &Arc<LibraryHold>, paths: &Paths, config: &Mutex<AppC
     recovered
 }
 
+fn paths_overlap(a: &Path, b: &Path) -> bool {
+    let (a, b) = (canonical_best_effort(a), canonical_best_effort(b));
+    a.starts_with(&b) || b.starts_with(&a)
+}
+
 /// Prepare the copy before startup. The engine must open that exact copy before we remove any original.
 fn resume_pending_library_move(paths: &Paths, config: &mut AppConfig, alone: SoleHold) -> Option<RecoveredMove> {
     let mut journal = read_move_journal(&paths.config_file)?;
+    if paths_overlap(&journal.source, &journal.destination) {
+        log::warn!("storage: clearing invalid library move journal with overlapping source and destination");
+        clear_move_journal(&paths.config_file);
+        return None;
+    }
     let location = (!journal.is_default).then(|| journal.destination.to_string_lossy().into_owned());
     // A crash can land between saving the new location and recording the cleanup phase.
     let switched = paths.data_dir() == journal.destination;
@@ -1204,7 +1243,7 @@ fn verify_copied_library(src: &Path, dst: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn prepare_library_move(copy_src: &Path, copy_dst: &Path, home: &Path) -> Result<LibraryCopy, String> {
+fn validate_library_move(copy_src: &Path, copy_dst: &Path, home: &Path) -> Result<(), String> {
     let check_root = if copy_dst.try_exists().map_err(|e| e.to_string())? { copy_dst } else {
         copy_dst.parent().ok_or_else(|| "Invalid destination folder.".to_string())?
     };
@@ -1218,10 +1257,42 @@ fn prepare_library_move(copy_src: &Path, copy_dst: &Path, home: &Path) -> Result
     if info.kind != "empty" {
         return Err("That folder already contains a Scarlet library. Switch to it instead of overwriting it.".into());
     }
+    if paths_overlap(copy_src, copy_dst) {
+        return Err("Choose a folder outside your current Scarlet library.".into());
+    }
     if !info.enough_space {
         return Err("That drive doesn’t have enough free space to copy your library.".into());
     }
-    copy_library_dir(copy_src, copy_dst).map_err(|e| format!("Couldn’t finish copying your library: {e}"))
+    Ok(())
+}
+
+fn prepare_library_move_with_journal(
+    copy_src: &Path,
+    copy_dst: &Path,
+    home: &Path,
+    journal: Option<(&Path, bool)>,
+) -> Result<LibraryCopy, String> {
+    validate_library_move(copy_src, copy_dst, home)?;
+    if let Some((config_file, is_default)) = journal {
+        let _ = write_move_journal(config_file, &PendingLibraryMove {
+            source: copy_src.to_path_buf(),
+            destination: copy_dst.to_path_buf(),
+            is_default,
+            phase: "copying".into(),
+        });
+    }
+    match copy_library_dir(copy_src, copy_dst).map_err(|e| format!("Couldn’t finish copying your library: {e}")) {
+        Ok(copy) => Ok(copy),
+        Err(err) => {
+            if let Some((config_file, _)) = journal { clear_move_journal(config_file); }
+            Err(err)
+        }
+    }
+}
+
+#[cfg(test)]
+fn prepare_library_move(copy_src: &Path, copy_dst: &Path, home: &Path) -> Result<LibraryCopy, String> {
+    prepare_library_move_with_journal(copy_src, copy_dst, home, None)
 }
 
 fn prepare_library_switch(target: &Path) -> Result<(), String> {
@@ -1310,19 +1381,7 @@ pub async fn change_library_location(
             return Ok(None);
         }
         if mode == "move" {
-            let _ = write_move_journal(&journal_config, &PendingLibraryMove {
-                source: copy_src.clone(),
-                destination: copy_dst.clone(),
-                is_default,
-                phase: "copying".into(),
-            });
-            match prepare_library_move(&copy_src, &copy_dst, &home) {
-                Ok(copy) => Ok(Some(copy)),
-                Err(err) => {
-                    clear_move_journal(&journal_config);
-                    Err(err)
-                }
-            }
+            prepare_library_move_with_journal(&copy_src, &copy_dst, &home, Some((&journal_config, is_default))).map(Some)
         } else {
             prepare_library_switch(&copy_dst).map(|_| None)
         }
@@ -2668,16 +2727,18 @@ mod tests {
 
     #[test]
     fn an_interrupted_move_that_can_never_finish_is_given_up_once() {
-        // Opening either library changes its database. The rest are other work done in one of them since.
+        // Opening either library changes its database (even at the same byte length). The rest are other work done in one of them since.
+        let (old_db, new_db) = ([SQLITE_HEADER.as_slice(), b"before"].concat(), [SQLITE_HEADER.as_slice(), b"after!"].concat());
         for (phase, differs) in [("copying", "scarlet.db"), ("cleaning_source", "scarlet.db"), ("copying", "scarlet.db-wal"),
             ("copying", "skills/story/SKILL.md"), ("cleaning_source", "skills/story/SKILL.md")] {
             let tmp = tempfile::tempdir().unwrap();
             let (src, dst, paths, mut config) = half_made_move(tmp.path());
             write_synced(&dst.join("projects/p/media/long.mp4"), b"a long recording");
-            write_synced(&dst.join("scarlet.db"), SQLITE_HEADER);
+            write_synced(&src.join("scarlet.db"), &old_db);
+            write_synced(&dst.join("scarlet.db"), &old_db);
             for dir in ["tmp", "skills"] { fs::create_dir_all(dst.join(dir)).unwrap(); }
             if differs.starts_with("skills") { write_synced(&src.join(differs), b"first version"); }
-            write_synced(&dst.join(differs), b"SQLite format 3\0changed since it was copied");
+            write_synced(&dst.join(differs), &new_db);
             let mut journal = read_move_journal(&paths.config_file).unwrap();
             journal.phase = phase.into();
             write_move_journal(&paths.config_file, &journal).unwrap();
@@ -2695,8 +2756,10 @@ mod tests {
             assert!(settle_library(&LibraryHold::take(&paths.config_file), &paths, &config).is_none());
             assert!(!move_journal_path(&paths.config_file).exists(), "{phase}, {differs}: every launch compares all the recordings again");
             assert_eq!(&paths.data_dir(), opened);
+            assert_eq!(fs::read(src.join("scarlet.db")).unwrap(), old_db);
+            assert_eq!(&fs::read(dst.join("scarlet.db")).unwrap(), if differs == "scarlet.db" { &new_db } else { &old_db });
             for dir in [&src, &dst] {
-                for file in ["scarlet.db", "projects/p/media/first.mp4", "projects/p/media/long.mp4"] { assert!(dir.join(file).is_file(), "{file}"); }
+                for file in ["projects/p/media/first.mp4", "projects/p/media/long.mp4"] { assert!(dir.join(file).is_file(), "{file}"); }
             }
         }
     }
@@ -2870,46 +2933,6 @@ mod tests {
     }
 
     #[test]
-    fn clears_move_journal_when_libraries_diverge_while_preserving_both_copies() {
-        use crate::config::{AppConfig, Paths};
-        let tmp = tempfile::tempdir().unwrap();
-        let config_file = tmp.path().join("desktop.json");
-        let library = LibraryHold::take(&config_file);
-        let src = tmp.path().join("old");
-        let dst = tmp.path().join("new");
-        let mut old_db = SQLITE_HEADER.to_vec();
-        old_db.extend_from_slice(b"before");
-        let mut new_db = SQLITE_HEADER.to_vec();
-        new_db.extend_from_slice(b"after!");
-        write_synced(&src.join("scarlet.db"), &old_db);
-        write_synced(&dst.join("scarlet.db"), &new_db);
-        fs::create_dir_all(dst.join("tmp")).unwrap();
-        fs::create_dir_all(dst.join("skills")).unwrap();
-
-        // Switched (`cleaning_source`) phase: destination database already changed -> keep original and clear journal.
-        write_move_journal(&config_file, &PendingLibraryMove {
-            source: src.clone(), destination: dst.clone(), is_default: false, phase: "cleaning_source".into(),
-        }).unwrap();
-        let paths_switched = Paths::new(config_file.clone(), src.clone(), dst.clone(), tmp.path().join("work"), tmp.path().join("logs"), None, tmp.path().to_path_buf());
-        let mut cfg_switched = AppConfig { data_dir: Some(dst.to_string_lossy().into_owned()), ..Default::default() };
-        assert!(resume_pending_library_move(&paths_switched, &mut cfg_switched, library.alone().unwrap()).is_none());
-        assert!(!move_journal_path(&config_file).exists());
-        assert_eq!(fs::read(src.join("scarlet.db")).unwrap(), old_db);
-        assert_eq!(fs::read(dst.join("scarlet.db")).unwrap(), new_db);
-
-        // Copying phase: differing file on destination -> keep both copies and clear journal.
-        write_move_journal(&config_file, &PendingLibraryMove {
-            source: src.clone(), destination: dst.clone(), is_default: false, phase: "copying".into(),
-        }).unwrap();
-        let paths_copying = Paths::new(config_file.clone(), src.clone(), src.clone(), tmp.path().join("work"), tmp.path().join("logs"), None, tmp.path().to_path_buf());
-        let mut cfg_copying = AppConfig { data_dir: Some(src.to_string_lossy().into_owned()), ..Default::default() };
-        assert!(resume_pending_library_move(&paths_copying, &mut cfg_copying, library.alone().unwrap()).is_none());
-        assert!(!move_journal_path(&config_file).exists());
-        assert_eq!(fs::read(src.join("scarlet.db")).unwrap(), old_db);
-        assert_eq!(fs::read(dst.join("scarlet.db")).unwrap(), new_db);
-    }
-
-    #[test]
     fn reports_whether_a_library_change_is_in_progress() {
         let tmp = tempfile::tempdir().unwrap();
         let (_, dst, paths, config) = half_made_move(tmp.path());
@@ -2929,5 +2952,51 @@ mod tests {
         assert!(is_changing_library(&second));
         drop(guard);
         assert!(!is_changing_library(&second));
+    }
+
+    #[test]
+    fn retry_try_lock_retries_interrupted_and_surfaces_other_errors() {
+        let mut calls = 0;
+        let ok = retry_try_lock(|| {
+            calls += 1;
+            if calls < 3 { Err(fs::TryLockError::Error(io::Error::from(io::ErrorKind::Interrupted))) } else { Ok(()) }
+        });
+        assert!(ok.is_ok() && calls == 3);
+        let blocked = retry_try_lock(|| Err(fs::TryLockError::WouldBlock));
+        assert!(matches!(blocked, Err(fs::TryLockError::WouldBlock)));
+        let failed = retry_try_lock(|| Err(fs::TryLockError::Error(io::Error::other("enospc"))));
+        assert!(matches!(failed, Err(fs::TryLockError::Error(_))));
+    }
+
+    #[test]
+    fn overlapping_library_move_never_writes_journal_and_resume_preserves_db() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config_file = tmp.path().join("desktop.json");
+        let src = tmp.path().join("library");
+        let nested = src.join("inside");
+        write_synced(&src.join("scarlet.db"), SQLITE_HEADER);
+        fs::create_dir_all(src.join("tmp")).unwrap();
+        fs::create_dir_all(src.join("skills")).unwrap();
+        fs::create_dir_all(&nested).unwrap();
+
+        for bad_dst in [&src, &nested] {
+            assert!(prepare_library_move_with_journal(&src, bad_dst, tmp.path(), Some((&config_file, false))).is_err());
+            assert!(!move_journal_path(&config_file).exists(), "wrote journal for overlapping target {}", bad_dst.display());
+        }
+
+        let library = LibraryHold::take(&config_file);
+        for (bad_dst, phase) in [(&src, "copying"), (&src, "cleaning_source"), (&nested, "copying")] {
+            write_move_journal(&config_file, &PendingLibraryMove {
+                source: src.clone(),
+                destination: bad_dst.clone(),
+                is_default: false,
+                phase: phase.into(),
+            }).unwrap();
+            let paths = Paths::new(config_file.clone(), src.clone(), src.clone(), tmp.path().join("work"), tmp.path().join("logs"), None, tmp.path().to_path_buf());
+            let mut config = AppConfig { data_dir: Some(src.to_string_lossy().into_owned()), ..Default::default() };
+            assert!(resume_pending_library_move(&paths, &mut config, library.alone().unwrap()).is_none());
+            assert!(!move_journal_path(&config_file).exists());
+            assert_eq!(fs::read(src.join("scarlet.db")).unwrap(), SQLITE_HEADER);
+        }
     }
 }

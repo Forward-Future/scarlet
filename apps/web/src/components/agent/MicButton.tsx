@@ -1,10 +1,12 @@
 import { useContext, useEffect, useLayoutEffect, useRef } from "react";
+import { DictationBar } from "./DictationBar";
 import { appLog } from "../../lib/appLog";
 import { clock } from "../../lib/format";
 import { PageCovered } from "../../lib/pageVisibility";
 import { releaseWarmMic, useRecorder, type RecorderResult, type StartRecorderStream } from "../../lib/recorder";
+import type { useSpeech } from "../../lib/speech";
 import { isComposing } from "../../lib/hotkeys";
-import { formatBinding, useShortcutsStore } from "../../stores/shortcuts";
+import { formatBinding, matchesBinding, useShortcutsStore } from "../../stores/shortcuts";
 import { useUiStore } from "../../stores/ui";
 import { Icon, Spinner } from "../ui/primitives";
 
@@ -13,20 +15,17 @@ const REVIEW_RECORDING = "Stop and review (Esc to discard)";
 /** Relative heights shaping the 8 subtle voice bars during recording (edges calmer than center). */
 const BAR_WEIGHTS = [0.42, 0.72, 1, 0.68, 0.88, 0.55, 0.78, 0.4];
 
-/**
- * Active voice actions Esc cancels/discards (opening the mic, recording, or transcribing). That press is
- * dictation's alone: it closes no card, clears no tag and leaves a queued request's words in the box.
- * So it is heard here first, by a listener in place before any the page adds later, and goes no further.
- */
-const discards = new Set<() => void>();
+// Handle Escape before workspace shortcuts so it never clears the draft or closes a card.
+const escapeHandlers = new Set<() => void>();
 if (typeof window !== "undefined") {
   window.addEventListener("keydown", e => {
-    if (e.key !== "Escape" || !discards.size || e.metaKey || e.ctrlKey || e.altKey || isComposing(e)) return;
+    if (e.key !== "Escape" || !escapeHandlers.size || e.metaKey || e.ctrlKey || e.altKey || isComposing(e)) return;
     e.preventDefault();
     e.stopImmediatePropagation();
+    if (e.repeat) return;
     // This Esc goes no further, so nothing after it hears or logs it: it is said here.
-    appLog("voice", "discard-key", { recordings: discards.size });
-    for (const discard of [...discards]) discard();
+    appLog("voice", "escape-key", { recordings: escapeHandlers.size });
+    for (const handle of [...escapeHandlers]) handle();
   }, true);
 }
 
@@ -35,6 +34,10 @@ export type MicActivityState = "idle" | "requesting" | "recording";
 export interface MicButtonProps {
   onResult: (r: RecorderResult) => void;
   onStart?(): void;
+  /** Only a prompt offers Send. Stop and releasing the hold key still mean review. */
+  prompt?: boolean;
+  onSend?(): void;
+  sending?: boolean;
   onRecording?(on: boolean): void;
   onState?(state: MicActivityState): void;
   onError?(message: string): void;
@@ -44,6 +47,7 @@ export interface MicButtonProps {
   onCancelTranscribe?(): void;
   /** Prefer local 16 kHz mono PCM WAV capture (skipping server FFmpeg conversion). */
   preferWav?: boolean;
+  localOnly?: boolean;
   startStream?: StartRecorderStream;
   disabled?: boolean;
   disabledReason?: string;
@@ -51,29 +55,34 @@ export interface MicButtonProps {
   label?: string;
 }
 
-/**
- * Mic toggle. Click toggles recording; holding the Hold-to-talk shortcut (uiStore.voiceHold)
- * records push-to-talk style when `followHold` is set. Shows a calm full-width bar with subtle
- * live voice bars, elapsed time, Discard, and a voice-reactive red stop button while recording,
- * or a clear Transcribing… status with Cancel while waiting on transcription. Esc discards or
- * cancels active dictation and does nothing else.
- */
+export function DictationRetry({ speech, onRetry }: { speech: ReturnType<typeof useSpeech>; onRetry(): void }) {
+  if (!speech.canRetry) return null;
+  return speech.signInRequired
+    ? <button type="button" className="simple-link composer-retry" disabled={speech.signingIn}
+        onClick={() => void speech.signInAgain()}>{speech.signingIn ? "Waiting for sign-in…" : "Sign in again"}</button>
+    : <button type="button" className="simple-link composer-retry" onClick={onRetry}>Retry</button>;
+}
+
 export function MicButton({
   onResult,
   onStart,
+  prompt,
+  onSend,
+  sending,
   onRecording,
   onState,
   onError,
   transcribing = false,
   onCancelTranscribe,
   preferWav = true,
+  localOnly,
   startStream,
   disabled,
   disabledReason,
   followHold = false,
   label = "Record a voice note",
 }: MicButtonProps) {
-  const rec = useRecorder(onResult, { preferWav, startStream });
+  const rec = useRecorder(onResult, { preferWav, startStream, localOnly });
   const preview = rec.streamUpdate?.type === "preview" ? rec.streamUpdate.text : "";
   const previewRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -92,7 +101,7 @@ export function MicButton({
   const { recording, readLevel } = rec;
   useEffect(() => {
     const el = button.current;
-    if (!recording || !el) return;
+    if (prompt || !recording || !el) return;
     const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
     let shown = 0, phase = 0;
     let frame = requestAnimationFrame(function draw() {
@@ -125,7 +134,7 @@ export function MicButton({
       frame = requestAnimationFrame(draw);
     });
     return () => { cancelAnimationFrame(frame); el.style.removeProperty("--voice"); };
-  }, [recording, readLevel]);
+  }, [prompt, recording, readLevel]);
 
   // From asking for the microphone until the recording stops, what is said is a message on its way.
   const live = rec.state === "requesting" || rec.state === "recording";
@@ -143,11 +152,12 @@ export function MicButton({
   const stop = rec.stop;
   useLayoutEffect(() => {
     if (!covered) return;
+    // A new hold can belong to the prompt on top of this page.
+    if (heldRef.current) useUiStore.getState().setVoiceHold(false);
     heldRef.current = false;
-    if (hold) useUiStore.getState().setVoiceHold(false);
     if (live) stop();
     else releaseWarmMic();
-  }, [covered, hold, live, stop]);
+  }, [covered, live, stop]);
 
   useEffect(() => {
     if (covered) return;
@@ -184,21 +194,21 @@ export function MicButton({
   const onCancelTranscribeRef = useRef(onCancelTranscribe);
   onCancelTranscribeRef.current = onCancelTranscribe;
 
-  // Esc while opening the mic, recording, or transcribing cancels/discards it and does nothing else.
+  // In the prompt, Escape stops for review. In notes it discards.
   useLayoutEffect(() => {
     if (covered || (!live && !(transcribing && onCancelTranscribeRef.current))) return;
     const cancelActive = () => {
       if (live) {
         heldRef.current = false;
         useUiStore.getState().setVoiceHold(false);
-        stop(true);
+        stop(!prompt || !recording);
       } else {
         onCancelTranscribeRef.current?.();
       }
     };
-    discards.add(cancelActive);
-    return () => { discards.delete(cancelActive); };
-  }, [covered, live, transcribing, stop]);
+    escapeHandlers.add(cancelActive);
+    return () => { escapeHandlers.delete(cancelActive); };
+  }, [covered, live, transcribing, stop, prompt, recording]);
 
   const discard = () => {
     heldRef.current = false;
@@ -211,6 +221,42 @@ export function MicButton({
   const isDisabled = disabled || unsupported;
   const holdSuffix = followHold && voiceHoldBinding ? ` (hold ${formatBinding(voiceHoldBinding)})` : "";
   const title = unsupported ? "Scarlet can’t record audio on this computer" : disabled ? disabledReason : rec.recording ? REVIEW_RECORDING : `${label}${holdSuffix}`;
+
+  const sendKey = useShortcutsStore(s => s.bindings.chatSend);
+  const sendVoice = () => {
+    if (!onSend || sending || covered) return;
+    onSend();
+    if (recording) {
+      heldRef.current = false;
+      useUiStore.getState().setVoiceHold(false);
+      stop();
+    }
+  };
+  useLayoutEffect(() => {
+    if (!prompt || covered || (!recording && !transcribing)) return;
+    // A held talk key can start away from the box. Leave other controls and dialogs alone.
+    const key = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || isComposing(e)) return;
+      const controls = e.target instanceof Element && e.target.matches(".mic-prompt");
+      const space = controls && recording && e.key === " " && !e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey;
+      if (!space && (!onSend || !matchesBinding(e, sendKey))) return;
+      if (!controls && e.target instanceof Element && e.target !== document.body && !e.target.matches(".composer-input textarea")) return;
+      if (document.querySelector('dialog[open], [role="dialog"], [role="menu"], [data-escape-owner]:not(#conversation-panel), [data-shortcut-overlay]')) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (e.repeat) return;
+      if (space) stop();
+      else sendVoice();
+    };
+    window.addEventListener("keydown", key, true);
+    return () => window.removeEventListener("keydown", key, true);
+  });
+  if (prompt && (live || transcribing)) {
+    return <DictationBar opening={rec.state === "requesting"} transcribing={transcribing} sending={sending}
+      readLevel={readLevel} showPreview={rec.showPreview} live={!!startStream} preview={preview} interrupted={rec.streamUpdate?.type === "interrupted"}
+      cancel={transcribing ? () => onCancelTranscribe?.() : discard} stop={() => stop()}
+      send={onSend ? sendVoice : undefined} shortcut={formatBinding(sendKey)} />;
+  }
 
   const previewLine = preview && <div ref={previewRef} className="mic-live-preview" aria-label="Live dictation preview">{preview}</div>;
 

@@ -213,6 +213,25 @@ describe("choosing a transcription provider", () => {
     expect(warm.mock.calls[0]?.[0].args).toEqual(serve.mock.lastCall![0].args);
   });
 
+  it("recovers when a Mac CPU fallback also dies by signal, without trying Metal again", async () => {
+    onMachine("darwin", "arm64");
+    const binary = join(dir, "whisper-cli");
+    const { ctx } = engine({ provider: "whispercpp" }, { whisperCli: binary });
+    const crash = new ffmpeg.FfmpegError("whisper-cli exited with code null", [], "");
+    vi.spyOn(whisperWorker, "transcribe").mockRejectedValue(crash);
+    const run = vi.spyOn(ffmpeg, "run").mockImplementation(async (_binary, args) => {
+      if (!args.includes("--no-gpu") || args[args.indexOf("-t") + 1] !== "1") throw crash;
+      const word = { text: " Hello", offsets: { from: 120, to: 550 } };
+      await writeFile(args[args.indexOf("-of") + 1] + ".json", JSON.stringify({ transcription: [{ ...word, tokens: [word] }] }));
+      return Buffer.alloc(0);
+    });
+    const result = await getTranscriptionProvider(ctx)!.transcribe({ path: window, tmpDir: dir, dialogueWindow: {} });
+    expect(result.segments[0]?.words).toEqual([{ text: "Hello", start: 0.12, end: 0.55 }]);
+    expect(run.mock.calls.map(([, args]) => args.includes("--no-gpu"))).toEqual([false, true, true]);
+    expect(run.mock.calls.every(([bin, args]) => bin === binary && args.includes("bundled-model.bin"))).toBe(true);
+    expect(getTranscriptionProvider(ctx)?.separateWhisperLane).toBe(false);
+  });
+
   it("tries CPU when a Metal allocation fails during model load, without switching permanently if both fail", async () => {
     onMachine("darwin", "x64");
     const binary = join(dir, "whisper-cli");

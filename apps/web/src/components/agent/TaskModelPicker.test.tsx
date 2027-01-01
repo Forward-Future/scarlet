@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { execFileSync } from "node:child_process";
-import { join } from "node:path";
+import { measureLayoutBinary } from "../../../test/measureLayout";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -191,7 +191,7 @@ it.runIf(process.platform === "darwin")("fits long effort labels on one line wit
       return fits;
     });
   })()`;
-  const output = execFileSync("xcrun", ["swift", join(import.meta.dirname, "../../../test/measureLayout.swift")], {
+  const output = execFileSync(measureLayoutBinary(), [], {
     input: JSON.stringify({ html, measure }), encoding: "utf8", timeout: 90_000,
   });
   expect(JSON.parse(output)).toEqual(efforts.map(() => true));

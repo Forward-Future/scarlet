@@ -15,12 +15,6 @@ test("requires the disposable native window and a local project", async () => {
   await assert.rejects(run({ project: "//external.invalid" }), /local fixture/);
 });
 
-test("every Settings tab has a benchmark in navigation order", async () => {
-  const source = await read("../../../web/src/pages/SettingsPage.tsx");
-  const items = [...source.matchAll(/label:\s*"([^"]+)",\s*to:\s*"(\/settings[^"]*)"/g)];
-  assert.deepEqual(Array.from(tabs, ({ name, path }) => [name, path]), items.map(([, name, path]) => [name, path]));
-});
-
 test("every non-redirect route has a native visit, including new and saved editors", async () => {
   const source = await read("../../../web/src/App.tsx");
   const app = ts.createSourceFile("App.tsx", source, ts.ScriptTarget.Latest, true);

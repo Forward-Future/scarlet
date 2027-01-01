@@ -69,11 +69,10 @@ it("holds dropped files and the project name through cancel and a failed install
   expect(button("Install and continue")).toBeDefined();
   expect(createProject).not.toHaveBeenCalled();
   await click("Cancel");
-  expect(desktop.ffmpegInstall).not.toHaveBeenCalled();
+  expect(desktop.ffmpegInstall).toHaveBeenCalledOnce();
   expect(container.querySelector<HTMLInputElement>("#np-name")?.value).toBe("Interview");
   expect(container.querySelectorAll(".new-project-files li")).toHaveLength(2);
   await click("Create project");
-  await click("Install and continue");
   expect(container.querySelector("dialog:last-of-type [role=alert]")?.textContent).toContain("Download interrupted.");
   expect(createProject).not.toHaveBeenCalled();
   expect(upload.importLocalFile).not.toHaveBeenCalled();
@@ -85,10 +84,11 @@ it("holds dropped files and the project name through cancel and a failed install
 });
 
 it("doesn’t require an installation to open an empty project", async () => {
+  vi.mocked(desktop.ffmpegInstall).mockReturnValueOnce(new Promise(() => {}));
   await showLibrary();
   await click("New project");
   await click("Create project");
-  expect(desktop.ffmpegInstall).not.toHaveBeenCalled();
+  expect(desktop.ffmpegInstall).toHaveBeenCalledOnce();
   expect(container.textContent).toBe("Workspace");
 });
 
@@ -101,16 +101,16 @@ it("waits for the first check before making a sample, even if its button was alr
   expect(createSampleProject).not.toHaveBeenCalled();
   await act(async () => checked(missing));
   expect(desktop.ffmpegStatus).toHaveBeenCalledOnce();
-  await click("Install and continue");
+  expect(desktop.ffmpegInstall).toHaveBeenCalledOnce();
   expect(createSampleProject).toHaveBeenCalledOnce();
   expect(container.textContent).toBe("Workspace");
 });
 
-it("holds existing-project imports during a shared installation, including on reopen, and respects cancellation", async () => {
+it("holds existing-project imports during a shared installation, including on reopen, without a prompt", async () => {
   let finish!: (status: FfmpegStatus) => void;
   vi.mocked(desktop.ffmpegInstall).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
   await showLibrary();
-  await click("Install FFmpeg");
+  expect(container.textContent).not.toContain("FFmpeg");
   let job!: Promise<void>;
   await act(async () => {
     job = enqueueImports(PRJ, files);
@@ -118,13 +118,10 @@ it("holds existing-project imports during a shared installation, including on re
   });
   expect(pendingImports(PRJ).map(i => i.source)).toEqual(files);
   expect(upload.importLocalFile).not.toHaveBeenCalled();
-  await click("Cancel");
-  await job;
-  expect(pendingImports(PRJ)).toEqual([]);
-  await act(async () => { job = enqueueImports(PRJ, [files[1]!]); });
+  expect(container.querySelector("dialog")).toBeNull();
   await act(async () => { finish(installed); await job; });
   expect(desktop.ffmpegInstall).toHaveBeenCalledOnce();
-  expect(vi.mocked(upload.importLocalFile).mock.calls.map(call => call[1])).toEqual([files[1]]);
+  expect(vi.mocked(upload.importLocalFile).mock.calls.map(call => call[1])).toEqual(files);
 });
 
 it("explains an incompatible FFmpeg on Linux and holds the import until a working version is found", async () => {

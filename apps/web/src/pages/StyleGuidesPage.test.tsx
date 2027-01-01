@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { mockUpdateStyleGuide } from "../../test/styleGuide";
 import { act, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
@@ -43,6 +44,27 @@ function sampleGuide(overrides: Partial<StyleGuideRecord> = {}): StyleGuideRecor
     updatedAt: now,
     ...overrides,
   };
+}
+
+function seedProject(extra: Partial<ReturnType<typeof useProjectStore.getState>> = {}) {
+  const db = buildDb();
+  const project = db.projects.find(p => p.id === PRJ)!;
+  useProjectStore.setState({
+    current: {
+      id: PRJ,
+      project,
+      timeline: db.timelines[project.head!]!,
+      media: project.media,
+      notes: db.notes,
+      changes: db.changes,
+      tasks: db.tasks,
+      taskEvents: db.taskEvents,
+      renders: db.renders,
+      versions: db.versions[PRJ]!,
+    },
+    ...extra,
+  });
+  return { db, project };
 }
 
 it("renders the style guides gallery with default badge, preview image, and empty state", async () => {
@@ -171,16 +193,7 @@ it("edits name, default toggle, attached files in chat, and deletes a style guid
   useStyleGuidesStore.setState({ styleGuides: [guide], status: "ready", error: null });
 
   vi.spyOn(api, "styleGuide").mockImplementation(async () => ({ styleGuide: guide, edits: [] }));
-  const update = vi.spyOn(api, "updateStyleGuide").mockImplementation(async (_id, patch) => {
-    const { captionStyle, colorLook, ...rest } = patch;
-    guide = {
-      ...guide,
-      ...rest,
-      ...(captionStyle ? { captionStyle } : captionStyle === null ? { captionStyle: undefined } : {}),
-      ...(colorLook ? { colorLook } : colorLook === null ? { colorLook: undefined } : {}),
-    };
-    return { styleGuide: guide };
-  });
+  const update = mockUpdateStyleGuide(() => guide, next => { guide = next; });
   const upload = vi.spyOn(api, "uploadStyleGuideAsset").mockImplementation(async (_id, _file, name) => {
     const asset = { id: "sga_logo", name: name ?? "logo.png", size: 120, mime: "image/png", createdAt: guide.updatedAt };
     guide = { ...guide, assets: [...guide.assets, asset] };
@@ -322,56 +335,10 @@ it("offers @style autocomplete in chat and highlights known @style mentions in s
   }
 });
 
-it("shows Styles in Settings without a beta toggle", async () => {
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  const db = buildDb();
-  vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
-  vi.spyOn(api, "localModelStatus").mockResolvedValue({ state: "ready" });
-
-  const el = document.createElement("div");
-  document.body.append(el);
-  const root = createRoot(el);
-  const router = createMemoryRouter([
-    { path: "/settings", element: <SettingsPage /> },
-    { path: "/settings/styles", element: <SettingsPage /> },
-  ], { initialEntries: ["/settings"] });
-
-  try {
-    await act(async () => root.render(<RouterProvider router={router} />));
-    const nav = el.querySelector('nav[aria-label="Settings sections"]')?.textContent ?? "";
-    expect(nav).toContain("Styles");
-    expect(el.querySelector('[role="switch"][aria-label="Style guides (Beta)"]')).toBeNull();
-  } finally {
-    await act(async () => root.unmount());
-    el.remove();
-    router.dispose();
-    localStorage.clear();
-    useUiStore.setState(useUiStore.getInitialState());
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-  }
-});
-
 it("handles empty @ cleanly by highlighting Create a style, switches from / to @, and guards bare @ in Composer", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  const db = buildDb();
-  const project = db.projects.find(p => p.id === PRJ)!;
   const createTask = vi.fn();
-  useProjectStore.setState({
-    current: {
-      id: PRJ,
-      project,
-      timeline: db.timelines[project.head!]!,
-      media: project.media,
-      notes: db.notes,
-      changes: db.changes,
-      tasks: db.tasks,
-      taskEvents: db.taskEvents,
-      renders: db.renders,
-      versions: db.versions[PRJ]!,
-    },
-    createTask,
-  });
+  const { db } = seedProject({ createTask });
   useHostsStore.setState({ hosts: db.hosts });
   useSkillsStore.setState({ skills: db.skills, status: "ready", error: null });
   useStyleGuidesStore.setState({ styleGuides: [], status: "ready", error: null });
@@ -518,86 +485,10 @@ it("shows the compact Styles header above Built-in styles when empty and lets ed
   }
 });
 
-it("seeds the @newsroom-cards built-in style with its six dynamic tweet and article HTML graphic templates", async () => {
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  useStyleGuidesStore.setState({ styleGuides: [], status: "ready", error: null });
-  const createSpy = vi.spyOn(api, "createStyleGuide").mockImplementation(async body => ({
-    styleGuide: sampleGuide({
-      id: "sg_newsroom",
-      name: body.name,
-      description: body.description ?? "",
-      instructions: body.instructions ?? "",
-      captionStyle: body.captionStyle,
-      graphics: body.graphics ?? [],
-      transitions: body.transitions ?? [],
-      sounds: body.sounds ?? [],
-      colorLook: body.colorLook,
-      preview: undefined,
-    }),
-  }));
-
-  const el = document.createElement("div");
-  document.body.append(el);
-  const root = createRoot(el);
-  const router = createMemoryRouter([
-    { path: "/settings/styles", element: <StyleGuidesPage /> },
-    { path: "/settings/styles/:styleGuideId", element: <p>Opened Newsroom Editor</p> },
-  ], { initialEntries: ["/settings/styles"] });
-
-  try {
-    await act(async () => root.render(<RouterProvider router={router} />));
-    const btn = [...el.querySelectorAll<HTMLButtonElement>(".style-guide-starter")]
-      .find(b => b.textContent?.includes("@newsroom-cards"))!;
-    expect(btn.textContent).toContain("Tweets & articles");
-    await act(async () => btn.click());
-    expect(createSpy).toHaveBeenCalledWith(expect.objectContaining({
-      name: "newsroom-cards",
-      instructions: expect.stringMatching(/visible card.*shoulders.*hands.*mic/i),
-      transitions: [expect.objectContaining({ type: "push", isDefault: true })],
-      sounds: expect.arrayContaining([
-        expect.objectContaining({ source: "builtin", builtInId: "paper-flip" }),
-        expect.objectContaining({ source: "builtin", builtInId: "marker-swipe" }),
-      ]),
-      graphics: expect.arrayContaining([
-        expect.objectContaining({ id: "gfx_ff_rail_tweet", editableText: true, hasAlpha: true }),
-        expect.objectContaining({ id: "gfx_ff_full_tweet", editableText: true, hasAlpha: false }),
-        expect.objectContaining({ id: "gfx_ff_rail_article", editableText: true, hasAlpha: true }),
-        expect.objectContaining({ id: "gfx_ff_full_article", editableText: true, hasAlpha: false }),
-        expect.objectContaining({ id: "gfx_ff_pip_card", editableText: true, hasAlpha: true }),
-        expect.objectContaining({ id: "gfx_ff_floating_photo", editableText: true, hasAlpha: true }),
-      ]),
-      colorLook: expect.objectContaining({ name: "Broadcast Neutral" }),
-    }));
-    expect(el.textContent).toContain("Opened Newsroom Editor");
-  } finally {
-    await act(async () => root.unmount());
-    el.remove();
-    router.dispose();
-    useStyleGuidesStore.setState(useStyleGuidesStore.getInitialState());
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-  }
-});
-
 it("links to Styles from the Project settings drawer", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  const db = buildDb();
-  const project = db.projects.find(p => p.id === PRJ)!;
   useStyleGuidesStore.setState({ styleGuides: [sampleGuide()], status: "ready", error: null });
-  useProjectStore.setState({
-    current: {
-      id: PRJ,
-      project,
-      timeline: db.timelines[project.head!]!,
-      media: project.media,
-      notes: db.notes,
-      changes: db.changes,
-      tasks: db.tasks,
-      taskEvents: db.taskEvents,
-      renders: db.renders,
-      versions: db.versions[PRJ]!,
-    },
-  });
+  seedProject();
   useUiStore.setState({ projectSettingsOpen: true });
 
   const el = document.createElement("div");

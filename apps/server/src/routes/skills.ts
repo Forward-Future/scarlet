@@ -1,8 +1,9 @@
 import { Hono, type Context } from "hono";
 import { z } from "zod/v3";
-import { AgentId, ApproveLearningRequest, ClarifyLearningRequest, EditSkillRequest, ReviseLearningRequest, SettleSkillConflictRequest, SkillTextEditRequest, SkillSlug, SuggestLearningRequest, TaskSkillDraft, UpdateSkillRequest, UpsertSkillRequest, keepEndings, savedLearningIds, skillEditTarget, skillTaskTarget, type Learning, type Skill } from "@scarlet/shared";
+import { AgentId, ApproveLearningRequest, ClarifyLearningRequest, EditSkillRequest, LIBRARY_PROJECT_ID, ReviseLearningRequest, SettleSkillConflictRequest, SkillTextEditRequest, SkillSlug, SuggestLearningRequest, TaskSkillDraft, UpdateSkillRequest, UpsertSkillRequest, keepEndings, savedLearningIds, skillEditTarget, skillTaskTarget, type Learning, type Skill } from "@scarlet/shared";
 import type { AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
+import { checkedSkillWrite } from "../services/skillChecks.js";
 import { editSkillText, requireVersion } from "../services/skillTextEdits.js";
 import { requestAttempt, requireActiveAttempt } from "../services/taskAttempt.js";
 import { conflict, forbidden, notFound } from "../errors.js";
@@ -39,37 +40,38 @@ export function skillRoutes(ctx: Ctx) {
 
   r.get("/skills/:skillId", (c) => {
     const skill = requireSkill(c.req.param("skillId"));
-    return c.json({ skill, versions: skillHistory(ctx, skill.id), edits: skillEdits(ctx, skill.id) });
+    const edits = skillEdits(ctx, skill.id);
+    return c.json({ skill, versions: skillHistory(ctx, skill.id, edits), edits });
   });
 
   r.put("/skills/:skillId", async (c) => {
     requireSkill(c.req.param("skillId"));
     const { baseVersion, ...body } = await jsonBody(c, UpdateSkillRequest);
     // Reread after the body arrives: an overlapping save would otherwise be overwritten and reuse its version number.
-    const skill = ctx.db.transaction(() => {
+    const skill = await checkedSkillWrite(ctx, () => {
       const current = requireSkill(c.req.param("skillId"));
       const content = body.content && keepEndings(current.content, body.content);
       // A save sent again after its answer was lost finds its own text there.
       if (content !== undefined && content !== current.content) requireVersion(current, baseVersion);
-      return updateSkill(ctx, c.var.user, current, { ...body, content });
-    }, "immediate")();
+      return { skill: current, content: content ?? current.content, save: () => updateSkill(ctx, c.var.user, current, { ...body, content }) };
+    });
     return c.json({ skill });
   });
 
   r.patch("/skills/:skillId", async (c) => {
     const body = await jsonBody(c, SkillTextEditRequest);
     // Match and save within the same write transaction, including when no base version was supplied.
-    const skill = ctx.db.transaction(() => {
+    const skill = await checkedSkillWrite(ctx, () => {
       const current = requireSkill(c.req.param("skillId"));
       const content = editSkillText(current, body);
-      return content === current.content ? current : updateSkill(ctx, c.var.user, current, { content });
-    }, "immediate")();
+      return { skill: current, content, save: () => content === current.content ? current : updateSkill(ctx, c.var.user, current, { content }) };
+    });
     return c.json({ skill });
   });
 
   r.post("/skills/:skillId/conflict", async (c) => {
     const body = await jsonBody(c, SettleSkillConflictRequest);
-    return c.json({ skill: ctx.db.transaction(() => settleConflict(ctx, c.var.user, requireSkill(c.req.param("skillId")), body), "immediate")() });
+    return c.json({ skill: await checkedSkillWrite(ctx, () => settleConflict(ctx, c.var.user, requireSkill(c.req.param("skillId")), body)) });
   });
 
   r.delete("/skills/:skillId", (c) => {
@@ -78,8 +80,7 @@ export function skillRoutes(ctx: Ctx) {
     return c.json({});
   });
 
-  // The editor describes a change and an agent rewrites the skill. Agent runs belong to a project, so this one
-  // borrows the project worked on last. It reads and changes nothing there, and stays out of its conversation and queue.
+  // The editor describes a change and a model rewrites the skill. Runs under the library scope so it needs no local project.
   r.post("/skills/:skillId/edit", async (c) => {
     const body = await jsonBody(c, EditSkillRequest);
     const user = c.var.user;
@@ -87,10 +88,8 @@ export function skillRoutes(ctx: Ctx) {
       const skill = requireSkill(c.req.param("skillId"));
       const running = latestSkillEdit(ctx, skill.id);
       if (running && !FINISHED_TASK.has(running.state)) throw conflict("skill_edit_running", "Scarlet is already revising this skill");
-      const home = ctx.db.prepare("SELECT id FROM projects WHERE deleted_at IS NULL ORDER BY updated_at DESC LIMIT 1").get() as { id: string } | undefined;
-      if (!home) throw conflict("no_project", "Create a project first. Scarlet runs its requests from one.");
       const task = createTask(ctx, {
-        projectId: home.id,
+        projectId: LIBRARY_PROJECT_ID,
         kind: "skill_edit",
         agent: body.agent ?? ctx.settings().defaultAgent,
         model: body.model,
@@ -133,12 +132,12 @@ export function skillRoutes(ctx: Ctx) {
   r.post("/projects/:id/tasks/:taskId/skill-edit", async (c) => {
     const body = await jsonBody(c, TaskSkillDraft.extend(editTarget).strict());
     const projectId = c.req.param("id");
-    const skill = ctx.db.transaction(() => {
+    const skill = await checkedSkillWrite(ctx, () => {
       const { task, skill } = requireEdit(c, body);
       // The model supplies prose. Scarlet owns the name, the rest of the header and the version history.
       const content = keepEndings(skill.content, reviseSkillContent(skill, body));
       // A lost response may be sent again.
-      if (task.resultSkillId && skill.content === content) return skill;
+      if (task.resultSkillId && skill.content === content) return { skill, content, save: () => skill };
       let carried: string[] | undefined;
       const rules = savedLearningIds(task);
       if (rules.length) {
@@ -149,11 +148,13 @@ export function skillRoutes(ctx: Ctx) {
         // A save of several rules says which it carried. The rest go back to the editor when it ends.
         if (rules.length > 1) carried = saving.map(l => l.id);
       }
-      const saved = updateSkill(ctx, c.var.user, skill, { description: body.description, content },
-        { author: { type: "agent", id: task.agent, name: task.agent, model: task.model } });
-      saveTask(ctx, { ...task, resultSkillId: saved.id, ...(carried && { resultLearningIds: carried }) });
-      return saved;
-    }, "immediate")();
+      return { skill, content, save: () => {
+        const saved = updateSkill(ctx, c.var.user, skill, { description: body.description, content },
+          { author: { type: "agent", id: task.agent, name: task.agent, model: task.model } });
+        saveTask(ctx, { ...task, resultSkillId: saved.id, ...(carried && { resultLearningIds: carried }) });
+        return saved;
+      } };
+    });
     return c.json({ skill });
   });
 

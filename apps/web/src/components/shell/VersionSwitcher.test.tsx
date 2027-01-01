@@ -30,6 +30,30 @@ async function click(target: Element) {
   });
 }
 
+function seedProject(
+  db: ReturnType<typeof buildDb>,
+  overrides: Partial<NonNullable<ReturnType<typeof useProjectStore.getState>["current"]>> = {},
+) {
+  const baseProject = db.projects[0]!;
+  const mainSettings: typeof baseProject.settings = { ...baseProject.settings, aspect: "16:9", width: 1920, height: 1080 };
+  useProjectStore.setState({
+    current: {
+      id: baseProject.id,
+      project: { ...baseProject, branch: "main", settings: mainSettings },
+      timeline: db.timelines[baseProject.head!]!,
+      media: baseProject.media,
+      changes: db.changes,
+      notes: db.notes,
+      renders: db.renders,
+      tasks: db.tasks,
+      taskEvents: db.taskEvents,
+      versions: db.versions[baseProject.id]!,
+      branches: [{ name: "main", head: baseProject.head, settings: mainSettings }],
+      ...overrides,
+    },
+  });
+}
+
 it("creates a 9:16 version with Enter, switches back, renames, and deletes cleanly", async () => {
   const db = buildDb();
   const baseProject = db.projects[0]!;
@@ -61,21 +85,7 @@ it("creates a 9:16 version with Enter, switches back, renames, and deletes clean
   });
   vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
 
-  useProjectStore.setState({
-    current: {
-      id: baseProject.id,
-      project: { ...baseProject, branch: "main", settings: mainSettings },
-      timeline: db.timelines[baseProject.head!]!,
-      media: baseProject.media,
-      changes: db.changes,
-      notes: db.notes,
-      renders: db.renders,
-      tasks: db.tasks,
-      taskEvents: db.taskEvents,
-      versions: db.versions[baseProject.id]!,
-      branches: branchesState,
-    },
-  });
+  seedProject(db, { branches: branchesState });
 
   await act(async () => { root.render(<VersionSwitcher />); });
   // Always visible on Main by default now that Video versions graduated out of Alpha.
@@ -150,21 +160,7 @@ it("shows other active mixes before opening the menu and clears both indicators 
   const waiting = { ...template, id: "t_main_waiting", kind: "edit" as const, state: "waiting_for_user" as const,
     context: { ...template.context, branch: "main" } };
 
-  useProjectStore.setState({
-    current: {
-      id: baseProject.id,
-      project: { ...baseProject, branch: "main", settings: mainSettings },
-      timeline: db.timelines[baseProject.head!]!,
-      media: baseProject.media,
-      changes: db.changes,
-      notes: db.notes,
-      renders: db.renders,
-      tasks: [working, waiting],
-      taskEvents: db.taskEvents,
-      versions: db.versions[baseProject.id]!,
-      branches: branchesState,
-    },
-  });
+  seedProject(db, { tasks: [working, waiting], branches: branchesState });
   await act(async () => { root.render(<VersionSwitcher />); });
   const pill = el.querySelector<HTMLButtonElement>(".version-pill")!;
   expect(pill.querySelector(".req-mark[data-state=working]")).not.toBeNull();
@@ -233,21 +229,7 @@ it("explains what a mix is from the ? icon next to Mixes in the dropdown", async
   const branchesState = [{ name: "main", head: baseProject.head, settings: mainSettings }];
   vi.spyOn(api, "branches").mockResolvedValue({ branches: branchesState });
 
-  useProjectStore.setState({
-    current: {
-      id: baseProject.id,
-      project: { ...baseProject, branch: "main", settings: mainSettings },
-      timeline: db.timelines[baseProject.head!]!,
-      media: baseProject.media,
-      changes: db.changes,
-      notes: db.notes,
-      renders: db.renders,
-      tasks: [],
-      taskEvents: {},
-      versions: db.versions[baseProject.id]!,
-      branches: branchesState,
-    },
-  });
+  seedProject(db, { tasks: [], taskEvents: {}, branches: branchesState });
 
   await act(async () => { root.render(<VersionSwitcher />); });
   await click(el.querySelector(".version-pill")!);
@@ -341,21 +323,7 @@ it("updates the version list live on branches.updated without switching away fro
   const initialBranches = [{ name: "main", head: baseProject.head, settings: mainSettings }];
   vi.spyOn(api, "branches").mockResolvedValue({ branches: initialBranches });
 
-  useProjectStore.setState({
-    current: {
-      id: baseProject.id,
-      project: { ...baseProject, branch: "main", settings: mainSettings },
-      timeline: db.timelines[baseProject.head!]!,
-      media: baseProject.media,
-      changes: db.changes,
-      notes: db.notes,
-      renders: db.renders,
-      tasks: [],
-      taskEvents: {},
-      versions: db.versions[baseProject.id]!,
-      branches: initialBranches,
-    },
-  });
+  seedProject(db, { tasks: [], taskEvents: {}, branches: initialBranches });
 
   await act(async () => { root.render(<VersionSwitcher />); });
   await click(el.querySelector(".version-pill")!);

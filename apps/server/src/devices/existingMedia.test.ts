@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { createProject } from "@scarlet/timeline";
@@ -324,4 +324,76 @@ it("never lets an enabled parent folder override the library control-file denyli
   }, "ready");
   const { size, quickHash } = await quickFingerprint(tokenFile);
   expect(await findLocalMatches(ctx, [{ size, quickHash, sha256: sha256Of(bytes) }])).toEqual([{ status: "missing" }]);
+});
+
+it("detects grown, shrunk, and changed files and preserves abort reasons without beforeChunk", async () => {
+  const { ctx } = workspace;
+
+  const empty = join(sandbox, "empty.mp4");
+  writeFileSync(empty, "");
+  const emptyFp = await inspectLocalFile(ctx, empty);
+  expect(await computeLocalSha256(ctx, empty, emptyFp)).toBe(sha256Of(Buffer.alloc(0)));
+
+  // Small file: grown, shrunk (including to 0), and same-size timestamp change.
+  const small = join(sandbox, "small.mp4");
+  writeFileSync(small, "abcdef");
+  const smallGrew = await inspectLocalFile(ctx, small);
+  appendFileSync(small, "ghij");
+  await expect(computeLocalSha256(ctx, small, smallGrew)).rejects.toMatchObject({ code: "file_changed" });
+  expect(readCachedFingerprint(ctx, smallGrew.realPath, smallGrew)?.sha256).toBeUndefined();
+
+  const smallShrunk = await inspectLocalFile(ctx, small);
+  truncateSync(small, 0);
+  await expect(computeLocalSha256(ctx, small, smallShrunk)).rejects.toMatchObject({ code: "file_changed" });
+  expect(readCachedFingerprint(ctx, smallShrunk.realPath, smallShrunk)?.sha256).toBeUndefined();
+
+  writeFileSync(small, "123456");
+  const smallChanged = await inspectLocalFile(ctx, small);
+  const later = new Date(smallChanged.mtimeMs + 5_000);
+  utimesSync(small, later, later);
+  await expect(computeLocalSha256(ctx, small, smallChanged)).rejects.toMatchObject({ code: "file_changed" });
+  expect(readCachedFingerprint(ctx, smallChanged.realPath, smallChanged)?.sha256).toBeUndefined();
+
+  // Large sparse file (>= 64 MiB): worker path hashes exact size and catches growth and shrinkage.
+  const large = join(sandbox, "large.mp4");
+  const baseSize = 64 * 1024 * 1024 + 123;
+  writeFileSync(large, "");
+  truncateSync(large, baseSize);
+  const zeroHash = createHash("sha256");
+  const zeroBlock = Buffer.alloc(4 * 1024 * 1024);
+  for (let left = baseSize; left > 0; left -= zeroBlock.length) zeroHash.update(zeroBlock.subarray(0, Math.min(left, zeroBlock.length)));
+  const largeFp = await inspectLocalFile(ctx, large);
+  expect(await computeLocalSha256(ctx, large, largeFp)).toBe(zeroHash.digest("hex"));
+
+  truncateSync(large, 64 * 1024 * 1024);
+  const largeGrew = await inspectLocalFile(ctx, large);
+  truncateSync(large, 128 * 1024 * 1024);
+  await expect(computeLocalSha256(ctx, large, largeGrew)).rejects.toMatchObject({ code: "file_changed" });
+  expect(readCachedFingerprint(ctx, largeGrew.realPath, largeGrew)?.sha256).toBeUndefined();
+
+  truncateSync(large, baseSize);
+  const largeShrunk = await inspectLocalFile(ctx, large);
+  truncateSync(large, baseSize - 1);
+  await expect(computeLocalSha256(ctx, large, largeShrunk)).rejects.toMatchObject({ code: "file_changed" });
+  expect(readCachedFingerprint(ctx, largeShrunk.realPath, largeShrunk)?.sha256).toBeUndefined();
+
+  // Custom signal.reason wins over file_changed when aborted, including mid-read on a large file.
+  const reason = new Error("caller aborted");
+  truncateSync(large, 128 * 1024 * 1024);
+  const pre = new AbortController();
+  pre.abort(reason);
+  await expect(computeLocalSha256(ctx, large, largeGrew, { signal: pre.signal })).rejects.toBe(reason);
+
+  const huge = join(sandbox, "huge.mp4");
+  writeFileSync(huge, "");
+  truncateSync(huge, 2 * 1024 ** 3);
+  const hugeFp = await inspectLocalFile(ctx, huge);
+  const mid = new AbortController();
+  const timer = setTimeout(() => mid.abort(reason), 20);
+  try {
+    await expect(computeLocalSha256(ctx, huge, hugeFp, { signal: mid.signal })).rejects.toBe(reason);
+  } finally {
+    clearTimeout(timer);
+  }
+  expect(readCachedFingerprint(ctx, hugeFp.realPath, hugeFp)?.sha256).toBeUndefined();
 });

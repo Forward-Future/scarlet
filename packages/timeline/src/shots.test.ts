@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 import { emptyTimeline, makeMediaClip, makeTrack } from "./builders.js";
 import type { MediaAsset } from "./mediaSchema.js";
 import { applyOps } from "./ops.js";
-import { describeShot, drawnPageAt, faceOff, faceStretches, placeShot, readShot, renewShot, SavedShot, usualFace, type PageAsk, type PlaceShotOptions, type ShotBox } from "./shots.js";
+import { describeShot, drawnPageAt, faceOff, faceStretches, otherShape, placeShot, readShot, renewShot, SavedShot, usualFace, type PageAsk, type PlaceShotOptions, type ShotBox } from "./shots.js";
 import { clipEnd } from "./time.js";
-import type { MediaClip, Timeline } from "./timelineSchema.js";
+import { Transform, type MediaClip, type Timeline } from "./timelineSchema.js";
 
 const canvas = { width: 1920, height: 1080, fps: 30 };
 const asset = (id: string, extra: Partial<MediaAsset> = {}) => ({ id, name: `${id}.mov`, kind: "video", file: `${id}.mov`, duration: 600, width: 1920, height: 1080, hasAudio: true, ...extra }) as MediaAsset;
@@ -284,6 +284,33 @@ describe("laying a shot", () => {
     expect(() => place(tl, 30, 40, { camera: undefined, screen: undefined })).toThrow(/Say which recording is the camera/);
     tl.tracks.push({ ...makeTrack("video", "Extra", "t_extra"), clips: [clip("x1", "page", 33, 36, { sourceIn: 0, sourceOut: 3 })] });
     expect(place(tl, 30, 40).alsoOver).toEqual([{ clipId: "x1", mediaId: "page", from: 33, to: 36 }]);
+  });
+});
+
+describe("a shot laid in a video of another shape", () => {
+  const wide = { width: 1920, height: 1080, fps: 30 }, tall = { width: 1080, height: 1920, fps: 30 };
+  const files = [{ id: "cam", kind: "video", name: "cam", path: "c", duration: 100, width: 1920, height: 1080 }] as unknown as MediaAsset[];
+  const filmed = (scale: number): Timeline => ({ ...emptyTimeline("prj"), tracks: [{ ...makeTrack("video", "V1", "v1"), clips: [makeMediaClip("cam", 0, 30, 0, { id: "a", transform: Transform.parse({ scale }) })] }] });
+  const look = { id: "shot_close", name: "Me up close", canvas: wide, layers: readShot(filmed(1.25), files, { from: 5, to: 15, canvas: wide, camera: "cam" }).layers };
+  const laid = (canvas: typeof wide, scale = 1) => placeShot(filmed(scale), files, look, { from: 5, to: 10, canvas, camera: "cam" });
+
+  it("says so, with where the recording shows here beside where the shot has it", () => {
+    const { reshaped } = laid(tall, 3.17);
+    expect(reshaped).toMatchObject({ saved: "16:9", here: "9:16", recordings: [{ saved: [0, 0, 1, 1] }] });
+    const [left, top, right, bottom] = reshaped!.recordings[0]!.here;
+    expect([left, right]).toEqual([0, 1]);
+    expect(top).toBeCloseTo(0.302, 2);
+    expect(bottom).toBeCloseTo(0.698, 2);
+  });
+
+  it("says nothing in the same shape at another size, or for a shot that doesn't say its own", () => {
+    expect(laid({ width: 3840, height: 2160, fps: 30 }).reshaped).toBeUndefined();
+    const { canvas: _, ...unsaid } = look;
+    expect(placeShot(filmed(1), files, unsaid, { from: 5, to: 10, canvas: tall, camera: "cam" }).reshaped).toBeUndefined();
+  });
+
+  it("names a shape that has no name by its ratio", () => {
+    expect(otherShape(wide, { width: 2560, height: 1080 })).toEqual({ saved: "16:9", here: "2.37:1" });
   });
 });
 

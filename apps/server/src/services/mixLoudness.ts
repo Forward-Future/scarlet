@@ -18,7 +18,8 @@ export function mixReader(ctx: Ctx) {
     const { fps, sampleRate, audioChannels } = project.settings;
     const duration = snapToFrame(timelineDuration(timeline), fps);
     const from = snapToFrame(range.from ?? 0, fps), to = snapToFrame(range.to ?? duration, fps);
-    if (from < 0 || to <= from || to > duration) throw badRequest("bad_range", "Choose at least one frame within the video.");
+    if (from < 0 || to <= from || from >= duration) throw badRequest("bad_range", `Choose at least one frame within the video (0–${duration.toFixed(3)} s).`);
+    if (to > duration) throw badRequest("bad_range", `End time ${to.toFixed(3)} s is past the end of the video (${duration.toFixed(3)} s).`);
     const media = new Map(project.media.map(asset => [asset.id, asset]));
     const sources = new Set<string>();
     for (const track of timeline.tracks) if (!track.muted) {

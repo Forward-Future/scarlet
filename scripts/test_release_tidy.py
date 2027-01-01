@@ -86,6 +86,52 @@ class TidyTests(unittest.TestCase):
         self.assertTrue(record.exists())
         self.assertIn("drive away   /Volumes/scarlet-tidy-test/away", (self.root / "scarlet-kept.txt").read_text())
 
+    def test_prune_caches_clears_only_stale_idle_kept_worktree_caches(self):
+        old_time = time.time() - 2 * 86400
+        recent_time = time.time() - 3600
+
+        def add_caches(copy, stamp):
+            for rel in ("node_modules/pkg/index.js", "apps/server/node_modules/x.js", "apps/desktop/src-tauri/target/debug/bin"):
+                path = copy / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("cached")
+            for rel in ("node_modules", "apps/desktop/src-tauri/target"):
+                os.utime(copy / rel, (stamp, stamp))
+            records = self.repo / ".git/worktrees" / copy.name
+            for path in (records / "HEAD", records / "index", copy):
+                os.utime(path, (stamp, stamp))
+
+        edited, _ = self.copy("edited", unsaved="keep me")
+        add_caches(edited, old_time)
+        fresh, _ = self.copy("fresh", unsaved="keep me too")
+        add_caches(fresh, recent_time)
+        busy, _ = self.copy("busy", unsaved="active")
+        add_caches(busy, old_time)
+
+        holder = subprocess.Popen(["sleep", "30"], cwd=busy)
+        try:
+            # Default run does not remove caches from kept worktrees.
+            self.tidy()
+            self.assertTrue((edited / "node_modules").exists())
+
+            # Dry run reports what would be pruned without deleting it.
+            dry = self.tidy("--dry-run", "--prune-caches")
+            self.assertIn(f"would prune {edited / 'node_modules'}", dry)
+            self.assertTrue((edited / "node_modules").exists())
+
+            # Real prune drops caches only on the stale, idle worktree and keeps its unsaved work.
+            out = self.tidy("--prune-caches")
+            self.assertIn("caches pruned: 3", out)
+            self.assertFalse((edited / "node_modules").exists())
+            self.assertFalse((edited / "apps/server/node_modules").exists())
+            self.assertFalse((edited / "apps/desktop/src-tauri/target").exists())
+            self.assertEqual((edited / "notes.txt").read_text(), "keep me")
+            self.assertTrue((fresh / "node_modules").exists())
+            self.assertTrue((busy / "node_modules").exists())
+        finally:
+            holder.terminate()
+            holder.wait(timeout=5)
+
 
 if __name__ == "__main__":
     unittest.main()

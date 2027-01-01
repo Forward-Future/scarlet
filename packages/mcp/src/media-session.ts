@@ -75,6 +75,49 @@ const SAME_PICTURE = 0.05;
 /** The most words and gaps the engine reads in one other-input request (`/media/:id/other-input`). */
 const OTHER_INPUT_WORDS = 5000, OTHER_INPUT_GAPS = 2000;
 
+const ENVELOPE_CHUNK = 10_000;
+const ENVELOPE_CONCURRENCY = 4;
+
+/**
+ * Read a full peak envelope in 10,000-sample chunks. Kept at 10,000 rather than the route's 20,000 cap because
+ * `waveformFromCache` computes `Math.floor(t0 * pps)` / `Math.ceil(t1 * pps)` over `from + i * 0.02`, so merging
+ * two 10,000-sample slices into 20,000 shifts IEEE-754 rounding and changes individual peaks.
+ * Chunk 0 runs first so a cold waveform triggers one 404/prepare before the rest fan out with bounded concurrency.
+ */
+export async function readWaveformEnvelope(
+  mediaId: string,
+  count: number,
+  sampleRate: number,
+  readPrepared: MediaSession["readPrepared"],
+  fetchPeaks: (from: number, to: number, points: number) => ReturnType<ScarletClient["waveformPeaks"]>,
+  shortHint: string,
+): Promise<Float64Array> {
+  if (!(count > 0)) return new Float64Array();
+  const values = new Float64Array(count);
+  const readChunk = async (start: number, end: number) => {
+    const wave = await readPrepared(mediaId, "waveform", () => fetchPeaks(start / sampleRate, end / sampleRate, end - start));
+    if (wave.peaks.length !== end - start) {
+      throw new Error(`The waveform of ${mediaId} covered ${wave.peaks.length} of ${end - start} samples from ${(start / sampleRate).toFixed(1)} s. ${shortHint}`);
+    }
+    return wave.peaks;
+  };
+  const firstEnd = Math.min(ENVELOPE_CHUNK, count);
+  values.set(await readChunk(0, firstEnd), 0);
+  if (firstEnd >= count) return values;
+  const rest: Array<[number, number]> = [];
+  for (let start = firstEnd; start < count; start += ENVELOPE_CHUNK) {
+    rest.push([start, Math.min(start + ENVELOPE_CHUNK, count)]);
+  }
+  const lanes = new Lanes(ENVELOPE_CONCURRENCY);
+  const settled = await Promise.allSettled(rest.map(([start, end]) => lanes.run(() => 0, () => readChunk(start, end))));
+  for (let i = 0; i < settled.length; i++) {
+    const outcome = settled[i]!;
+    if (outcome.status === "rejected") throw outcome.reason;
+    values.set(outcome.value, rest[i]![0]);
+  }
+  return values;
+}
+
 export const EDGES_IN_SOUND = "Nothing was saved. Move each edge to a clean second given (source seconds), or onto quiet dialogue_check_join measures, or remove dialogue with dialogue_apply_cuts, where a word reference puts each edge in the recording's silence.";
 
 export type WordSnapshot = { print: string; texts: readonly string[]; searchId?: string };
@@ -184,7 +227,7 @@ export function createMediaSession(deps: MediaSessionDeps) {
   function framingReads(made: Timeline, ops: TimelineOp[]): ProposeChangeRequest["framingReads"] {
     if (target.getStore() || !pictures.size) return;
     const framed = new Set(ops.flatMap(op => op.op === "updateClip" &&
-      ("transform" in op.patch || "keyframes" in op.patch || "mask" in op.patch) ? [op.clipId] : []));
+      ("transform" in op.patch || "keyframes" in op.patch || "mask" in op.patch || "sphericalCamera" in op.patch) ? [op.clipId] : []));
     if (!framed.size) return;
     // Use the resulting clips: a framing can split the camera at both edges before moving it.
     const clips = made.tracks.flatMap(t => t.kind === "video" && !t.hidden ? t.clips.filter(c => c.enabled && framed.has(c.id)) : []);
@@ -256,17 +299,35 @@ export function createMediaSession(deps: MediaSessionDeps) {
    * A saved version never changes, so the last few are kept.
    */
   const measuredVersions = new Map<string, Timeline>();
+  const peekingVersions = new Map<string, Promise<Timeline>>();
   async function peekTimeline(version: string): Promise<Timeline> {
     if (version === "head") version = target.getStore()?.head ?? checked ?? version;
     if (lastTimeline && version === lastTimeline.version && version !== "head") return lastTimeline;
-    const kept = measuredVersions.get(version);
-    if (kept) return kept;
-    const { timeline } = await client.timeline(projectId, version);
-    if (timeline.version === version && version !== "draft") {
-      if (measuredVersions.size >= 4) measuredVersions.delete(measuredVersions.keys().next().value!);
-      measuredVersions.set(version, timeline);
+    if (version === "head" || version === "draft") {
+      return (await client.timeline(projectId, version)).timeline;
     }
-    return timeline;
+    const kept = measuredVersions.get(version);
+    if (kept) {
+      measuredVersions.delete(version);
+      measuredVersions.set(version, kept);
+      return kept;
+    }
+    let pending = peekingVersions.get(version);
+    if (!pending) {
+      const read = client.timeline(projectId, version).then(({ timeline }) => {
+        if (timeline.version === version) {
+          measuredVersions.delete(version);
+          if (measuredVersions.size >= 4) measuredVersions.delete(measuredVersions.keys().next().value!);
+          measuredVersions.set(version, timeline);
+        }
+        return timeline;
+      }).finally(() => {
+        if (peekingVersions.get(version) === read) peekingVersions.delete(version);
+      });
+      pending = read;
+      peekingVersions.set(version, read);
+    }
+    return pending;
   }
 
   async function cutAnchor(timeline: Timeline) {
@@ -608,11 +669,27 @@ export function createMediaSession(deps: MediaSessionDeps) {
   const levelChunks = new Map<string, Promise<{ levels: GapLevels; speech: number; room: number }>>();
   /** Where each recording ends, from the project's media. Undefined when the project doesn't say. */
   const recordingEnds = new Map<string, Promise<number | undefined>>();
+  let loadingRecordingEnds: ReturnType<typeof getProject> | undefined;
   function recordingEnd(mediaId: string) {
     let end = recordingEnds.get(mediaId);
     if (!end) {
-      recordingEnds.set(mediaId, end = getProject().then(({ project }) => project.media.find(m => m.id === mediaId)?.duration || undefined));
-      end.catch(() => recordingEnds.delete(mediaId));
+      if (!loadingRecordingEnds) {
+        const load = getProject().then(result => {
+          for (const asset of result.project.media) {
+            if (asset.duration && !recordingEnds.has(asset.id)) {
+              recordingEnds.set(asset.id, Promise.resolve(asset.duration));
+            }
+          }
+          return result;
+        }).finally(() => {
+          if (loadingRecordingEnds === load) loadingRecordingEnds = undefined;
+        });
+        loadingRecordingEnds = load;
+      }
+      const next = loadingRecordingEnds.then(({ project }) => project.media.find(m => m.id === mediaId)?.duration || undefined);
+      end = next;
+      recordingEnds.set(mediaId, next);
+      next.catch(() => { if (recordingEnds.get(mediaId) === next) recordingEnds.delete(mediaId); });
     }
     return end;
   }
@@ -750,6 +827,8 @@ export function createMediaSession(deps: MediaSessionDeps) {
     const asset = media.get(mediaId);
     // A source with no sound has no levels to read: the engine refuses it, and the join check leaves it out anyway.
     if (!asset?.duration || asset.hasAudio === false || asset.kind === "image" || (dialogueAudioStream(asset) ?? 0) !== 0) return;
+    // The waveform read can use this duration instead of asking for the entire project again.
+    recordingEnds.set(mediaId, Promise.resolve(asset.duration));
     // A second either side, as far as the recording goes: a window can't reach before its start or past its end.
     const covered = (p: Reach) => p.mediaId === mediaId && (p.audioStream ?? 0) === 0 && p.edges && p.start <= Math.max(0, t - 1) && p.end >= Math.min(asset.duration!, t + 1);
     if (pages.some(covered)) return;
@@ -822,7 +901,9 @@ export function createMediaSession(deps: MediaSessionDeps) {
    * check stays out of the pages given to an earlier one, since a page better centred on an edge would change what that
    * check reads there. Ahead, each window is assumed to give a page; one that doesn't is read again when its turn needs it.
    */
-  function measureTimelinesInOrder(steps: ReadonlyArray<{ tl: Timeline; times: number[] }>) {
+  function measureTimelinesInOrder(steps: ReadonlyArray<{ tl: Timeline; times: number[] }>, inventory: Inventory) {
+    // A single save plans and checks every cut against the same project. Re-read on the next save.
+    const media = indexMedia(inventory);
     const points = steps.map(({ tl, times }) => audibleSourcePoints(tl, times));
     /** Pages read ahead whose turn hasn't come. */
     const early = new Set<JoinPage>();
@@ -830,7 +911,7 @@ export function createMediaSession(deps: MediaSessionDeps) {
     const ahead = new Map<string, Promise<JoinPage | undefined>>();
     const visible = () => joinPages().filter(page => !early.has(page));
     const planned = (async () => {
-      const [media] = await Promise.all([mediaIndex(), dropChangedPages(points.flat())]);
+      await dropChangedPages(points.flat());
       const assumed: Reach[] = [];
       for (const wanted of points) {
         const pages = [...joinPages(), ...assumed];
@@ -843,14 +924,13 @@ export function createMediaSession(deps: MediaSessionDeps) {
           assumed.push({ mediaId: window.mediaId, audioStream: 0, start: window.from, end: window.to, edges: true });
         }
       }
-    })().catch(() => {}); // Without the media list nothing is read ahead, and each check measures in its turn.
+    })();
     let turn = 0;
     return {
       async next(): Promise<JoinPage[]> {
         const wanted = points[turn++] ?? [];
         await planned;
         if (!wanted.length) return visible();
-        const media = await mediaIndex();
         const pages = visible();
         const windows = [...new Map(wanted.flatMap(point => {
           const window = windowFor(point, media, pages);
@@ -910,11 +990,11 @@ export function createMediaSession(deps: MediaSessionDeps) {
    * The new clip edges of a save that cut through sound (clipEdgeSound), each measured on its own recording. A
    * recording that can't be measured refuses nothing: the edit goes ahead as asked.
    */
-  async function edgesInSound(before: Timeline | null, next: Timeline) {
-    const { project } = await getProject();
-    const edges = newClipEdges(before, next, project.media);
+  async function edgesInSound(before: Timeline | null, next: Timeline, inventory?: Inventory) {
+    const media = inventory ?? (await getProject()).project.media;
+    const edges = newClipEdges(before, next, media);
     if (!edges.length) return [];
-    await measureAround(edges.map(e => ({ mediaId: e.mediaId, t: e.source })));
+    await measureAround(edges.map(e => ({ mediaId: e.mediaId, t: e.source })), media);
     const pages = joinPages();
     return edges.flatMap(e => {
       const found = e.stream !== undefined && clipEdgeSound(pages, e.mediaId, e.stream, e.source, e.side);

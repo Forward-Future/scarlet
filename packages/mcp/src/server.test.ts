@@ -71,24 +71,25 @@ async function connect(taskId?: string, workDir?: string, task?: Task, alignment
 beforeAll(async () => {
   mock = await startMockServer(makeState({ transcripts: { m1: transcript } }));
   textOf = (r) => r.content.filter((c) => c.type === "text").map((c) => (c as { text: string }).text).join("\n");
-  client = await connect("task_1");
 });
 
 afterAll(async () => {
-  await client.close();
   await mock.close();
 });
 
-beforeEach(() => {
-  mock.requests.length = 0;
-  mock.state.events.length = 0;
+beforeEach(async () => {
+  mock.reset(makeState({ transcripts: { m1: transcript } }));
+  client = await connect("task_1");
   // The mock has no dialogue-scan or saved-page routes, and the server notes each such miss on stderr.
   // Those lines would bury anything else a run writes there, which still shows.
   const write = console.error;
   vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => { if (!String(args[0]).includes("no mock route")) write(...args); });
 });
 
-afterEach(() => { vi.mocked(console.error).mockRestore(); });
+afterEach(async () => {
+  await client.close();
+  vi.mocked(console.error).mockRestore();
+});
 
 describe("MCP file tools", () => {
   it("saves a page from the web in the artifact directory and says what it holds", async () => {
@@ -473,11 +474,11 @@ describe("tool errors", () => {
 });
 
 describe("tools/list", () => {
-  it("asks for the primary tag on each named edit in every save tool", async () => {
+  it("offers an optional category for named edits in every save tool", async () => {
     const { tools } = await client.listTools();
     for (const name of ["timeline_propose", "timeline_framing", "timeline_switch_cameras"]) {
       expect(tools.find(t => t.name === name)?.inputSchema.properties?.timelineEdits, name).toMatchObject({
-        items: { required: expect.arrayContaining(["kind"]), properties: {
+        items: { required: expect.not.arrayContaining(["kind"]), properties: {
           kind: { enum: expect.arrayContaining(["move", "audio", "graphic", "broll", "overlay"]) },
         } },
       });
@@ -499,6 +500,7 @@ describe("tools/list", () => {
       try {
         const tools = await reachableTools(c);
         const names = tools.map(t => t.name);
+        expect(names, agent).toContain("web_search");
         expect([names.includes("web_image"), names.includes("web_sound"), names.includes("web_capture"), names.includes("web_video"), names.includes("asset_add"), names.includes("timeline_propose"), names.includes("broll_make")], agent).toEqual([true, true, true, true, true, true, false]);
         expect(Object.keys(tools.find(t => t.name === "asset_add")!.inputSchema.properties ?? {}), agent).toEqual(["path", "attachmentId", "kind", "lutPurpose", "provenance", "source"]);
       } finally { await c.close(); }
@@ -506,6 +508,7 @@ describe("tools/list", () => {
     const check = await connect("tsk_check", undefined, Task.parse({ ...edit, id: "tsk_check", kind: "learning_check", context: { checksTaskId: edit.id } }));
     try {
       const names = (await check.listTools()).tools.map(t => t.name);
+      expect(names).not.toContain("web_search");
       expect([names.includes("web_image"), names.includes("web_sound"), names.includes("web_capture"), names.includes("web_video"), names.includes("asset_add")]).toEqual([false, false, false, false, false]);
     } finally { await check.close(); }
   });
@@ -526,7 +529,7 @@ describe("tools/list", () => {
     // file tools: nothing imports from the artifact directory or captures a page. Only the check that reads a request
     // offers a rule, only a request with a model that can hear signed in has it listen, only one with a model that watches
     // signed in has it watch, and only one with work the editor gave another model hands it off.
-    expect(names).toEqual([...SCARLET_TOOL_NAMES].filter(n => !["source_audio", "listen", "watch_video", "watch", "playback_confirm", "hand_off", "learning_suggest", "asset_add", "web_image", "web_sound", "web_capture", "web_video", "image_generate", "media_find", "media_import", "media_wait"].includes(n)).sort());
+    expect(names).toEqual([...SCARLET_TOOL_NAMES].filter(n => !["source_audio", "listen", "watch_video", "watch", "playback_confirm", "hand_off", "independent_review", "learning_suggest", "asset_add", "web_search", "web_image", "web_sound", "web_capture", "web_video", "image_generate", "media_find", "media_import", "media_wait"].includes(n)).sort());
     for (const t of tools) expect(Object.keys(t.inputSchema.properties ?? {})).not.toContain("includeAudio");
     expect(JSON.stringify(tools)).not.toMatch(/\bWAV\b|can (hear|play)|accepts audio|consume audio/);
     for (const t of tools) expect(t.description?.length ?? 0).toBeGreaterThan(20);
@@ -918,6 +921,16 @@ describe("timeline_first_cut indexed keeps", () => {
       expect(refused.isError).toBe(true);
       expect(textOf(refused)).toMatch(/keep\[0\]\.end and keep\[1\]\.start: give exact source seconds[^]*keep\[2\] at 3\.5–4 s does not play exactly #5–#9/);
       expect(textOf(refused)).toContain("Send the corrected ones alone in `fix`");
+      const one = { keep: 0, start: 1, end: 2 };
+      expect(textOf(await call({ fix: [one, one] }))).toContain("each corrected keep just once");
+      for (const source of [{ mediaId: "other" }, { layer: { mediaId: "second", offset: 0 } }, { audioMediaId: "other" }])
+        expect(textOf(await call({ ...source, fix: [one] }))).toContain("change recordings or sync");
+      const prior = mock.state.timeline;
+      mock.state.timeline = { ...emptyTimeline(mock.state.project.id), version: "another-cut" };
+      try {
+        expect(textOf(await call({ fix: [one] }))).toContain("edit changed");
+      } finally { mock.state.timeline = prior; }
+      expect(changes()).toHaveLength(0);
       const beyond = await call({ fix: [{ keep: 4, start: 1, end: 2 }] });
       expect(textOf(beyond)).toContain("keeps 0–3, not 4");
       const saved = await call({ fix: [{ keep: 0, fromWord: 5, toWord: 9, start: 3.5, end: 5.4 }, { keep: 1, fromWord: 0, toWord: 3, start: 0.1, end: 1.9 }, { keep: 2, start: 10, end: 12 }] });
@@ -930,6 +943,39 @@ describe("timeline_first_cut indexed keeps", () => {
       // Once saved there is nothing left to correct.
       expect(textOf(await call({ fix: [{ keep: 0, start: 1, end: 2 }] }))).toContain("No first cut was refused in this run");
     } finally { await editor.close(); }
+  });
+
+  it("keeps a refused first cut's keeps when its fix fails for something else, until a first cut is saved", async () => {
+    mock.state.waveform = spokenWaveform;
+    const editor = await connectEditor();
+    const prior = mock.state.extra;
+    const call = (more: object) => editor.callTool({ name: "timeline_first_cut", arguments: { intent: "requested", mediaId: "m1", ...more } }) as Promise<CallToolResult>;
+    const changes = () => mock.requests.filter(r => r.method === "POST" && r.path === "/projects/prj_test/changes");
+    let down = true;
+    mock.state.extra = (req, res) => {
+      if (!down || req.method !== "POST" || req.path !== "/projects/prj_test/changes") return prior?.(req, res) ?? false;
+      res.statusCode = 503;
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ error: { code: "busy", message: "The engine is busy." } }));
+      return true;
+    };
+    try {
+      const refused = await call({ description: "Kept two passages.", reason: "The rest is setup.", keep: [{ start: 15, end: 14 }, { start: 16, end: 18 }] });
+      expect(textOf(refused)).toContain("Send the corrected ones alone in `fix`");
+      // A word the transcript doesn't have, and an engine that couldn't save: neither is a refusal of the keeps themselves.
+      const unknown = await call({ fix: [{ keep: 0, fromWord: 0, toWord: 900 }] });
+      expect(unknown.isError).toBe(true);
+      expect(textOf(unknown)).not.toContain("No first cut was refused in this run");
+      const failed = await call({ fix: [{ keep: 0, start: 10, end: 12 }] });
+      expect(failed.isError).toBe(true);
+      expect(textOf(failed)).toContain("busy");
+      down = false;
+      const saved = await call({ fix: [{ keep: 0, start: 10, end: 12 }] });
+      expect(saved.isError, textOf(saved)).toBeFalsy();
+      const clips = ProposeChangeRequest.parse(changes().at(-1)!.body).timeline!.tracks[0]!.clips;
+      expect(clips).toMatchObject([{ sourceIn: 10, sourceOut: 12 }, { sourceIn: 16, sourceOut: 18 }]);
+      expect(textOf(await call({ fix: [{ keep: 0, start: 1, end: 2 }] }))).toContain("No first cut was refused in this run");
+    } finally { mock.state.extra = prior; await editor.close(); }
   });
 
   it("asks for a first cut's description when no earlier call gave one", async () => {
@@ -979,33 +1025,101 @@ describe("timeline_first_cut indexed keeps", () => {
   });
 });
 
+it("asks for an independent opinion on a named version and collects it only by review id", async () => {
+  const task = Task.parse({ id: "review-request", projectId: "prj_test", kind: "edit", state: "running", agent: "claude",
+    instruction: "Check the opening", createdBy: { type: "human", name: "Editor" } });
+  const editor = await connect(task.id, undefined, task);
+  const prior = mock.state.extra;
+  const ask = (args: object) => editor.callTool({ name: "independent_review", arguments: { wait: 0, ...args } }) as Promise<CallToolResult>;
+  const bodies: unknown[] = [];
+  mock.state.extra = (req, res) => {
+    if (!req.path.endsWith("/independent-review")) return prior?.(req, res) ?? false;
+    bodies.push(req.body);
+    const state = ["working", "done", "stale", "failed"][bodies.length - 1];
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify({ state, version: "v1", reviewId: "review", ...(state === "done" && { answer: "The opening sets up the example.", playback: [] }),
+      ...(state === "failed" && { error: "No answer" }) }));
+    return true;
+  };
+  try {
+    expect((await ask({ question: "How is the opening?" })).isError).toBe(true);
+    expect((await ask({ reviewId: "review", version: "v1" })).isError).toBe(true);
+    expect(bodies).toEqual([]);
+    const args = { version: "v1", question: "How is the opening?" };
+    expect(firstJson(await ask(args))).toMatchObject({ state: "working", reviewId: "review" });
+    expect(firstJson(await ask({ reviewId: "review" }))).toMatchObject({ state: "done", playback: [], answer: "The opening sets up the example." });
+    expect(bodies).toEqual([{ ...args, taskId: task.id }, { reviewId: "review", taskId: task.id }]);
+    expect(textOf(await ask({ reviewId: "review" }))).toContain("edit changed");
+    expect(textOf(await ask({ reviewId: "review" }))).toContain("No answer");
+  } finally {
+    await editor.close();
+    mock.state.extra = prior;
+  }
+});
+
+function firstCutTimeline(): Timeline {
+  return {
+    ...timelineFromKeepRanges(mock.state.project.id, "m1", [
+      { start: 0.1, end: 1.9, label: "Hello everyone" },
+      { start: 3.5, end: 5.4, label: "welcome back to the show" },
+    ], { audioMediaId: "m2", crossfade: 0.066 }),
+    version: "v1",
+  };
+}
+
+function seedTimeline(tl: Timeline) {
+  mock.state.timeline = tl;
+  mock.state.project.head = tl.version;
+}
+
 describe("timeline_propose", () => {
-  it("requires a reason for a new agent edit and keeps it separate from the chat summary", async () => {
-    const description = "Mark the highlight.";
-    const ops = [{ op: "addMarker", marker: { id: "highlight", time: 1, text: "Highlight" } }];
-    const args = { intent: "requested", description, ops };
-    const propose = (extra: object = {}) => client.callTool({ name: "timeline_propose", arguments: { ...args, ...extra } }) as Promise<CallToolResult>;
-    const missing = await propose();
-    expect(missing.isError).toBe(true);
-    expect(textOf(missing)).toContain("Give reason for the change");
-    const named = { kind: "other", label: "Mark the highlight", range: { start: 1, end: 1 }, summary: "Marked the highlight at 0:01." };
-    for (const kind of [undefined, "sponsor"]) {
-      const invalid = await propose({ timelineEdits: [{ ...named, kind, reason: "Highlight the answer." }] });
-      expect(invalid.isError).toBe(true);
-      expect(textOf(invalid)).toContain("kind");
+  it("saves each requested moment for review without changing any footage", async () => {
+    const timeline = firstCutTimeline();
+    seedTimeline(timeline);
+    const reviewMoments = [{ label: "First hello", start: 0 }, { label: "Welcome back", start: 1, end: 1.8 }];
+    const show = (extra: object = {}) => client.callTool({ name: "timeline_propose", arguments: {
+      intent: "requested", description: "Located the greetings.", reviewMoments, ...extra,
+    } }) as Promise<CallToolResult>;
+    for (const extra of [{ ops: [{ op: "rippleDelete", start: 0, end: 1 }] }, { intent: "suggestion" },
+      { reviewMoments: [{ label: "Off the end", start: 9999 }] }, { reviewMoments: [{ label: "Backwards", start: 1, end: 0 }] }]) {
+      expect((await show(extra)).isError).toBe(true);
     }
-    const missingNamed = await propose({ timelineEdits: [named] });
-    expect(missingNamed.isError).toBe(true);
-    expect(textOf(missingNamed)).toContain("timelineEdits[0].reason");
-    // Every edit without a reason is named in one refusal, not one per call.
-    const reasoned = { ...named, label: "Mark the close", reason: "The guest's last line." };
-    const missingSome = await propose({ timelineEdits: [named, reasoned, named, named] });
-    expect(textOf(missingSome)).toContain("Give timelineEdits[0].reason, timelineEdits[2].reason and timelineEdits[3].reason so the editor can see why you made each edit.");
     expect(mock.requests.some(r => r.method === "POST" && r.path.endsWith("/changes"))).toBe(false);
+    const saved = await show();
+    expect(saved.isError, textOf(saved)).toBeFalsy();
+    const request = mock.requests.findLast(r => r.method === "POST" && r.path.endsWith("/changes"));
+    const body = ProposeChangeRequest.parse(request!.body);
+    expect(body).toMatchObject({ skipRender: true, intent: "requested", timelineEdits: [
+      { label: "First hello", check: "First hello", range: { start: 0, end: 0 } },
+      { label: "Welcome back", check: "Welcome back", range: { start: 1, end: 1.8 } },
+    ] });
+    const result = applyOps(timeline, body.ops!);
+    expect(result.tracks).toEqual(timeline.tracks);
+    expect(result.markers).toMatchObject([{ kind: "agent", time: 0 }, { kind: "agent", time: 1, end: 1.8 }]);
+  });
+
+  it("accepts an optional reason for a new agent edit and keeps it separate from the chat summary", async () => {
+    seedTimeline(firstCutTimeline());
+    const description = "Mark the highlight.";
+    let marker = 0;
+    const propose = (extra: object = {}) => client.callTool({ name: "timeline_propose", arguments: {
+      intent: "requested", description,
+      ops: [{ op: "addMarker", marker: { id: "highlight" + marker++, time: 1, text: "Highlight" } }], ...extra,
+    } }) as Promise<CallToolResult>;
+    const missing = await propose();
+    expect(missing.isError, textOf(missing)).toBeFalsy();
+    const named = { kind: "other", label: "Mark the highlight", range: { start: 1, end: 1 }, summary: "Marked the highlight at 0:01." };
+    const untagged = await propose({ timelineEdits: [{ ...named, kind: undefined }] });
+    expect(untagged.isError, textOf(untagged)).toBeFalsy();
+    const invalid = await propose({ timelineEdits: [{ ...named, kind: "sponsor", reason: "Highlight the answer." }] });
+    expect(invalid.isError).toBe(true);
+    expect(textOf(invalid)).toContain("kind");
+    const missingNamed = await propose({ timelineEdits: [named] });
+    expect(missingNamed.isError, textOf(missingNamed)).toBeFalsy();
     const reason = "This is where the guest explains the result viewers came for.";
     const saved = await propose({ timelineEdits: [{ ...named, reason }] });
     expect(saved.isError, textOf(saved)).toBeFalsy();
-    const request = mock.requests.find(r => r.method === "POST" && r.path.endsWith("/changes"));
+    const request = mock.requests.findLast(r => r.method === "POST" && r.path.endsWith("/changes"));
     expect(ProposeChangeRequest.parse(request!.body)).toMatchObject({ description, timelineEdits: [{ ...named, reason }] });
   });
 
@@ -1027,6 +1141,7 @@ describe("timeline_propose", () => {
   });
 
   it("reuses the timeline it read for a proposal while fresh head reads still reach the engine", async () => {
+    seedTimeline(firstCutTimeline());
     const c = await connect();
     try {
       await c.callTool({ name: "timeline_get", arguments: {} });
@@ -1065,6 +1180,7 @@ describe("timeline_propose", () => {
   });
 
   it("applies valid ops against head, a ripple removal on whole frames", async () => {
+    seedTimeline(firstCutTimeline());
     // At 30 fps: 0.987 s is short of frame 30 and 1.513 s is past frame 45, so frames 30 to 45 come out: 1.0 to 1.5 s.
     const r = (await client.callTool({
       name: "timeline_propose",
@@ -1396,7 +1512,7 @@ describe("timeline_propose", () => {
     mock.state.pictureCuts = id => id === "scr" ? [{ at: 101.2, share: 0.6, cells: whole }, { at: 101.9, share: 0.6, cells: whole }] : [];
     const c = await connect("task_cuts");
     try {
-      const r = await c.callTool({ name: "timeline_propose", arguments: { intent: "requested", description: "Show the reply", reason: "He reads the reply aloud.",
+      const r = await c.callTool({ name: "timeline_propose", arguments: { includeEvidence: true, intent: "requested", description: "Show the reply", reason: "He reads the reply aloud.",
         ops: [{ op: "addTrack", track: { id: "v2", kind: "video", name: "Screen", clips: [] } },
           { op: "addClip", trackId: "v2", clip: { id: "reply", kind: "media", mediaId: "scr", sourceIn: 100, sourceOut: 102.5, timelineIn: 3, volume: 0 } }] } }) as CallToolResult;
       expect(r.isError, textOf(r)).toBeFalsy();
@@ -1409,7 +1525,7 @@ describe("timeline_propose", () => {
       expect([...new Set(mock.requests.filter(q => q.path.endsWith("/picture-cuts")).map(q => q.path))]).toEqual(["/projects/prj_test/media/scr/picture-cuts"]);
       // With more of the reply before the switch, the insert ends on the recording's first cut instead, and the result says so.
       mock.state.timeline = tl;
-      const longer = await c.callTool({ name: "timeline_propose", arguments: { intent: "requested", description: "Show the reply", reason: "He reads the reply aloud.",
+      const longer = await c.callTool({ name: "timeline_propose", arguments: { briefPictures: "move", includeEvidence: true, intent: "requested", description: "Show the reply", reason: "He reads the reply aloud.",
         ops: [{ op: "addTrack", track: { id: "v2", kind: "video", name: "Screen", clips: [] } },
           { op: "addClip", trackId: "v2", clip: { id: "reply", kind: "media", mediaId: "scr", sourceIn: 99, sourceOut: 102.5, timelineIn: 2, volume: 0 } }] } }) as CallToolResult;
       expect(longer.isError, textOf(longer)).toBeFalsy();
@@ -1970,6 +2086,27 @@ describe("transcript tools", () => {
       expect(reads.map(e => e.data)).toEqual([{ kind: "eval_transcript", mediaId: "m1", count: 10, sha256: expect.stringMatching(/^[a-f0-9]{64}$/) }]);
     } finally { await editor.close(); }
   });
+  it("reports editor imports once on tool results even if the media list has not been read again", async () => {
+    const task = Task.parse({ id: "tsk_import", projectId: "prj_test", kind: "edit", state: "running", agent: "codex",
+      instruction: "Edit the show", context: {}, createdBy: { type: "human", name: "Editor" } });
+    const before = mock.state.extra;
+    mock.state.extra = (req, res) => {
+      if (!req.path.endsWith("/kept-edits") || req.query.get("importsSince") !== "2026-04-01T12:00:00.000Z") return before?.(req, res) ?? false;
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ kept: [],
+        imports: [{ id: "new-shot", name: "reaction.mov", kind: "video", duration: 25 }] }));
+      return true;
+    };
+    const editor = await connect(task.id, undefined, task);
+    const read = async () => textOf(await editor.callTool({ name: "transcript_get", arguments: { mediaId: "m1", fromWord: 0, toWord: 1 } }) as CallToolResult);
+    const time = Date.now(), clock = vi.spyOn(Date, "now").mockReturnValue(time);
+    try {
+      const first = await read();
+      expect(first).toContain("reaction.mov");
+      expect(first).toContain("new-shot");
+      clock.mockReturnValue(time + 6000);
+      expect(await read()).not.toContain("reaction.mov");
+    } finally { clock.mockRestore(); await editor.close(); mock.state.extra = before; }
+  });
   it("tells a request's run, on its next tool call, which edits it flagged the editor kept", async () => {
     const task = Task.parse({ id: "tsk_pass", projectId: "prj_test", kind: "edit", state: "running", agent: "codex",
       instruction: "Cut dialogue", context: {}, createdBy: { type: "human", name: "Editor" } });
@@ -2323,6 +2460,10 @@ describe("transcript tools", () => {
 });
 
 describe("timeline_at and captions_generate", () => {
+  beforeEach(() => {
+    seedTimeline({ ...applyOps(firstCutTimeline(), [{ op: "rippleDelete", start: 1, end: 1.5 }]), version: "v2" });
+  });
+
   it("maps timeline time to source time", async () => {
     // head after first cut + ripple: clip 2 (source 3.5..5.4) now starts at 1.3
     const r = (await client.callTool({ name: "timeline_at", arguments: { time: 2.0 } })) as CallToolResult;
@@ -2635,6 +2776,31 @@ describe("media_frame", () => {
     expect(q.query.get("preview")).toBe("1");
     expect(q.headers.authorization).toBe("Bearer tok");
   });
+  it("asks for a perspective of the spherical source and labels the returned pose", async () => {
+    const source = mock.state.project.media[0]!;
+    source.projection = "equirectangular";
+    try {
+      const project = firstJson(await client.callTool({ name: "project_get", arguments: {} }) as CallToolResult);
+      expect(project.media[0].projection).toBe("equirectangular");
+      expect(project.media[1]).not.toHaveProperty("projection");
+    } finally { delete source.projection; }
+    const r = await client.callTool({ name: "media_frame", arguments: { mediaId: "m1", t: 1.5,
+      sphericalCamera: { yaw: 45, pitch: -12, fov: 75 } } }) as CallToolResult;
+    expect(r.isError).toBeFalsy();
+    expect(r.content).toEqual([
+      { type: "text", text: expect.stringContaining("Yaw 45°, pitch -12°, roll 0°, horizontal field of view 75°.") },
+      { type: "image", data: expect.any(String), mimeType: "image/jpeg" },
+    ]);
+    const q = mock.requests.find((x) => x.path === "/projects/prj_test/media/m1/frame")!;
+    expect(q.query.get("sphericalCamera")).toBe("45,-12,0,75");
+    expect(q.query.has("preview")).toBe(false);
+
+    const batch = await client.callTool({ name: "media_frame", arguments: { mediaId: "m1", times: [0, 0.5],
+      sphericalCamera: { yaw: 45, pitch: -12, fov: 75 } } }) as CallToolResult;
+    expect(batch.content.map(block => block.type)).toEqual(["text", "image", "image"]);
+    expect(mock.requests.filter(x => x.query.get("sphericalCamera") === "45,-12,0,75").map(x => x.query.get("t")))
+      .toEqual(["1.5", "0", "0.5"]);
+  });
 });
 
 describe("task events", () => {
@@ -2686,12 +2852,19 @@ describe("task events", () => {
     const text = "Checking the switch to the second camera.";
     await client.callTool({ name: "task_log", arguments: { ...progress, text } });
     expect(mock.state.events.at(-1)).toMatchObject({ type: "log", text, data: { kind: "editor_progress", ...progress } });
-    expect((await client.callTool({ name: "task_log", arguments: { stage: "All the things I will do next", text } })).isError).toBe(true);
-    // A result that runs long is shortened, not sent back to be written again.
-    await client.callTool({ name: "task_log", arguments: { stage: "Titles", stageResult: `Set ${"every title the video uses ".repeat(6)}`, text } });
+    const edits = [{ phrase: "second camera", changeId: "chg_switch" }];
+    const result = await client.callTool({ name: "task_log", arguments: {
+      text, edits, stage: "Titles", stageResult: `Set ${"every title the video uses ".repeat(6)}`, activity: "x".repeat(49),
+    } }) as CallToolResult;
+    expect(result.isError).toBeFalsy();
+    expect(mock.state.events.at(-1)).toMatchObject({ text, data: { stage: "Titles", edits: [{ ...edits[0], spot: 0 }] } });
     const { stageResult } = (mock.state.events.at(-1) as { data: { stageResult: string } }).data;
     expect(stageResult).toMatch(/^Set every title the video uses/);
     expect(stageResult.length).toBeLessThanOrEqual(120);
+    expect(mock.state.events.at(-1)!.data).not.toHaveProperty("activity");
+    await client.callTool({ name: "task_log", arguments: { text, stage: "All the things I will do next" } });
+    expect(mock.state.events.at(-1)).toMatchObject({ text, data: { kind: "editor_progress" } });
+    expect(mock.state.events.at(-1)!.data).not.toHaveProperty("stage");
   });
   it("posts plain progress text with explicit per-edit references", async () => {
     const edits = [{ phrase: "leveled the dialogue", changeId: "chg_sound", spot: 1 }];
@@ -3094,6 +3267,9 @@ describe("skills_list and misc", () => {
     } finally { Object.assign(mock.state, previous); await editor.close(); }
   });
   it("render_request/render_status and change_list work", async () => {
+    const first = await client.callTool({ name: "timeline_first_cut", arguments: { intent: "requested", mediaId: "m1", keep: [{ start: 0.1, end: 1.9 }], description: "First cut", reason: "Start the edit." } });
+    expect(first.isError).toBeFalsy();
+    mock.requests.length = 0;
     const implicit = await client.callTool({ name: "render_request", arguments: {} });
     expect(implicit.isError).toBe(true);
     expect(mock.requests.filter(q => !q.path.endsWith("/events"))).toHaveLength(0);
@@ -3132,7 +3308,7 @@ describe("buildSystemPrompt", () => {
       capabilities: { images: true, audio: false, files: true, plan: false },
     });
     expect(prompt).toContain("Time limit: this run stops after 45 minutes.");
-    expect(prompt).toContain("Save as you go.");
+    expect(prompt).toContain("review each save as you go");
     expect(buildSystemPrompt({ project: { project: mock.state.project, timeline: tl }, task: { kind: "edit", instruction: "Trim", agent: "codex", context: {} }, skills: [] }))
       .not.toContain("Time limit");
     expect(prompt).toContain("# You are editing a video in Scarlet");
@@ -3320,7 +3496,7 @@ it("stops requesting dialogue analysis after repeated failures while the transcr
   } finally { mock.state.extra = extra; await editor.close(); }
 });
 
-it("reminds the agent to save its decided passages after five minutes of reading", async () => {
+it("leaves save timing up to the model through a long scan", async () => {
   const extra = mock.state.extra;
   mock.state.extra = (req, res) => {
     if (!req.path.endsWith("/dialogue-detections")) return false;
@@ -3339,14 +3515,12 @@ it("reminds the agent to save its decided passages after five minutes of reading
       reminders.push(page.saveReminder);
       from = page.nextFrom;
     }
-    // Pages end at 60, 118, 176, 234 and 292 s without a reminder; 350 s is past five minutes.
-    expect(reminders.slice(0, 5)).toEqual(Array(5).fill(undefined));
-    expect(reminders[5]).toMatch(/^You have read 6 minutes since your last save\./);
-    expect(reminders[6]).toMatch(/^You have read 7 minutes/);
+    expect(reminders.length).toBeGreaterThan(6);
+    expect(reminders.every(value => value === undefined)).toBe(true);
   } finally { media.duration = duration; mock.state.extra = extra; }
 });
 
-describe("first-cut dialogue save checkpoints", () => {
+describe("first-cut dialogue saves and source reads", () => {
   let editor: Client;
   let restore: () => void;
   let cached: { start: number; end: number }[];
@@ -3396,33 +3570,32 @@ describe("first-cut dialogue save checkpoints", () => {
   });
   afterEach(async () => { restore(); await editor.close(); });
 
-  const scan = (from: number, noCutsReadyThrough?: number) =>
-    editor.callTool({ name: "dialogue_scan", arguments: { mediaId: "m1", from, noCutsReadyThrough } });
+  const scan = (from: number) =>
+    editor.callTool({ name: "dialogue_scan", arguments: { mediaId: "m1", from } });
   const save = (start: number) => editor.callTool({ name: "dialogue_apply_cuts", arguments: {
     version: mock.state.project.head, description: "Remove the pause.",
     cuts: [{ start, end: start + 1, kind: "pause", decision: "cut", reason: "Dead air." }],
   } });
 
-  it("reads on past the checkpoint when the model chooses, and keeps asking for a save until one from this section", async () => {
-    expect(JSON.parse(textOf(await scan(0)))).toMatchObject({ nextFrom: 58 });
-    expect(JSON.parse(textOf(await scan(58)))).toMatchObject({ nextFrom: 116, saveCheckpoint: { through: 118 } });
-    // A third page was refused until a save until 2026-12-13, deciding the pass's pacing for the model.
-    const on = await scan(116);
-    expect(on.isError, textOf(on)).toBeFalsy();
-    expect(JSON.parse(textOf(on))).toMatchObject({ from: 116, saveCheckpoint: { next: expect.stringContaining("Save this section") } });
-    // Saving an edit to another recording doesn't settle this recording's section.
-    expect(JSON.parse(textOf(await save(325)))).toMatchObject({ changes: [{ state: "approved" }] });
-    expect(JSON.parse(textOf(await scan(174)))).toHaveProperty("saveCheckpoint");
-    expect(JSON.parse(textOf(await save(24)))).toMatchObject({ changes: [{ state: "approved" }] });
-    expect(JSON.parse(textOf(await scan(232)))).not.toHaveProperty("saveCheckpoint");
+  it("keeps source pages available before and after a rejected save", async () => {
+    expect(firstJson(await scan(0))).toMatchObject({ nextFrom: 58 });
+    expect(firstJson(await scan(58))).toMatchObject({ nextFrom: 116 });
+    rejectSave = true;
+    expect((await save(24)).isError).toBe(true);
+    expect(firstJson(await scan(116))).not.toHaveProperty("saveCheckpoint");
+    rejectSave = false;
+    expect(firstJson(await save(24))).toMatchObject({ changes: [{ state: "approved" }] });
+    expect(firstJson(await scan(174))).toMatchObject({ from: 174 });
   });
 
   it("saves a first-cut batch of any size, which was capped at 12 until 2026-12-13", async () => {
     const many = await editor.callTool({ name: "dialogue_apply_cuts", arguments: {
       version: mock.state.project.head, description: "Remove the pauses.",
-      cuts: Array.from({ length: 13 }, (_, i) => ({ start: 10 + i * 10, end: 11 + i * 10, kind: "pause", decision: "cut", reason: "Dead air.", summary: "Dead air." })),
+      cuts: Array.from({ length: 13 }, (_, i) => ({ start: 10 + i * 10, end: 11 + i * 10, kind: "pause", decision: "cut", summary: "Dead air." })),
     } });
     expect(many.isError, textOf(many)).toBeFalsy();
+    expect(firstJson(many)).toMatchObject({ continueFrom: mock.state.project.head, gate: expect.anything() });
+    expect(firstJson(many)).not.toHaveProperty("audioRecheck");
   });
 
   it("lets a session that opens on a pass with saved work re-read freely", async () => {
@@ -3446,36 +3619,7 @@ describe("first-cut dialogue save checkpoints", () => {
     expect(JSON.parse(textOf(next))).toMatchObject({ from: 116, to: 176 });
   });
 
-  it("reads a page in what is left of its call once a save sent with it has taken the rest", async () => {
-    await scan(0);
-    await scan(58);
-    const release: Array<() => void> = [];
-    const prior = mock.state.extra!;
-    vi.useFakeTimers({ toFake: ["Date"] });
-    mock.state.extra = async (req, res) => {
-      // The save takes 250 s, past the 240 s a call on Claude Code has; the next page's analysis is still running.
-      if (req.path.endsWith("/dialogue-cuts")) vi.setSystemTime(Date.now() + 250_000);
-      if (req.path.endsWith("/dialogue-detections") && (req.body as { from?: number })?.from === 116) {
-        await new Promise<void>(resolve => release.push(resolve));
-        return false;
-      }
-      return prior(req, res);
-    };
-    try {
-      const [saved, next] = await Promise.all([save(24), scan(116)]);
-      expect(JSON.parse(textOf(saved))).toMatchObject({ changes: [{ state: "approved" }] });
-      // The page doesn't wait a call's whole time again: it answers now and is collected on the next read.
-      expect(next.isError, textOf(next)).toBeFalsy();
-      expect(textOf(next)).toContain("Dialogue analysis is still running");
-    } finally {
-      vi.useRealTimers();
-      mock.state.extra = prior;
-      for (const go of release) go();
-    }
-  });
-
-  it("answers a read whose save is still being made at the end of its call, and reads once the save has answered", async () => {
-    // A harness that waits 20 s for a tool: the read has no time left to wait for the save.
+  it("returns the next source page before an in-flight save finishes", async () => {
     const task = Task.parse({ id: "short-wait", projectId: mock.state.timeline!.projectId, kind: "edit", agent: "claude", state: "running",
       instruction: "/first-cut-dialogue", context: { dialogueOperation: "first-cut" }, createdBy: { type: "human", name: "Editor" } });
     const server = createScarletMcpServer(new ScarletClient({ baseUrl: mock.url, token: "tok" }), { projectId: "prj_test", taskId: task.id,
@@ -3501,7 +3645,7 @@ describe("first-cut dialogue save checkpoints", () => {
       await new Promise(r => setTimeout(r, 30));
       const early = await read(116);
       expect(early.isError, textOf(early)).toBeFalsy();
-      expect(textOf(early)).toBe("A save you sent is still being made, and this page is read after it. Call dialogue_scan again with from 116 once it has answered.");
+      expect(firstJson(early)).toMatchObject({ from: 116, to: 176 });
       finishSave();
       expect(JSON.parse(textOf(await save as CallToolResult))).toMatchObject({ changes: [{ state: "approved" }] });
       expect(JSON.parse(textOf(await read(116)))).toMatchObject({ from: 116, to: 176 });
@@ -3512,29 +3656,22 @@ describe("first-cut dialogue save checkpoints", () => {
     }
   });
 
-  it("bounds replay of cached analysis and permits another section when no cut is ready", async () => {
+  it("bounds cached analysis by result size and gives the next unread page", async () => {
     cached = [0, 58, 116, 174, 232].map(start => ({ start, end: start + 60 }));
-    const first = JSON.parse(textOf(await scan(0)));
-    expect(first).toMatchObject({ nextFrom: 116, restoredPages: [{ from: 58 }], saveCheckpoint: { through: 118 } });
-    expect(Object.keys(first).slice(0, 2)).toEqual(["saveCheckpoint", "nextFrom"]);
-    const next = JSON.parse(textOf(await scan(116, first.saveCheckpoint.through)));
-    expect(next).toMatchObject({ from: 116, nextFrom: 232, restoredPages: [{ from: 174 }], saveCheckpoint: { through: 234 } });
-    // The call states the recording and its detectors once, and the checkpoint's sentence is whole only the first time.
+    const first = firstJson(await scan(0));
+    expect(first).toMatchObject({ nextFrom: 174, restoredPages: [{ from: 58 }, { from: 116 }] });
+    const next = firstJson(await scan(first.nextFrom));
+    expect(next).toMatchObject({ from: 174, nextFrom: 290, restoredPages: [{ from: 232 }] });
     expect(next.restoredPages[0]).not.toHaveProperty("mediaId");
     expect(next.restoredPages[0]).not.toHaveProperty("detectors");
-    expect(next.saveCheckpoint.next).toBe("Save this section's settled cuts, or pass noCutsReadyThrough: 234 on your next dialogue_scan.");
-    expect(first.saveCheckpoint.next).toContain("continueFrom");
-    // A read past it with a stale value reads on, and the checkpoint stays (refused until 2026-12-13).
-    const stale = JSON.parse(textOf(await scan(next.nextFrom, first.saveCheckpoint.through)));
-    expect(stale).toMatchObject({ from: 232, saveCheckpoint: { next: expect.stringContaining("noCutsReadyThrough") } });
     expect(mock.requests.some(r => r.path.endsWith("/dialogue-cuts"))).toBe(false);
   });
 
-  it("shares the two-page checkpoint across parallel scans of one recording, and refuses none of them", async () => {
+  it("allows parallel reads on one recording without asking for saves", async () => {
     const reads = await Promise.all([0, 58, 116].map(from => scan(from)));
     expect(reads.filter(result => result.isError)).toHaveLength(0);
     const pages = reads.map(result => JSON.parse(textOf(result)));
-    expect(pages.filter(page => page.saveCheckpoint)).toHaveLength(2);
+    expect(pages.filter(page => page.saveCheckpoint)).toHaveLength(0);
     expect(mock.requests.filter(req => req.path.endsWith("/dialogue-detections"))).toHaveLength(3);
   });
 
@@ -3597,7 +3734,7 @@ it.each(["first cut", "ordinary edit", "partly assessed review", "fully assessed
         { start: 3, end: 3.3, kind: "filler", decision: "review", reason: "An um." },
         { start: 4, end: 4.5, kind: "coaching", decision: "review", reason: "Off-mic note." }] } });
     expect(applied.isError).toBeFalsy();
-    expect(JSON.parse(textOf(applied)).next).toContain("The editor sees a staged cut as a call only once it has your recommendation");
+    expect(JSON.parse(textOf(applied)).next).toContain("dialogue_review_save records recommendations");
     const reminder = (await scan()).reviewReminder;
     if (mode === "fully assessed review") {
       expect(reminder).toBeUndefined();
@@ -3751,6 +3888,7 @@ it("answers a sheet of one frame and a long window, and a long window in scene m
 
 it("reports distinct prepared picture passages and confirmed review saves during a scan", async () => {
   const original = mock.state.extra;
+  seedTimeline({ ...emptyTimeline(mock.state.project.id), version: "v1" });
   const editor = await connect("milestones");
   mock.state.extra = (req, res) => {
     let result;
@@ -3870,7 +4008,7 @@ describe("a dialogue save whose call is stopped", () => {
   });
 
   it("tells again what a stopped dialogue_apply_cuts told nobody", async () => {
-    const part = { ...cuts, range: { start: 0, end: 6 } };
+    const part = { ...cuts, includeEvidence: true, range: { start: 0, end: 6 } };
     const apply = async () => {
       const result = await editor.callTool({ name: "dialogue_apply_cuts", arguments: part }) as CallToolResult;
       expect(result.isError, textOf(result)).toBeFalsy();
@@ -5018,7 +5156,7 @@ it("checks each surviving side independently before preview and save, and report
   } finally { Object.assign(mock.state, original); await editor.close(); }
 });
 
-it("reports a repeated onset that only plays in the fade, then clears it when the outgoing edge moves", async () => {
+async function setupStepOver() {
   const original = { timeline: mock.state.timeline, transcripts: mock.state.transcripts, waveform: mock.state.waveform, extra: mock.state.extra };
   const editor = await connect();
   const tl = emptyTimeline(mock.state.project.id);
@@ -5029,6 +5167,11 @@ it("reports a repeated onset that only plays in the fade, then clears it when th
   mock.state.transcripts = { m1: { ...transcript, segments: [{ id: "s", start: 0, end: 8, text: "Step over, over here.", words }] } };
   mock.state.waveform = (mediaId, from, to, points) => ({ mediaId, from, to, peaks: Array(points).fill(.2), rms: Array(points).fill(.2),
     speechActivity: [{ start: from, end: to }] });
+  return { original, editor, tl, words };
+}
+
+it("reports a repeated onset that only plays in the fade, then clears it when the outgoing edge moves", async () => {
+  const { original, editor, tl, words } = await setupStepOver();
   // The first vowel falls entirely after the picture cut, within the one-frame outgoing audio handle.
   const acoustic = [words[0]!, { text: "o", start: 2.011, end: 2.04 }, ...words.slice(2)];
   mock.state.extra = (req, res) => {
@@ -5056,16 +5199,7 @@ it("reports a repeated onset that only plays in the fade, then clears it when th
 });
 
 it("skips the partial-word check quietly where no speech reading is cached, and still reports a read that failed", async () => {
-  const original = { timeline: mock.state.timeline, transcripts: mock.state.transcripts, waveform: mock.state.waveform, extra: mock.state.extra };
-  const editor = await connect();
-  const tl = emptyTimeline(mock.state.project.id);
-  tl.tracks[1]!.clips.push(makeMediaClip("m1", 0, 8, 0));
-  mock.state.timeline = tl;
-  const words = [{ text: "step", start: 1.4, end: 1.8 }, { text: "over", start: 2.005, end: 2.25 },
-    { text: "over", start: 5.1, end: 5.35 }, { text: "here", start: 5.4, end: 5.7 }];
-  mock.state.transcripts = { m1: { ...transcript, segments: [{ id: "s", start: 0, end: 8, text: "Step over, over here.", words }] } };
-  mock.state.waveform = (mediaId, from, to, points) => ({ mediaId, from, to, peaks: Array(points).fill(.2), rms: Array(points).fill(.2),
-    speechActivity: [{ start: from, end: to }] });
+  const { original, editor, tl, words } = await setupStepOver();
   let failing = false;
   mock.state.extra = (req, res) => {
     if (!req.path.endsWith("/dialogue-detections")) return false;
@@ -5289,7 +5423,7 @@ it("lists a silence the pauses miss with what its picture does, and reports it w
     expect(asked).toHaveLength(page.silences.length);
     expect(asked).toContainEqual([{ mediaId: "m3", from: expect.closeTo(end + 3, 3), to: 15.25 }, { mediaId: "m1", from: expect.closeTo(end, 3), to: 12.25 }]);
 
-    const apply = (cuts: object[]) => call("dialogue_apply_cuts", { version: tl.version, description: "Tightened the tour", range: { start: 0, end: 30 }, cuts });
+    const apply = (cuts: object[]) => call("dialogue_apply_cuts", { includeEvidence: true, version: tl.version, description: "Tightened the tour", range: { start: 0, end: 30 }, cuts });
     const pause = { kind: "pause", picture: "safe", reason: "Static page." };
     // Cut to the result, staged for the editor or kept on purpose, it is decided and not reported.
     // (The 1.4 s before “You” early on, a second or more, is listed now that the part leaves it in.)
@@ -5400,32 +5534,36 @@ describe("checking a short piece of dialogue kept between cuts", () => {
   });
 });
 
-it("reports the pauses and doubled words a saved part still plays, and trims a pause named by the word it follows", async () => {
+const emptyDialogueCuts: NonNullable<MockServer["state"]["extra"]> = (req, res) => {
+  if (!req.path.endsWith("/dialogue-cuts")) return false;
+  res.setHeader("Content-Type", "application/json");
+  res.end(JSON.stringify({ changes: [] }));
+  return true;
+};
+
+async function setupDialoguePart(version: string, clips: MediaClip[], words: Array<{ text: string; start: number; end: number }>, end = 10) {
   const original = { extra: mock.state.extra, waveform: mock.state.waveform, timeline: mock.state.timeline, transcripts: mock.state.transcripts };
   const editor = await connect();
   const tl = emptyTimeline(mock.state.project.id);
-  tl.version = "typing";
-  tl.tracks[0]!.clips = [makeMediaClip("m1", 0, 10, 0)];
+  tl.version = version;
+  tl.tracks[0]!.clips = clips;
   mock.state.timeline = tl;
-  // “have” is said twice, and 0.9 s pass before “signatures.”: under the second the editor's setting trims by itself.
-  const words = [{ text: "a", start: .5, end: .9 }, { text: "note.", start: 1, end: 1.4 }, { text: "You", start: 2, end: 2.4 },
-    { text: "have", start: 2.5, end: 2.9 }, { text: "have", start: 3, end: 3.4 }, { text: "signatures.", start: 4.3, end: 5.2 }, { text: "too", start: 5.3, end: 5.7 }];
-  mock.state.transcripts = { m1: { id: "t1", mediaId: "m1", segments: [{ id: "s", text: words.map(w => w.text).join(" "), words, start: .5, end: 5.7 }] } };
-  mock.state.waveform = (mediaId, from, to, points) => {
-    const levels = Array.from({ length: points }, (_, i) => words.some(w => w.start <= from + (i + .5) * (to - from) / points && from + (i + .5) * (to - from) / points < w.end) ? .2 : .001);
-    return { mediaId, from, to, peaks: levels, rms: levels, speechActivity: words.map(w => ({ start: w.start, end: w.end })) };
-  };
-  mock.state.extra = (req, res) => {
-    if (!req.path.endsWith("/dialogue-cuts")) return false;
-    res.setHeader("Content-Type", "application/json");
-    res.end(JSON.stringify({ changes: [] }));
-    return true;
-  };
+  mock.state.transcripts = { m1: { id: "t1", mediaId: "m1", segments: [{ id: "s", text: words.map(w => w.text).join(" "), words, start: words[0]!.start, end: words.at(-1)!.end }] } };
+  mock.state.waveform = (mediaId, from, to, points) => spokenWaveform(mediaId, from, to, points, words);
+  mock.state.extra = emptyDialogueCuts;
   const apply = async (...cuts: object[]) => {
-    const r = await editor.callTool({ name: "dialogue_apply_cuts", arguments: { version: tl.version, description: "Tightened the tour", range: { start: 0, end: 10 }, cuts } }) as CallToolResult;
+    const r = await editor.callTool({ name: "dialogue_apply_cuts", arguments: { includeEvidence: true, version: tl.version, description: "Tightened the tour", range: { start: 0, end }, cuts } }) as CallToolResult;
     expect(r.isError, textOf(r)).toBeFalsy();
     return JSON.parse(textOf(r));
   };
+  return { original, editor, tl, apply };
+}
+
+it("reports the pauses and doubled words a saved part still plays, and trims a pause named by the word it follows", async () => {
+  // “have” is said twice, and 0.9 s pass before “signatures.”: under the second the editor's setting trims by itself.
+  const words = [{ text: "a", start: .5, end: .9 }, { text: "note.", start: 1, end: 1.4 }, { text: "You", start: 2, end: 2.4 },
+    { text: "have", start: 2.5, end: 2.9 }, { text: "have", start: 3, end: 3.4 }, { text: "signatures.", start: 4.3, end: 5.2 }, { text: "too", start: 5.3, end: 5.7 }];
+  const { original, editor, apply } = await setupDialoguePart("typing", [makeMediaClip("m1", 0, 10, 0)], words);
   const tail = { kind: "pause", reason: "Room tone after the last word.", start: 6.2, end: 9.4, decision: "cut" };
   try {
     const first = await apply(tail);
@@ -5451,34 +5589,18 @@ it("reports the pauses and doubled words a saved part still plays, and trims a p
 });
 
 it("places a part's pauses and silences in the part when an opening plays the same words first", async () => {
-  const original = { extra: mock.state.extra, waveform: mock.state.waveform, timeline: mock.state.timeline, transcripts: mock.state.transcripts };
-  const editor = await connect();
-  const tl = emptyTimeline(mock.state.project.id);
-  tl.version = "opening";
   // The opening is the talk's first 7 s, copied to the start. The part is over the talk, from 7 s.
-  tl.tracks[0]!.clips = [makeMediaClip("m1", 0, 7, 0), makeMediaClip("m1", 0, 10, 7)];
-  mock.state.timeline = tl;
   const words = [{ text: "note.", start: 1, end: 1.4 }, { text: "You", start: 2, end: 2.4 }, { text: "have", start: 2.5, end: 2.9 }, { text: "signatures.", start: 5.4, end: 6 }];
-  mock.state.transcripts = { m1: { id: "t1", mediaId: "m1", segments: [{ id: "s", text: words.map(w => w.text).join(" "), words, start: 1, end: 6 }] } };
-  mock.state.waveform = (mediaId, from, to, points) => {
-    const levels = Array.from({ length: points }, (_, i) => words.some(w => w.start <= from + (i + .5) * (to - from) / points && from + (i + .5) * (to - from) / points < w.end) ? .2 : .001);
-    return { mediaId, from, to, peaks: levels, rms: levels, speechActivity: words.map(w => ({ start: w.start, end: w.end })) };
-  };
-  mock.state.extra = (req, res) => {
-    if (!req.path.endsWith("/dialogue-cuts")) return false;
-    res.setHeader("Content-Type", "application/json");
-    res.end(JSON.stringify({ changes: [] }));
-    return true;
-  };
+  const { original, editor, tl } = await setupDialoguePart("opening", [makeMediaClip("m1", 0, 7, 0), makeMediaClip("m1", 0, 10, 7)], words);
   try {
-    const r = await editor.callTool({ name: "dialogue_apply_cuts", arguments: { version: tl.version, description: "Tightened the talk", range: { start: 7, end: 17 },
+    const r = await editor.callTool({ name: "dialogue_apply_cuts", arguments: { includeEvidence: true, version: tl.version, description: "Tightened the talk", range: { start: 7, end: 17 },
       cuts: [{ kind: "pause", reason: "Room tone after the last word.", start: 13.5, end: 16.5, decision: "cut" }] } }) as CallToolResult;
     expect(r.isError, textOf(r)).toBeFalsy();
     const saved = JSON.parse(textOf(r));
     expect(saved.keptPauses).toMatchObject([{ at: 8.4, seconds: .6, after: "note.", before: "You" }]);
     expect(saved.keptSilences).toMatchObject([{ at: 9.9, seconds: 2.5, after: "have", before: "signatures." }]);
     // The opening's own wait was not listed there: a part over the opening lists it.
-    const opening = await editor.callTool({ name: "dialogue_apply_cuts", arguments: { version: tl.version, description: "Tightened the opening", range: { start: 0, end: 7 },
+    const opening = await editor.callTool({ name: "dialogue_apply_cuts", arguments: { includeEvidence: true, version: tl.version, description: "Tightened the opening", range: { start: 0, end: 7 },
       cuts: [{ kind: "pause", reason: "Room tone after the last word.", start: 6.2, end: 6.8, decision: "cut" }] } }) as CallToolResult;
     expect(opening.isError, textOf(opening)).toBeFalsy();
     expect(JSON.parse(textOf(opening)).keptSilences).toMatchObject([{ at: 2.9, seconds: 2.5, after: "have", before: "signatures." }]);
@@ -5518,7 +5640,7 @@ it("places each copy of what a part still plays where that copy plays, in a part
     return true;
   };
   try {
-    const r = await editor.callTool({ name: "dialogue_apply_cuts", arguments: { version: tl.version, description: "Tightened the talk", range: { start: 0, end: 17.7 },
+    const r = await editor.callTool({ name: "dialogue_apply_cuts", arguments: { includeEvidence: true, version: tl.version, description: "Tightened the talk", range: { start: 0, end: 17.7 },
       cuts: [{ kind: "pause", reason: "A wait before the first line.", start: 6.4, end: 8.6, decision: "cut" }] } }) as CallToolResult;
     expect(r.isError, textOf(r)).toBeFalsy();
     const saved = JSON.parse(textOf(r));
@@ -5537,29 +5659,8 @@ it("places each copy of what a part still plays where that copy plays, in a part
 });
 
 it("lists a silence once per pass, and again once a cut leaves it another length", async () => {
-  const original = { extra: mock.state.extra, waveform: mock.state.waveform, timeline: mock.state.timeline, transcripts: mock.state.transcripts };
-  const editor = await connect();
-  const tl = emptyTimeline(mock.state.project.id);
-  tl.version = "waits";
-  tl.tracks[0]!.clips = [makeMediaClip("m1", 0, 7, 0)];
-  mock.state.timeline = tl;
   const words = [{ text: "a", start: .5, end: .9 }, { text: "note.", start: 1, end: 1.4 }, { text: "You", start: 3, end: 3.4 }, { text: "have", start: 3.5, end: 3.9 }];
-  mock.state.transcripts = { m1: { id: "t1", mediaId: "m1", segments: [{ id: "s", text: words.map(w => w.text).join(" "), words, start: .5, end: 3.9 }] } };
-  mock.state.waveform = (mediaId, from, to, points) => {
-    const levels = Array.from({ length: points }, (_, i) => words.some(w => w.start <= from + (i + .5) * (to - from) / points && from + (i + .5) * (to - from) / points < w.end) ? .2 : .001);
-    return { mediaId, from, to, peaks: levels, rms: levels, speechActivity: words.map(w => ({ start: w.start, end: w.end })) };
-  };
-  mock.state.extra = (req, res) => {
-    if (!req.path.endsWith("/dialogue-cuts")) return false;
-    res.setHeader("Content-Type", "application/json");
-    res.end(JSON.stringify({ changes: [] }));
-    return true;
-  };
-  const apply = async (...cuts: object[]) => {
-    const r = await editor.callTool({ name: "dialogue_apply_cuts", arguments: { version: tl.version, description: "Tightened the tour", range: { start: 0, end: 7 }, cuts } }) as CallToolResult;
-    expect(r.isError, textOf(r)).toBeFalsy();
-    return JSON.parse(textOf(r));
-  };
+  const { original, editor, apply } = await setupDialoguePart("waits", [makeMediaClip("m1", 0, 7, 0)], words, 7);
   const tail = { kind: "pause", reason: "Room tone after the last word.", start: 4.4, end: 6.6, decision: "cut" };
   try {
     expect((await apply(tail)).keptSilences).toEqual([{ at: 1.4, seconds: 1.6, after: "note.", before: "You", afterWord: 1 }]);
@@ -5599,7 +5700,7 @@ it("lists no pause or silence of a part where its clip plays another audio track
     tl.tracks[0]!.clips = [makeMediaClip("m1", 0, 10, 0, { audioTrack })];
     mock.state.timeline = tl;
     try {
-      const r = await editor.callTool({ name: "dialogue_apply_cuts", arguments: { version: tl.version, description: "Tightened the end", range: { start: 0, end: 10 },
+      const r = await editor.callTool({ name: "dialogue_apply_cuts", arguments: { includeEvidence: true, version: tl.version, description: "Tightened the end", range: { start: 0, end: 10 },
         cuts: [{ kind: "coaching", reason: "Talk after the show.", summary: "Cut the talk after the show", start: 6.5, end: 9, decision: "cut" }] } }) as CallToolResult;
       expect(r.isError, textOf(r)).toBeFalsy();
       return JSON.parse(textOf(r));
@@ -5656,7 +5757,7 @@ it("returns the quiet words between two pause cuts at their saved timeline posit
     const cuts = [{ ...pause, start: 1.2, end: 1.8 },
       ...(keep ? [{ ...pause, kind: "coaching", decision: "keep", start: 2, end: 2.7 }] : []),
       { ...pause, start: 2.9, end: 4.4 }];
-    const r = await session.callTool({ name: "dialogue_apply_cuts", arguments: { version: tl.version, description: "Trimmed pauses.", cuts, only } }) as CallToolResult;
+    const r = await session.callTool({ name: "dialogue_apply_cuts", arguments: { includeEvidence: true, version: tl.version, description: "Trimmed pauses.", cuts, only } }) as CallToolResult;
     expect(r.isError, textOf(r)).toBeFalsy();
     return JSON.parse(textOf(r));
   };
@@ -5730,7 +5831,7 @@ it("reports a surviving muttered lead-in when a cut removes only the trailing ed
   const runCut = async (session = editor) => {
     const r = await session.callTool({
       name: "dialogue_apply_cuts",
-      arguments: {
+      arguments: { includeEvidence: true,
         version: tl.version,
         description: "Cut note.",
         cuts: [{ start: 4.2, end: 7.4, kind: "coaching", decision: "cut", reason: "Editor note.", summary: "Cut editor note" }],
@@ -5766,7 +5867,7 @@ it("reports a surviving muttered lead-in when a cut removes only the trailing ed
     try {
       const r = await loudSession.callTool({
         name: "dialogue_apply_cuts",
-        arguments: {
+        arguments: { includeEvidence: true,
           version: tl.version,
           description: "Cut note.",
           cuts: [{ start: 3.4, end: 7.8, kind: "coaching", decision: "cut", reason: "Editor note.", summary: "Cut editor note" }],
@@ -5821,7 +5922,7 @@ it("says what the recording holds between two words, in the transcript and in wh
     return true;
   };
   const apply = async (...cuts: object[]) => {
-    const r = await editor.callTool({ name: "dialogue_apply_cuts", arguments: { version: tl.version, description: "Tightened", range: { start: 0, end: 10 }, cuts } }) as CallToolResult;
+    const r = await editor.callTool({ name: "dialogue_apply_cuts", arguments: { includeEvidence: true, version: tl.version, description: "Tightened", range: { start: 0, end: 10 }, cuts } }) as CallToolResult;
     expect(r.isError, textOf(r)).toBeFalsy();
     return JSON.parse(textOf(r));
   };
@@ -5933,31 +6034,10 @@ it("saves a pause trim that takes only the quiet between takes the transcript ti
 });
 
 it("counts a silence as decided when its keep names words or its range is protected for the picture", async () => {
-  const original = { extra: mock.state.extra, waveform: mock.state.waveform, timeline: mock.state.timeline, transcripts: mock.state.transcripts };
-  const editor = await connect();
-  const tl = emptyTimeline(mock.state.project.id);
-  tl.version = "typing";
-  tl.tracks[0]!.clips = [makeMediaClip("m1", 0, 10, 0)];
-  mock.state.timeline = tl;
   // 3.6 s without a word between “note.” and “You”, and a shorter pause before “signatures.”.
   const words = [{ text: "a", start: .5, end: .9 }, { text: "note.", start: 1, end: 1.4 }, { text: "You", start: 5, end: 5.4 },
     { text: "have", start: 5.5, end: 5.9 }, { text: "signatures.", start: 7, end: 7.6 }];
-  mock.state.transcripts = { m1: { id: "t1", mediaId: "m1", segments: [{ id: "s", text: words.map(w => w.text).join(" "), words, start: .5, end: 7.6 }] } };
-  mock.state.waveform = (mediaId, from, to, points) => {
-    const levels = Array.from({ length: points }, (_, i) => words.some(w => w.start <= from + (i + .5) * (to - from) / points && from + (i + .5) * (to - from) / points < w.end) ? .2 : .001);
-    return { mediaId, from, to, peaks: levels, rms: levels, speechActivity: words.map(w => ({ start: w.start, end: w.end })) };
-  };
-  mock.state.extra = (req, res) => {
-    if (!req.path.endsWith("/dialogue-cuts")) return false;
-    res.setHeader("Content-Type", "application/json");
-    res.end(JSON.stringify({ changes: [] }));
-    return true;
-  };
-  const apply = async (...cuts: object[]) => {
-    const r = await editor.callTool({ name: "dialogue_apply_cuts", arguments: { version: tl.version, description: "Tightened the tour", range: { start: 0, end: 10 }, cuts } }) as CallToolResult;
-    expect(r.isError, textOf(r)).toBeFalsy();
-    return JSON.parse(textOf(r));
-  };
+  const { original, editor, tl, apply } = await setupDialoguePart("typing", [makeMediaClip("m1", 0, 10, 0)], words);
   const pause = { kind: "pause", reason: "He is typing the note." };
   const cut = { ...pause, start: 6.1, end: 6.8, decision: "cut", summary: "Shorten the pause before signatures." };
   try {
@@ -6856,7 +6936,7 @@ it("makes a J cut as a timeline_propose step that leaves both sound edges in qui
   const c = await connect("task-split");
   try {
     await c.callTool({ name: "timeline_get", arguments: {} });
-    const split = (leads: number, step: object = {}) => c.callTool({ name: "timeline_propose", arguments: { intent: "requested", description: "Lead the answer's voice into the cut",
+    const split = (leads: number, step: object = {}) => c.callTool({ name: "timeline_propose", arguments: { includeEvidence: true, intent: "requested", description: "Lead the answer's voice into the cut",
       ops: [{ op: "splitJoin", leftClipId: "first", rightClipId: "second", leads, ...step }], reason: "The answer's voice leads into the cut." } }) as Promise<CallToolResult>;
     // What nobody would choose is refused with the step named: a join that isn't there, sound never recorded, both ways at once.
     expect(textOf(await split(0.2, { leftClipId: "second", rightClipId: "first" }))).toContain("ops[0] (splitJoin): Nothing on v1 cuts to first");
@@ -6887,7 +6967,7 @@ it.each([
   ["puts a cut back", { op: "restoreCut", at: 2.2 }],
   ["moves a cut", { op: "adjustCut", at: 2.2, sourceOut: 2 }],
   ["makes a J cut", { op: "splitJoin", leftClipId: "first", rightClipId: "second", leads: 0.2 }],
-])("asks for the change's own reason when an edit that %s gives none", async (_, step) => {
+])("keeps the explanation optional for an edit that %s", async (_, step) => {
   const original = { timeline: mock.state.timeline, waveform: mock.state.waveform };
   const tl = emptyTimeline(mock.state.project.id);
   tl.version = "no-reason";
@@ -6899,9 +6979,10 @@ it.each([
   try {
     await c.callTool({ name: "timeline_get", arguments: {} });
     const propose = (more: object = {}) => c.callTool({ name: "timeline_propose", arguments: { intent: "requested", description: "Change the cut", ops: [step], ...more } }) as Promise<CallToolResult>;
-    const refused = await propose();
-    expect(refused.isError).toBe(true);
-    expect(textOf(refused)).toBe("Error: Give reason for the change so the editor can see why you made it.");
+    const direct = await propose();
+    expect(direct.isError, textOf(direct)).toBeFalsy();
+    mock.state.timeline = tl;
+    await c.callTool({ name: "timeline_get", arguments: {} });
     // With one, it is saved, and the edit's own row says it too.
     const saved = await propose({ reason: "The full thought reads better." });
     expect(saved.isError, textOf(saved)).toBeFalsy();
@@ -6992,21 +7073,20 @@ it("moves a first cut's edge off a piece of sound and reports it, and refuses a 
 const estimated = { ...transcript, aligning: { through: 1 }, segments: transcript.segments.map(s => ({ ...s,
   words: s.words.map(w => w.end <= 1 ? w : { ...w, start: w.start - 0.3, end: w.end - 0.3 }) })) };
 
-it("reads a transcript whose words are still being placed on the audio, and holds a cut until its words are", async () => {
+async function setupTranscriptVersion(version: string, m1: Transcript) {
   const original = { extra: mock.state.extra, timeline: mock.state.timeline, waveform: mock.state.waveform, transcripts: mock.state.transcripts };
   const tl = emptyTimeline(mock.state.project.id);
-  tl.version = "aligning";
+  tl.version = version;
   tl.tracks[0]!.clips = [makeMediaClip("m1", 0, 6, 0)];
   mock.state.timeline = tl;
   mock.state.waveform = spokenWaveform;
-  mock.state.extra = (req, res) => {
-    if (!req.path.endsWith("/dialogue-cuts")) return false;
-    res.setHeader("Content-Type", "application/json");
-    res.end(JSON.stringify({ changes: [] }));
-    return true;
-  };
-  mock.state.transcripts = { m1: estimated };
-  const editor = await connect(undefined, undefined, undefined, 0);
+  mock.state.extra = emptyDialogueCuts;
+  mock.state.transcripts = { m1 };
+  return { original, tl, editor: await connect(undefined, undefined, undefined, 0) };
+}
+
+it("reads a transcript whose words are still being placed on the audio, and holds a cut until its words are", async () => {
+  const { original, tl, editor } = await setupTranscriptVersion("aligning", estimated);
   try {
     // The words and their indices can be read at once. The result says how far their times are final.
     const read = textOf(await editor.callTool({ name: "transcript_get", arguments: { mediaId: "m1", fromWord: 4, toWord: 4 } }) as CallToolResult);
@@ -7138,20 +7218,7 @@ it.each(["transcript_get", "transcript_search"])("refuses a word reference %s sh
 });
 
 it("holds word references against the words from before the model's own transcript_fix only until it reads them again", async () => {
-  const original = { extra: mock.state.extra, timeline: mock.state.timeline, waveform: mock.state.waveform, transcripts: mock.state.transcripts };
-  const tl = emptyTimeline(mock.state.project.id);
-  tl.version = "fixed";
-  tl.tracks[0]!.clips = [makeMediaClip("m1", 0, 6, 0)];
-  mock.state.timeline = tl;
-  mock.state.waveform = spokenWaveform;
-  mock.state.extra = (req, res) => {
-    if (!req.path.endsWith("/dialogue-cuts")) return false;
-    res.setHeader("Content-Type", "application/json");
-    res.end(JSON.stringify({ changes: [] }));
-    return true;
-  };
-  mock.state.transcripts = { m1: structuredClone(transcript) };
-  const editor = await connect(undefined, undefined, undefined, 0);
+  const { original, tl, editor } = await setupTranscriptVersion("fixed", structuredClone(transcript));
   try {
     const read = async (fromWord: number, toWord: number) => textOf(await editor.callTool({ name: "transcript_get", arguments: { mediaId: "m1", fromWord, toWord } }) as CallToolResult);
     const fix = async (args: object) => firstJson(await editor.callTool({ name: "transcript_fix", arguments: { mediaIds: ["m1"], ...args } }) as CallToolResult);
@@ -7191,20 +7258,7 @@ it("holds word references against the words from before the model's own transcri
 });
 
 it("refuses a word reference from an earlier read even after a later read showed the new list", async () => {
-  const original = { extra: mock.state.extra, timeline: mock.state.timeline, waveform: mock.state.waveform, transcripts: mock.state.transcripts };
-  const tl = emptyTimeline(mock.state.project.id);
-  tl.version = "reread-twice";
-  tl.tracks[0]!.clips = [makeMediaClip("m1", 0, 6, 0)];
-  mock.state.timeline = tl;
-  mock.state.waveform = spokenWaveform;
-  mock.state.extra = (req, res) => {
-    if (!req.path.endsWith("/dialogue-cuts")) return false;
-    res.setHeader("Content-Type", "application/json");
-    res.end(JSON.stringify({ changes: [] }));
-    return true;
-  };
-  mock.state.transcripts = { m1: estimated };
-  const editor = await connect(undefined, undefined, undefined, 0);
+  const { original, tl, editor } = await setupTranscriptVersion("reread-twice", estimated);
   try {
     expect(textOf(await editor.callTool({ name: "transcript_get", arguments: { mediaId: "m1" } }) as CallToolResult)).toContain("#4 2.20-2.40 Um,");
     const [segment] = transcript.segments;
@@ -7894,6 +7948,105 @@ describe("dialogue_apply_cuts receipts and lost batches", () => {
       expect(only.isError, textOf(only)).toBeFalsy();
       const other = await editor.callTool({ name: "dialogue_apply_cuts", arguments: { version: tl.version, only: "filler", description: "Took out the first take.", cuts: [retake] } }) as CallToolResult;
       expect(textOf(other)).toContain('every decision must be kind "filler"');
+    } finally {
+      restore();
+      await editor.close();
+    }
+  });
+
+  it("keeps a removeRepeat cut when its acoustically placed edge enters the kept delivery's leading or trailing quiet, and still blocks other cuts", async () => {
+    const { tl, sent, restore } = await setup({ changes: [] });
+    const clipId = tl.tracks[0]!.clips[0]!.id;
+    const saving = mock.state.extra;
+    // Both occurrences overlap the quiet gap in raw transcript timing: first starts speaking at 12.0–12.3,
+    // second is timed 12.35–13.0 while actually speaking 12.6–13.0 (leading silence inside Whisper's span).
+    const wordsFirst = [
+      { text: "Watch.", start: 10.4, end: 11 },
+      { text: "next", start: 12, end: 12.3 },
+      { text: "next", start: 12.35, end: 13 },
+      { text: "create", start: 14, end: 14.6 },
+    ];
+    // Symmetric fixture further down the clip so cached waveform measurements don't overlap.
+    const wordsSecond = [
+      { text: "Watch.", start: 15.0, end: 15.4 },
+      { text: "then", start: 16.0, end: 16.7 },
+      { text: "then", start: 16.75, end: 17.1 },
+      { text: "done", start: 18.0, end: 18.6 },
+    ];
+    const audible: Array<[number, number]> = [
+      [10.4, 11], [12, 12.3], [12.6, 13], [14, 14.6],
+      [15.0, 15.4], [16.0, 16.4], [16.75, 17.1], [18.0, 18.6],
+    ];
+    const speechActivity = audible.map(([start, end]) => ({ start, end }));
+    mock.state.waveform = (mediaId, from, to, points) => {
+      const rms = Array.from({ length: points }, (_, i) => {
+        const t = from + (i + .5) * (to - from) / points;
+        return audible.some(([a, b]) => t >= a && t < b) ? .1 : .001;
+      });
+      return { mediaId, from, to, peaks: rms, rms, speechActivity };
+    };
+    const repeats = [
+      { id: "rep_next", phrase: "next", first: { start: 2, end: 2.3 }, second: { start: 2.35, end: 3 }, before: "Watch.", after: "create", atJoin: false,
+        occurrences: {
+          first: { mediaId: "m1", clipId, words: [wordsFirst[1]!], before: wordsFirst[0], after: wordsFirst[2] },
+          second: { mediaId: "m1", clipId, words: [wordsFirst[2]!], before: wordsFirst[1], after: wordsFirst[3] },
+        } },
+      { id: "rep_then", phrase: "then", first: { start: 6, end: 6.7 }, second: { start: 6.75, end: 7.1 }, before: "Watch.", after: "done", atJoin: false,
+        occurrences: {
+          first: { mediaId: "m1", clipId, words: [wordsSecond[1]!], before: wordsSecond[0], after: wordsSecond[2] },
+          second: { mediaId: "m1", clipId, words: [wordsSecond[2]!], before: wordsSecond[1], after: wordsSecond[3] },
+        } },
+      // Widely separated pair so neither cut's quiet padding overlaps the other; removing both must still be blocked.
+      { id: "rep_watch", phrase: "Watch.", first: { start: 0.4, end: 1 }, second: { start: 5, end: 5.4 }, before: "", after: "then", atJoin: false,
+        occurrences: {
+          first: { mediaId: "m1", clipId, words: [wordsFirst[0]!], after: wordsFirst[1] },
+          second: { mediaId: "m1", clipId, words: [wordsSecond[0]!], before: wordsFirst[3], after: wordsSecond[1] },
+        } },
+    ];
+    mock.state.transcripts = { m1: { id: "t1", mediaId: "m1", segments: [{ id: "s", text: [...wordsFirst, ...wordsSecond].map(w => w.text).join(" "), words: [...wordsFirst, ...wordsSecond], start: 10.4, end: 18.6 }] } };
+    mock.state.extra = (req, res) => {
+      if (!req.path.endsWith("/repeat-audit")) return saving!(req, res);
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ version: tl.version, heard: repeats.length, remaining: repeats.length, repeats, staged: 0 }));
+      return true;
+    };
+    const editor = await connect("task_own_quiet");
+    try {
+      await editor.callTool({ name: "dialogue_check_repeats", arguments: { version: tl.version } });
+      const cutFirst = { kind: "retake", decision: "cut", reason: "Earlier take.", summary: "Cut first “next”", removeRepeat: { id: "rep_next", occurrence: "first" } };
+      const r1 = await editor.callTool({ name: "dialogue_apply_cuts", arguments: { version: tl.version, description: "Cut first take.", cuts: [cutFirst] } }) as CallToolResult;
+      expect(r1.isError, textOf(r1)).toBeFalsy();
+      expect(firstJson(r1).notSaved).toBeUndefined();
+      const b1 = sent[0] as { cuts: Array<{ start: number; end: number }>; kept: Array<{ start: number; end: number }> };
+      expect(b1.cuts).toHaveLength(1);
+      expect(b1.cuts[0]!.end).toBeGreaterThan(2.35);
+      expect(b1.cuts[0]!.end).toBeLessThan(3);
+      expect(b1.kept).toContainEqual({ start: b1.cuts[0]!.end, end: 3 });
+
+      // Another cut reaching the kept second delivery is still set aside, while cutFirst saves, and notSaved precedes changes.
+      const over = { kind: "retake", decision: "cut", start: 2.8, end: 3.1, reason: "Extra.", summary: "Cut kept “next”" };
+      const r2 = await editor.callTool({ name: "dialogue_apply_cuts", arguments: { version: tl.version, description: "Cut both.", cuts: [cutFirst, over] } }) as CallToolResult;
+      expect(firstJson(r2).notSaved).toMatchObject({ cuts: [1] });
+      expect(textOf(r2).indexOf('"notSaved"')).toBeLessThan(textOf(r2).indexOf('"changes"'));
+
+      // Symmetric case: removing the second delivery when the first delivery's raw end sits in trailing quiet.
+      const cutSecond = { kind: "retake", decision: "cut", reason: "Later take.", summary: "Cut second “then”", removeRepeat: { id: "rep_then", occurrence: "second" } };
+      const r3 = await editor.callTool({ name: "dialogue_apply_cuts", arguments: { version: tl.version, description: "Cut second take.", cuts: [cutSecond] } }) as CallToolResult;
+      expect(r3.isError, textOf(r3)).toBeFalsy();
+      expect(firstJson(r3).notSaved).toBeUndefined();
+      const b3 = sent[2] as { cuts: Array<{ start: number; end: number }>; kept: Array<{ start: number; end: number }> };
+      expect(b3.cuts[0]!.start).toBeLessThan(6.7);
+      expect(b3.cuts[0]!.start).toBeGreaterThan(6);
+      expect(b3.kept).toContainEqual({ start: 6, end: b3.cuts[0]!.start });
+
+      // Submitting both occurrences of the same pair in one batch is still blocked.
+      const both = [
+        { kind: "retake", decision: "cut", reason: "First.", summary: "Cut first", removeRepeat: { id: "rep_watch", occurrence: "first" } },
+        { kind: "retake", decision: "cut", reason: "Second.", summary: "Cut second", removeRepeat: { id: "rep_watch", occurrence: "second" } },
+      ];
+      const r4 = await editor.callTool({ name: "dialogue_apply_cuts", arguments: { version: tl.version, description: "Cut both.", cuts: both } }) as CallToolResult;
+      expect(firstJson(r4).notSaved?.cuts).toEqual([0, 1]);
+      expect(sent).toHaveLength(3);
     } finally {
       restore();
       await editor.close();

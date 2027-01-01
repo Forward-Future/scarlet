@@ -161,6 +161,8 @@ describe("an MP4 of the helper's pictures", () => {
     await expect(write(records)).resolves.toBeUndefined();
     await expect(write(records.slice(1))).rejects.toThrow(); // starts without a keyframe
     await expect(write(records.slice(0, -1), { count: records.length })).rejects.toThrow(); // one short
+    const metadata = Buffer.concat([records[1]!.subarray(0, 4), Buffer.from([0, 0, 0, 1, 6, 5, 22]), Buffer.alloc(22, 42), Buffer.from([128])]);
+    await expect(write([records[0]!, metadata, ...records.slice(2)])).rejects.toThrow(); // every timestamp, but one has only SEI
     await expect(write([...records.slice(0, -1), records.at(-2)!])).rejects.toThrow(); // one twice
     await expect(write(records, { lead: 0 })).rejects.toThrow(); // shown before it is decoded
     await expect(write([Buffer.alloc(40, 7), ...records.slice(1)])).rejects.toThrow(); // no start code

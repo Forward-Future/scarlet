@@ -1,14 +1,30 @@
+import { createHash } from "node:crypto";
 import { Agent as HttpAgent, request as httpRequest, type ClientRequestArgs, type IncomingMessage } from "node:http";
-import { Readable, type Duplex } from "node:stream";
+import { Readable, Transform, type Duplex } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { createGunzip, createGzip } from "node:zlib";
 import { computerKinds } from "@scarlet/shared";
 import { z } from "zod/v3";
 import { HttpError } from "../errors.js";
+import type { HeldAnswer, HeldFor } from "./heldAnswers.js";
 
 /** Where every Scarlet listens inside the editor's Tailscale account (scarlet-net). */
 export const LINK_PORT = 43872;
 /** How long the Scarlet that answers has been running, in ms. */
 export const UPTIME_HEADER = "x-scarlet-uptime";
+/**
+ * Between two Scarlets a large JSON answer travels gzipped: the one asking says it can unpack it, the one answering says
+ * how long it is unpacked. A Scarlet from before either knows neither, and both get plain JSON. The headers are the link's
+ * own because scarlet-net's proxy (Go's) asks for and undoes the standard encoding before an answer leaves the computer.
+ */
+export const PACK_HEADER = "x-scarlet-pack";
+export const UNPACKED_HEADER = "x-scarlet-unpacked";
+/** The hash of the answer the asking computer still has, and the reply that the answer is the same one. */
+export const HELD_HEADER = "x-scarlet-held";
+export const SAME_HEADER = "x-scarlet-same";
+/** A larger answer goes as it is, and one that says it unpacks to more is refused. */
+export const MAX_PACKED_BYTES = 64 * 1024 * 1024;
+const MIN_PACKED_BYTES = 1024;
 /** The connection led to a Scarlet that has stopped since. Another one runs there now. */
 export class EarlierRun extends Error {}
 export const DeviceId = z.string().uuid();
@@ -17,11 +33,14 @@ export const Hello = z.object({ managedServer: z.boolean().optional(), id: Devic
   kind: z.enum(computerKinds).optional().catch(undefined) });
 export type Hello = z.infer<typeof Hello>;
 
+/** On a moved project's records sent packed (packedRecords.ts): the hash of the text they unpack to. */
+export const PACKED_HEADER = "x-scarlet-packed-records";
+
 export const forwardHeaders = (src: Headers) => {
   const out: Record<string, string> = {};
   for (const name of [
     "content-type", "content-length", "accept", "range", "if-none-match", "if-range",
-    "x-scarlet-request-id", "x-scarlet-download", "x-scarlet-offset",
+    "x-scarlet-request-id", "x-scarlet-download", "x-scarlet-offset", PACKED_HEADER,
   ]) {
     const v = src.get(name);
     if (v) out[name] = v;
@@ -60,7 +79,62 @@ export class PeerAgent extends HttpAgent {
   }
 }
 
-function toWebResponse(response: IncomingMessage, method?: string): Response {
+const hashOf = (text: Uint8Array) => createHash("sha256").update(text).digest("base64url");
+
+/**
+ * The link's answer to another computer, gzipped when that computer can read it and it is JSON large enough to gain. When
+ * that computer still has the same answer, it is only told so.
+ */
+export async function packAnswer(req: Request, response: Response): Promise<Response> {
+  // A stream has no length to give, so it is never held up here.
+  const bytes = Number(response.headers.get("content-length"));
+  if (req.headers.get(PACK_HEADER) !== "gzip" || req.method === "HEAD" || !response.body || response.status === 206 ||
+      !(bytes >= MIN_PACKED_BYTES && bytes <= MAX_PACKED_BYTES) || response.headers.has("content-encoding") ||
+      !/^application\/json(?:;|$)/i.test(response.headers.get("content-type") ?? "")) return response;
+  const headers = new Headers(response.headers);
+  headers.delete("content-length");
+  headers.set(UNPACKED_HEADER, String(bytes));
+  const held = req.method === "GET" && response.status === 200 ? req.headers.get(HELD_HEADER) : null;
+  let body = response.body;
+  if (held) {
+    const text = new Uint8Array(await response.arrayBuffer());
+    if (hashOf(text) === held) {
+      headers.set(SAME_HEADER, "1");
+      return new Response(null, { status: 200, headers });
+    }
+    body = new Response(text).body!;
+  }
+  const gzip = createGzip({ chunkSize: 64 * 1024 });
+  // A failure on either side ends both, and the other computer sees an answer cut short.
+  pipeline(Readable.fromWeb(body as never), gzip).catch(() => {});
+  return new Response(Readable.toWeb(gzip) as ReadableStream<Uint8Array>, { status: response.status, headers });
+}
+
+/** Unpacks an answer to exactly the length it said, or fails. `keep` gets one that arrived whole. */
+function unpack(packed: Readable, length: number, keep?: (answer: HeldAnswer) => void): Readable {
+  let bytes = 0;
+  const parts: Buffer[] = [], hash = createHash("sha256");
+  if (keep) packed.on("data", (part: Buffer) => { parts.push(part); });
+  const exact = new Transform({
+    transform(chunk: Buffer, _, done) {
+      bytes += chunk.length;
+      if (bytes > length) done(new Error("The answer is longer than it said."));
+      else {
+        if (keep) hash.update(chunk);
+        done(null, chunk);
+      }
+    },
+    flush(done) {
+      if (bytes !== length) { done(new Error("The answer is shorter than it said.")); return; }
+      keep?.({ hash: hash.digest("base64url"), packed: Buffer.concat(parts), length });
+      done();
+    },
+  });
+  pipeline(packed, createGunzip({ chunkSize: 64 * 1024 }), exact).catch(() => {});
+  return exact;
+}
+
+function toWebResponse(response: IncomingMessage, method?: string, held?: HeldAnswer, keep?: (answer: HeldAnswer) => void): Response {
   const headers = new Headers();
   for (const name of ["content-type","content-length","content-range","accept-ranges","content-disposition","cache-control","etag","last-modified","x-scarlet-next-start","x-scarlet-playback-deferred","x-scarlet-progressive","x-scarlet-playback-windows",UPTIME_HEADER]) {
     const v = response.headers[name];
@@ -68,7 +142,17 @@ function toWebResponse(response: IncomingMessage, method?: string): Response {
   }
   const status = response.statusCode ?? 502;
   if (method === "HEAD" || [204, 304].includes(status)) { response.resume(); return new Response(null, { status, headers }); }
-  return new Response(Readable.toWeb(response) as ReadableStream<Uint8Array>, { status, headers });
+  const unpacked = response.headers[UNPACKED_HEADER];
+  if (unpacked === undefined) return new Response(Readable.toWeb(response) as ReadableStream<Uint8Array>, { status, headers });
+  const length = Number(unpacked), same = response.headers[SAME_HEADER] === "1";
+  if (!Number.isInteger(length) || length < 0 || length > MAX_PACKED_BYTES || (same && held?.length !== length)) {
+    response.destroy();
+    throw new HttpError(502, "linked_device", "The other device sent an answer that can’t be read.");
+  }
+  headers.set("content-length", String(length));
+  if (same) response.resume();
+  const text = same ? unpack(Readable.from([held!.packed]), length) : unpack(response, length, response.statusCode === 200 ? keep : undefined);
+  return new Response(Readable.toWeb(text) as ReadableStream<Uint8Array>, { status, headers });
 }
 
 export async function send(socket: Duplex, path: string, init: RequestInit = {}): Promise<Response> {
@@ -87,8 +171,14 @@ export async function send(socket: Duplex, path: string, init: RequestInit = {})
  * Send a request over a peer's persistent keep-alive pool. If an idle pooled socket had gone stale and failed before
  * headers arrived, transparently retry once on a fresh socket so the caller never sees a false disconnect.
  */
-export async function sendOverAgent(agent: HttpAgent, path: string, init: RequestInit = {}): Promise<Response> {
+export async function sendOverAgent(agent: HttpAgent, path: string, init: RequestInit = {}, answers?: HeldFor): Promise<Response> {
   const replayable = init.body == null || typeof init.body === "string" || Buffer.isBuffer(init.body);
+  const headers = forwardHeaders(new Headers(init.headers));
+  if (init.method !== "HEAD" && !headers.range) headers[PACK_HEADER] = "gzip";
+  const remember = (init.method ?? "GET") === "GET" && headers[PACK_HEADER] ? answers : undefined;
+  const held = remember?.get(path);
+  if (held) headers[HELD_HEADER] = held.hash;
+  const keep = remember && ((answer: HeldAnswer) => remember.put(path, answer));
   const attempt = () => new Promise<{ response: IncomingMessage } | { retry: true }>((resolve, reject) => {
     let settled = false;
     const req = httpRequest({
@@ -97,7 +187,7 @@ export async function sendOverAgent(agent: HttpAgent, path: string, init: Reques
       port: LINK_PORT,
       method: init.method ?? "GET",
       path,
-      headers: forwardHeaders(new Headers(init.headers)),
+      headers,
       signal: init.signal ?? undefined,
     }, response => {
       if (settled) { response.resume(); return; }
@@ -125,13 +215,13 @@ export async function sendOverAgent(agent: HttpAgent, path: string, init: Reques
   if ("retry" in first) {
     const second = await attempt();
     if ("retry" in second) throw new HttpError(503, "device_offline", "That computer isn’t reachable right now.");
-    return toWebResponse(second.response, init.method);
+    return toWebResponse(second.response, init.method, held, keep);
   }
-  return toWebResponse(first.response, init.method);
+  return toWebResponse(first.response, init.method, held, keep);
 }
 
-/** Text another computer sent, as a request or a reply: it stops reading once there is more than `maxBytes`. */
-export async function readBoundedText(message: Pick<Request, "body">, maxBytes: number): Promise<string> {
+/** What another computer sent, as a request or a reply: it stops reading once there is more than `maxBytes`. */
+export async function readBounded(message: Pick<Request, "body">, maxBytes: number): Promise<Buffer> {
   const reader = message.body?.getReader();
   const chunks: Uint8Array[] = [];
   let bytes = 0;
@@ -146,8 +236,10 @@ export async function readBoundedText(message: Pick<Request, "body">, maxBytes: 
     }
     chunks.push(part.value);
   }
-  return Buffer.concat(chunks).toString("utf8");
+  return Buffer.concat(chunks);
 }
+
+const readBoundedText = async (message: Pick<Request, "body">, maxBytes: number) => (await readBounded(message, maxBytes)).toString("utf8");
 
 export async function readBoundedJson(message: Pick<Request, "body">, maxBytes: number): Promise<unknown> {
   try {

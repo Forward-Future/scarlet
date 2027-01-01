@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { lstatSync, rmdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { followsHeader, guidesFor, parseFrontmatter, PROJECT_EDIT_TASK_KINDS, savedLearningIds, Skill, skillCommands, skillExtends, skillGuides, skillInherits, skillLeftToRead, skillLookupLine, skillOnRequest, skillReadBefore, takeChanges, textChanges, withOtherWording, type SettleSkillConflictRequest, type SkillConflict, type Task, type UnreadGuide, type UpsertSkillRequest, type User } from "@scarlet/shared";
+import { followsHeader, guidesFor, LIBRARY_PROJECT_ID, parseFrontmatter, PROJECT_EDIT_TASK_KINDS, savedLearningIds, Skill, skillCommands, skillCovers, skillExtends, skillGuides, skillInherits, skillLeftToRead, skillLookupLine, skillOnRequest, skillReadBefore, takeChanges, textChanges, withOtherWording, type SettleSkillConflictRequest, type SkillConflict, type Task, type UnreadGuide, type UpsertSkillRequest, type User } from "@scarlet/shared";
 import type { Author } from "@scarlet/timeline";
 import { historyLineage, newId } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
@@ -117,9 +117,9 @@ export function versionChange(before: string, after: string): string {
  * The skill's versions, each with a line that says what it changed: for the history on the skill's page. A version
  * Scarlet wrote is matched to the request that asked for it, the latest one that saved this skill after the version before.
  */
-export function skillHistory(ctx: Ctx, skillId: string) {
+export function skillHistory(ctx: Ctx, skillId: string, edits: ReturnType<typeof skillEdits> = skillEdits(ctx, skillId)) {
   const versions = ctx.repos.skillVersions.list(skillId);
-  const saves = skillEdits(ctx, skillId).filter(task => task.resultSkillId === skillId);
+  const saves = edits.filter(task => task.resultSkillId === skillId);
   // Read by their words: a save keeps the line endings of what it left alone, so a text put back can have others than it had.
   const texts = versions.map(v => v.content.replace(/\r\n/g, "\n"));
   return versions.map((v, i) => {
@@ -219,7 +219,7 @@ export function updateSkill(ctx: Ctx, user: User | null, existing: Skill, body: 
 }
 
 /** The editor's choice between two wordings of the same lines, edited on two computers. */
-export function settleConflict(ctx: Ctx, user: User | null, skill: Skill, { createdAt, use, change }: SettleSkillConflictRequest): Skill {
+export function settleConflict(ctx: Ctx, user: User | null, skill: Skill, { createdAt, use, change }: SettleSkillConflictRequest) {
   const asked = skill.conflicts?.find(c => c.createdAt === createdAt);
   if (!asked) throw conflict("already_settled", "You already chose between these.");
   const other = withOtherWording(skill, ctx.repos.skillVersions.list(skill.id), asked);
@@ -232,12 +232,14 @@ export function settleConflict(ctx: Ctx, user: User | null, skill: Skill, { crea
   // Nothing but empty lines left to choose between is nothing to ask.
   const asks = content.replace(/\s+/g, "") !== left.replace(/\s+/g, "");
   const conflicts = skill.conflicts!.filter(c => asks || c !== asked);
-  const saved = updateSkill(ctx, user, { ...skill, conflicts: conflicts.length ? conflicts : undefined }, { content });
-  if (!asks) return saved;
-  const beside = ctx.repos.skillVersions.list(skill.id).at(-1)?.createdAt;
-  const next = ctx.repos.skills.put({ ...saved, conflicts: conflicts.map(c => c === asked ? { ...asked, content: left, beside } : c) });
-  ctx.bus.publish({ type: "skill.updated", skill: next });
-  return next;
+  return { skill, content, save: () => {
+    const saved = updateSkill(ctx, user, { ...skill, conflicts: conflicts.length ? conflicts : undefined }, { content });
+    if (!asks) return saved;
+    const beside = ctx.repos.skillVersions.list(skill.id).at(-1)?.createdAt;
+    const next = ctx.repos.skills.put({ ...saved, conflicts: conflicts.map(c => c === asked ? { ...asked, content: left, beside } : c) });
+    ctx.bus.publish({ type: "skill.updated", skill: next });
+    return next;
+  } };
 }
 
 /**
@@ -282,32 +284,35 @@ const MADE_WITH = "The editor made this video with this skill. What it says they
 
 /** Follow the edit's history, including saves shared with a fork, excluding saves made only in another mix or undone. */
 function skillsUsedInEdit(ctx: Ctx, task: Task): Set<string> {
+  if (task.projectId === LIBRARY_PROJECT_ID) return new Set();
   const { head } = resolveBranchHeader(ctx, task.projectId, task.context.branch, task.context.branchId);
   if (!head) return new Set();
   const links = ctx.repos.versions.links(task.projectId);
   const { lineage, undone } = historyLineage(links, head);
   const applied = new Set(links.flatMap(v => v.changeId && lineage.has(v.version) && !undone.has(v.version) ? [v.changeId] : []));
   if (!applied.size) return new Set();
-  // A completion can list other requests' changes. Read the owner of each actual save in one query.
-  const prior = ctx.repos.tasks.select(`project_id = ? AND id != ? AND state NOT IN ('queued', 'cancelled')
-    AND kind IN (${PROJECT_EDIT_TASK_KINDS.map(() => "?").join(", ")}) AND json_type(json, '$.context.skillIds') = 'array'
-    AND id IN (SELECT json_extract(json, '$.taskId') FROM changes WHERE project_id = ? AND state = 'approved'
-      AND id IN (SELECT value FROM json_each(?)))`,
-  [task.projectId, task.id, ...PROJECT_EDIT_TASK_KINDS, task.projectId, JSON.stringify([...applied])]);
-  return new Set(prior.flatMap(t => t.context.skillIds ?? []));
+  // A completion can list other requests' changes. Read only the skillIds array of each actual save's owner,
+  // driving both tables by primary key (`+project_id` and `+state` keep SQLite off project/state index scans).
+  const rows = ctx.db.prepare(`SELECT DISTINCT json_extract(json, '$.context.skillIds') AS skillIds FROM tasks
+    WHERE +project_id = ? AND id != ? AND state NOT IN ('queued', 'cancelled')
+      AND kind IN (${PROJECT_EDIT_TASK_KINDS.map(() => "?").join(", ")}) AND json_type(json, '$.context.skillIds') = 'array'
+      AND id IN (SELECT json_extract(json, '$.taskId') FROM changes WHERE +project_id = ? AND +state = 'approved'
+        AND id IN (SELECT value FROM json_each(?)))`)
+    .all(task.projectId, task.id, ...PROJECT_EDIT_TASK_KINDS, task.projectId, JSON.stringify([...applied])) as Array<{ skillIds: unknown }>;
+  const used = new Set<string>();
+  for (const row of rows) {
+    if (typeof row.skillIds !== "string") continue;
+    const parsed: unknown = JSON.parse(row.skillIds);
+    if (!Array.isArray(parsed)) continue;
+    for (const id of parsed) if (typeof id === "string" && id.length > 0) used.add(id);
+  }
+  return used;
 }
 
 /** A skill a style is taken from, in full. `described`: the prompt has only its description, not what it says of the style. */
 export type StyleSkill = Skill & { described?: true };
 
-/**
- * The skills a request's prompt carries. A fix that chooses no skill gets the ones the editor ran on this video, in full:
- * none of the 51 follow-ups on one edit had looked theirs up, so rules they had just approved were broken by the next
- * fix and asked for again (2026-12-03). A hand-off also carries in full every enabled skill whose header names its kind of
- * work under `runs:`, so renaming the skill or the kind keeps the link (it once went by a skill named as the kind's id).
- */
-export function taskSkillContext(ctx: Ctx, task: Task): { skills: Skill[]; styleSkills: StyleSkill[]; lookGuides: Skill[] } {
-  const all = ctx.repos.skills.select("1=1", [], "name ASC");
+function buildTaskSkillContext(ctx: Ctx, task: Task, all: Skill[]): { skills: Skill[]; styleSkills: StyleSkill[]; lookGuides: Skill[] } {
   const handOffType = task.kind === "hand_off" ? task.context.handOff?.typeId?.trim().toLowerCase() : undefined;
   const handOffSkills = handOffType ? all.filter(s => s.enabled && skillGuides(s).includes(handOffType)).map(s => s.id) : [];
   const selected = task.context.skillIds?.length
@@ -325,12 +330,22 @@ export function taskSkillContext(ctx: Ctx, task: Task): { skills: Skill[]; style
   const lookIds = new Set(all.filter(s => task.kind === "edit" && s.enabled && skillGuides(s).includes("look")).map(s => s.id));
   const lookGuides = skills.filter(s => lookIds.has(s.id));
   // Resolve the style from the original text, even when a specialist needs only a workflow's description.
-  const given = selected?.length && handOffSkills.length && task.context.handOff
-    ? specialistSkills(skills, all, selected, handOffSkills, task.context.handOff.brief) : skills;
+  const given = handOffType && task.context.handOff
+    ? specialistSkills(skills, all, selected ?? [], handOffSkills, task.context.handOff.brief) : skills;
   // A specialist may get a workflow the editor chose by its description: that one still says when its style applies.
   const leftToRead = new Set(skills.filter(skillLeftToRead).map(s => s.id));
   const described = new Set(given.filter(s => leftToRead.has(s.id) && skillLeftToRead(s)).map(s => s.id));
   return { skills: given, styleSkills: styleSkills.map((s): StyleSkill => described.has(s.id) ? { ...s, described: true } : s), lookGuides };
+}
+
+/**
+ * The skills a request's prompt carries. A fix that chooses no skill gets the ones the editor ran on this video, in full:
+ * none of the 51 follow-ups on one edit had looked theirs up, so rules they had just approved were broken by the next
+ * fix and asked for again (2026-12-03). A hand-off also carries in full every enabled skill whose header names its kind of
+ * work under `runs:`, so renaming the skill or the kind keeps the link (it once went by a skill named as the kind's id).
+ */
+export function taskSkillContext(ctx: Ctx, task: Task): { skills: Skill[]; styleSkills: StyleSkill[]; lookGuides: Skill[] } {
+  return buildTaskSkillContext(ctx, task, ctx.repos.skills.select("1=1", [], "name ASC"));
 }
 
 export function taskSkills(ctx: Ctx, task: Task): Skill[] {
@@ -345,12 +360,13 @@ export function taskSkills(ctx: Ctx, task: Task): Skill[] {
  * its looser pace over the pace of the guide the editor chose (2026-12-20).
  */
 export function unreadGuides(ctx: Ctx, task: Task): UnreadGuide[] {
-  const full = taskSkills(ctx, task).filter(skill => !skillLeftToRead(skill));
-  const carried = new Set(full.map(skill => skill.id)), covered = new Set(full.flatMap(skillReadBefore));
-  return assistantSkills(ctx.repos.skills.select("1=1", [], "name ASC"), undefined, false)
+  const all = ctx.repos.skills.select("1=1", [], "name ASC");
+  const full = buildTaskSkillContext(ctx, task, all).skills.filter(skill => !skillLeftToRead(skill));
+  const carried = new Set(full.map(skill => skill.id)), covered = new Set(full.flatMap(skillCovers));
+  return assistantSkills(all, undefined, false)
     .filter(skill => !carried.has(skill.id) && !skill.source?.startsWith("quick-action:"))
-    .map(skill => ({ id: skill.id, name: skill.name, before: skillReadBefore(skill) }))
-    .filter(guide => guide.before.some(work => !covered.has(work)));
+    .map(skill => ({ id: skill.id, name: skill.name, before: skillReadBefore(skill).filter(work => !covered.has(work)) }))
+    .filter(guide => guide.before.length > 0);
 }
 
 function onDemand(skill: Skill): Skill {
@@ -361,6 +377,19 @@ function onDemand(skill: Skill): Skill {
  * own branch in full, including workflows that tell it how to do that pass. The editor's words,
  * explicit inheritance, and anything singled out in the brief always travel with it. */
 function specialistSkills(skills: Skill[], library: Skill[], selected: string[], specialists: string[], brief: string): Skill[] {
+  const focused = selected.length && specialists.length ? focusWorkflow(skills, selected, specialists) : skills;
+  // Resolve the brief against the enabled library, even if the parent never mentioned this guide.
+  // Expanding a pinned parent again would pull unrelated passes back into the specialist's prompt.
+  const named = skillCommands(brief).flatMap(c => guidesFor(c.name, library)).map(s => s.id).filter(id => !selected.includes(id));
+  const roots = selected.length ? named : [...specialists, ...named];
+  if (!roots.length) return focused;
+  const full = new Set(focused.filter(s => !skillLeftToRead(s)).map(s => s.id));
+  const extra = assistantSkills(library, roots, true).filter(s => !full.has(s.id));
+  const added = new Set(extra.map(s => s.id));
+  return [...extra, ...focused.filter(s => !added.has(s.id))];
+}
+
+function focusWorkflow(skills: Skill[], selected: string[], specialists: string[]): Skill[] {
   const callers = new Map<string, string[]>();
   for (const skill of skills) {
     for (const base of skillExtends(skill).flatMap(name => guidesFor(name, skills))) {
@@ -373,15 +402,10 @@ function specialistSkills(skills: Skill[], library: Skill[], selected: string[],
   // Iteration includes newly discovered callers. A cycle visits each guide just once.
   for (const id of upstream) for (const caller of callers.get(id) ?? []) upstream.add(caller);
 
-  // Briefs often name the already pinned parent. Expanding it a second time would pull every pass back in.
-  const named = skillCommands(brief).flatMap(c => guidesFor(c.name, skills)).filter(s => !selected.includes(s.id));
   const inherited = skills.flatMap(skillInherits).flatMap(name => guidesFor(name, skills));
-  const roots = [...specialists, ...[...inherited, ...named].map(s => s.id)];
+  const roots = [...specialists, ...inherited.map(s => s.id)];
   const full = new Set([...selected, ...upstream, ...assistantSkills(skills, roots, true).map(s => s.id)]);
-  // A guide the workflow leaves for when the editor asks is read in full by the specialist whose brief names it.
-  const asked = new Set(named.map(s => s.id));
-  return skills.map(skill => asked.has(skill.id) ? library.find(s => s.id === skill.id) ?? skill
-    : full.has(skill.id) || !outOfBoxSkill(skill) ? skill : onDemand(skill));
+  return skills.map(skill => full.has(skill.id) || !outOfBoxSkill(skill) ? skill : onDemand(skill));
 }
 
 // Pinned skills guide the prompt. The agent can look up any enabled skill.

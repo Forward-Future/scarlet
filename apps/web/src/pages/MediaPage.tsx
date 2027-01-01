@@ -11,7 +11,7 @@ import { connectors } from "../lib/connectors";
 import { DrivePicker, useDriveImportAvailable } from "../components/connectors/DrivePicker";
 import { GoogleDriveMark } from "../components/connectors/DriveConnection";
 import { ConnectorProgress } from "../components/connectors/ConnectorProgress";
-import { canPreviewMedia, isPreparingMedia, MEDIA_FORMAT_HINT, MEDIA_FORMATS } from "../lib/upload";
+import { canPreviewMedia, isPreparingMedia, MEDIA_FORMAT_HINT, MEDIA_FORMATS, thumbTime } from "../lib/upload";
 import { clock, plural } from "../lib/format";
 import { notesByFile } from "./simple/NotesMode";
 import { isLink } from "../lib/pendingImports";
@@ -77,11 +77,6 @@ function Thumb({ m, variant = "card", firstRow = false }: { m: MediaAsset; varia
   }
   const width = variant === "still" ? 320 : 640;
   return <img src={api.frameUrl(m.id, thumbTime(m), width)} alt="" draggable={false} className="media-thumb object-contain bg-black" loading={firstRow ? "eager" : "lazy"} onError={() => setFailed(m.id)} />;
-}
-
-/** The second a thumbnail shows: one second in, or the middle of a shorter clip. A still has only its first frame. */
-function thumbTime(m: MediaAsset) {
-  return m.duration ? Math.min(1, m.duration / 2) : 0;
 }
 
 /**

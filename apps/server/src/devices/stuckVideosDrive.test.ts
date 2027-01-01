@@ -10,21 +10,37 @@ import { ffmpeg } from "../render/ffmpeg.js";
 import { requestedMedia } from "../services/requestedMedia.js";
 import { browseVideos } from "../services/videoBrowser.js";
 import { statInTime } from "../services/videoFolderAccess.js";
-import { defaultVideoFolders, listFolderVideos, saveTransferredVideoToDefaultFolder, selectedFolderVideo, videoFoldersInfo } from "../services/videoFolders.js";
+import { defaultVideoFolders, listFolderVideos, saveTransferredVideoToDefaultFolder, selectedFolderVideo, standardVideoFoldersFor, videoFoldersInfo } from "../services/videoFolders.js";
 import { findLocalMatches } from "./existingMedia.js";
 import { downloadHostExport, saveOnDevice } from "./export.js";
 import { quickFingerprint } from "./fileFingerprints.js";
 
 // The system can keep Videos on a mapped drive or a mounted share. While the computer behind it is off, asking about
 // anything on that drive brings no answer, not even an error.
-const drive = vi.hoisted(() => ({ path: "", back: Promise.withResolvers<void>() }));
+const drive = vi.hoisted(() => ({
+  path: "",
+  back: Promise.withResolvers<void>(),
+  blocked: new Set<string>(),
+  realpaths: new Set<string>(),
+  pending: 0,
+  wake: undefined as (() => void) | undefined,
+}));
 vi.mock("node:fs/promises", async real => {
   const fs = await real<typeof import("node:fs/promises")>();
-  const waits = <A extends unknown[], T>(call: (...args: A) => Promise<T>) => async (...args: A) => {
-    if (drive.path && String(args[0]).startsWith(drive.path)) await drive.back.promise;
-    return call(...args);
+  const bump = () => { const wake = drive.wake; drive.wake = undefined; wake?.(); };
+  const waits = <A extends unknown[], T>(call: (...args: A) => Promise<T>, onDone?: (target: string) => void) => async (...args: A) => {
+    const target = String(args[0]);
+    if (drive.path && target.startsWith(drive.path)) {
+      const { back, blocked } = drive;
+      blocked.add(target);
+      bump();
+      try { await back.promise; } finally { blocked.delete(target); bump(); }
+      return call(...args);
+    }
+    drive.pending++;
+    try { return await call(...args); } finally { onDone?.(target); drive.pending--; bump(); }
   };
-  return { ...fs, stat: waits(fs.stat), lstat: waits(fs.lstat), realpath: waits(fs.realpath), mkdir: waits(fs.mkdir),
+  return { ...fs, stat: waits(fs.stat), lstat: waits(fs.lstat), realpath: waits(fs.realpath, target => drive.realpaths.add(target)), mkdir: waits(fs.mkdir),
     readdir: waits(fs.readdir), open: waits(fs.open) };
 });
 
@@ -43,14 +59,25 @@ afterEach(async () => {
   vi.useRealTimers();
   drive.back.resolve();
   drive.path = "";
+  drive.wake = undefined;
   await workspace.ctx.close();
   rmSync(root, { recursive: true, force: true });
 });
 
-function stopsAnswering() {
-  Object.assign(drive, { path: join(root, "drive"), back: Promise.withResolvers<void>() });
+function stopsAnswering(shouldAdvanceTime = true) {
+  Object.assign(drive, { path: join(root, "drive"), back: Promise.withResolvers<void>(), blocked: new Set<string>(), realpaths: new Set<string>() });
   // The clock still runs, for the folders that do answer. The tests only skip the wait for this drive.
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"], shouldAdvanceTime: true });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"], shouldAdvanceTime });
+}
+async function waitForStuckDrive(mustFinish?: string) {
+  const ready = () => drive.blocked.size > 0 && drive.pending === 0 && (!mustFinish || drive.realpaths.has(mustFinish));
+  while (true) {
+    if (ready()) {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      if (ready()) return;
+    }
+    await new Promise<void>(resolve => { drive.wake = resolve; });
+  }
 }
 async function answersAgain() {
   drive.back.resolve();
@@ -107,6 +134,25 @@ it("lets another computer open the other shared folders while the drive with the
   const [{ directories }] = await Promise.all([open("root"), vi.advanceTimersByTimeAsync(1_000)]);
   expect(directories!.map(folder => folder.name)).toEqual(["Scarlet", "Scarlet", "A roll", "B roll", "Drone", "Stills", "Shared"]);
   expect((await open(directories!.at(-1)!.id)).folderVideos!.map(video => video.name)).toEqual(["Take 1.mp4"]);
+});
+
+it("still opens whole-computer starting places while a standard folder's drive doesn't answer", async () => {
+  const { ctx } = workspace;
+  const userHome = join(root, "home");
+  mkdirSync(join(userHome, "Downloads"), { recursive: true });
+  ctx.repos.settings.update({ videoBrowsing: "computer" });
+  stopsAnswering(false);
+  const standards = standardVideoFoldersFor(userHome, process.platform, ctx.options.env);
+  const request = browseVideos(ctx, userHome, defaultVideoFolders(ctx), "root", 0, new AbortController().signal, standards);
+  // Wait until real folder checks (including Downloads) finish before advancing past the stuck drive's 500 ms timeout.
+  await waitForStuckDrive(join(userHome, "Downloads"));
+  await vi.advanceTimersByTimeAsync(500);
+  vi.useRealTimers();
+  const { directories } = await request;
+  const names = directories!.map(folder => folder.name);
+  expect(names).not.toContain(videos);
+  expect(names).toContain("Downloads");
+  expect(names).toContain("Home");
 });
 
 it("says that a folder the editor named can't be opened while its drive doesn't answer", async () => {

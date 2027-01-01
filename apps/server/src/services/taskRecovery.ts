@@ -1,5 +1,5 @@
 import os from "node:os";
-import { continuationChoice, requestOf } from "./taskModels.js";
+import { continuationChoice, endUnavailableHandOff, requestOf } from "./taskModels.js";
 import { beginRevision, harnessResumes, isLayerCheck, planText, questionChoicesOf, taskNeedsTranscripts, taskPlan, taskRecoveryAction, type CompleteTaskRequest, type FailureReason, type RunChoice, type Task } from "@scarlet/shared";
 import { processIsAlive, type Ctx } from "../context.js";
 import { now } from "../db.js";
@@ -12,18 +12,16 @@ import { getTranscriptionProvider, presetLabel } from "../transcribe/index.js";
 import { errorMessage } from "../util.js";
 import { latestTranscription, startTranscription, transcribeForDialogue } from "./transcription.js";
 import { transcriptionInterruption } from "./transcriptionWork.js";
-import { checkSpokenInstructions } from "./instructionCheck.js";
-import type { ReviewProjection } from "./reviewProjection.js";
-import { checkWatchReviews } from "./watchReviewCheck.js";
-import { checkLayouts } from "./layoutCheck.js";
 import { saveLayers } from "./layerCheck.js";
 import { recoverOrphanedLearnings, skillEditEnded, startLearningCheck } from "./learnings.js";
 import { runAttempts, runRoot } from "./runAttempts.js";
 import { recoveryInstruction, savedChanges } from "./taskRecap.js";
-import { claimInputs } from "./taskQueue.js";
+import { noHostCanRun } from "./taskQueue.js";
 import { latestAttempt } from "./changes/common.js";
-import { assertSelectedModelsAvailable, hostsWithOnline } from "./modelValidation.js";
-import { appendTaskEvent, cancelTask, completeTask, createTask, dropOrphanedChecks, dropHandOffs, dropWaitingLooks, FINISHED_TASK, hasTranscript, moveHandOffs, PROJECT_EDIT_KINDS, recordWorkThrough, returnRulesLeftWithQuestions, saveTask, settleHandOffs } from "./tasks.js";
+import { assertSelectedModelsAvailable } from "./modelValidation.js";
+import { appendTaskEvent, cancelTask, completeTask, createTask, dropOrphanedChecks, dropHandOffs, dropWaitingLooks, FINISHED_TASK, hasTranscript, holdForSessionHost, holdSessionsAfterStart, moveHandOffs, PROJECT_EDIT_KINDS, recordWorkThrough, returnRulesLeftWithQuestions, saveTask, scheduleTaskWakeup, SESSION_HOST_RETURN_MS, settleHandOffs } from "./tasks.js";
+
+export { scheduleTaskWakeup };
 
 /** A run that keeps losing its worker stops carrying on by itself after this many attempts, and waits for the editor. */
 const LOST_WORKER_ATTEMPTS = 3;
@@ -33,46 +31,22 @@ const LOST_WORKER_ATTEMPTS = 3;
  */
 const READY_RESUME_ATTEMPTS = 3;
 const readyResumeFailures = new WeakMap<Ctx, Map<string, number>>();
-const wakeupTimers = new WeakMap<Ctx, Map<string, { at: number; timer: ReturnType<typeof setTimeout> }>>();
-
-/** Wake waiting claim polls right when a queued task's `retryAfter` or `rewordingUntil` window expires. */
-export function scheduleTaskWakeup(ctx: Ctx, taskId: string, projectId: string, untilIso: string): void {
-  if (ctx.shutdown.aborted) return;
-  const at = Date.parse(untilIso);
-  if (!Number.isFinite(at)) return;
-  const delay = at - Date.now();
-  if (delay <= 0) return;
-  let map = wakeupTimers.get(ctx);
-  if (!map) {
-    map = new Map();
-    wakeupTimers.set(ctx, map);
-    ctx.shutdown.addEventListener("abort", () => {
-      for (const entry of map!.values()) clearTimeout(entry.timer);
-      map!.clear();
-    }, { once: true });
-  }
-  const existing = map.get(taskId);
-  if (existing && existing.at === at) return;
-  if (existing) clearTimeout(existing.timer);
-  const timer = setTimeout(() => {
-    map!.delete(taskId);
-    if (!ctx.shutdown.aborted) ctx.bus.taskQueued({ taskId, projectId });
-  }, Math.min(delay + 25, 2_147_483_647));
-  timer.unref();
-  map.set(taskId, { at, timer });
-}
 
 function schedulePendingTaskWakeups(ctx: Ctx): void {
   const current = now();
   const delayed = ctx.db.prepare(`SELECT id, project_id,
       json_extract(json, '$.retryAfter') AS retryAfter,
-      json_extract(json, '$.rewordingUntil') AS rewordingUntil
+      json_extract(json, '$.rewordingUntil') AS rewordingUntil,
+      json_extract(json, '$.sessionHoldUntil') AS sessionHoldUntil
     FROM tasks
     WHERE state = 'queued'
-      AND (json_extract(json, '$.retryAfter') > ? OR json_extract(json, '$.rewordingUntil') > ?)`)
-    .all(current, current) as Array<{ id: string; project_id: string; retryAfter: string | null; rewordingUntil: string | null }>;
+      AND (json_extract(json, '$.retryAfter') > ? OR json_extract(json, '$.rewordingUntil') > ? OR json_extract(json, '$.sessionHoldUntil') > ?)`)
+    .all(current, current, current) as Array<{ id: string; project_id: string; retryAfter: string | null; rewordingUntil: string | null; sessionHoldUntil: string | null }>;
   for (const row of delayed) {
-    const target = [row.retryAfter, row.rewordingUntil].filter((v): v is string => !!v && v > current).sort().at(-1);
+    // Wake at the retry/rewording gate first so the session owner can reclaim immediately; if another host is held past it, claimNext schedules sessionHoldUntil.
+    const gate = [row.retryAfter, row.rewordingUntil].filter((v): v is string => !!v && v > current).sort().at(-1);
+    const hold = row.sessionHoldUntil && row.sessionHoldUntil > current ? row.sessionHoldUntil : undefined;
+    const target = gate ?? hold;
     if (target) scheduleTaskWakeup(ctx, row.id, row.project_id, target);
   }
 }
@@ -191,9 +165,6 @@ function reconcileTask(ctx: Ctx, task: Task, unstarted: boolean, quit: boolean, 
     }
   }
   // After a quit the request is read again. A check that lost its worker with Scarlet open could go on losing it.
-  if (saved.kind === "instruction_check") checkSpokenInstructions(ctx, saved);
-  if (saved.kind === "watch_review_check") checkWatchReviews(ctx, saved);
-  if (saved.kind === "layout_check") checkLayouts(ctx, saved);
   if (!quit && isLayerCheck(saved)) saveLayers(ctx, saved);
   // A rule the editor approved was being saved by this run. An attempt that carries on is still saving it, so the
   // rule stays with that attempt and the skill's next rule waits for it: a skill's edits run one at a time.
@@ -207,7 +178,7 @@ function reconcileTask(ctx: Ctx, task: Task, unstarted: boolean, quit: boolean, 
 /** The CLI session a run's closing report names, for an attempt whose report of its start never arrived. */
 function keepSession(ctx: Ctx, task: Task, sessionId?: string): Task {
   return sessionId && !task.session && harnessResumes(task.agent)
-    ? saveTask(ctx, { ...task, session: { agent: task.agent, id: sessionId } }) : task;
+    ? saveTask(ctx, { ...task, session: { agent: task.agent, id: sessionId }, sessionHostId: task.hostId ?? task.sessionHostId ?? undefined }) : task;
 }
 
 /**
@@ -215,7 +186,7 @@ function keepSession(ctx: Ctx, task: Task, sessionId?: string): Task {
  * carries on by itself in its CLI session after a wait, so the editor isn't left to notice and ask again. One whose
  * conversation can hold no more sound and video, or was refused partway, carries on in a new one.
  */
-export function finishRun(ctx: Ctx, task: Task, body: CompleteTaskRequest, prepared?: ReviewProjection): Task {
+export function finishRun(ctx: Ctx, task: Task, body: CompleteTaskRequest): Task {
   if (task.pendingHandOffs) return task;
   task = keepSession(ctx, task, body.sessionId);
   const notice = agyDropped(task, body);
@@ -227,7 +198,7 @@ export function finishRun(ctx: Ctx, task: Task, body: CompleteTaskRequest, prepa
     && (!!notice || DROPPED_REASONS.has(taskFailureReason({ kind: task.kind, error: body.error }))))
     || stalled || afresh;
   const autoRetryable = AUTO_RETRY_DROP_KINDS.has(task.kind) || handOffParentActive(ctx, task);
-  if (!dropped || !autoRetryable || FINISHED_TASK.has(task.state)) return completeTask(ctx, task, body, undefined, prepared);
+  if (!dropped || !autoRetryable || FINISHED_TASK.has(task.state)) return completeTask(ctx, task, body);
   // The tries made by itself since the editor last started the run: their own Retry or Resume gets the waits afresh.
   const drops = task.reconnects ?? 0;
   const wait = CONNECTION_RETRY_MS[drops];
@@ -242,10 +213,12 @@ export function finishRun(ctx: Ctx, task: Task, body: CompleteTaskRequest, prepa
         }
         dropWaitingLooks(ctx, settled, { keepHandOffs: true });
         // The same conversation would be refused again: the next attempt starts its own, from what this one saved.
-        const next = resumeTask(ctx, saveTask(ctx, { ...settled, ...(afresh ? { session: undefined } : !stalled && { connectionLost: true }), error: body.error }), {});
+        const next = resumeTask(ctx, saveTask(ctx, { ...settled, ...(afresh ? { session: undefined, sessionHostId: undefined, sessionHoldUntil: undefined } : !stalled && { connectionLost: true }), error: body.error }), {});
         moveHandOffs(ctx, settled, next);
-        const retryAfter = new Date(Date.now() + wait).toISOString();
-        saveTask(ctx, { ...next, retryAfter, reconnects: drops + 1 });
+        const retryAt = Date.now() + wait;
+        const retryAfter = new Date(retryAt).toISOString();
+        const sessionHoldUntil = next.session && next.sessionHostId ? new Date(retryAt + SESSION_HOST_RETURN_MS).toISOString() : undefined;
+        saveTask(ctx, { ...next, retryAfter, sessionHoldUntil, reconnects: drops + 1 });
         ctx.db.afterCommit(() => scheduleTaskWakeup(ctx, next.id, next.projectId, retryAfter));
         ctx.log(`[task] ${task.id} ${full ? "filled its conversation with sound and video" : afresh ? "was refused partway by its model's provider" : stalled ? "stalled" : "lost its connection"}; trying again as ${next.id} in ${wait / 1000} s (${drops + 1} of ${CONNECTION_RETRY_MS.length})`);
         // As saved with the next attempt: the host keeps the CLI session it carries on in.
@@ -325,7 +298,9 @@ export function resumeProjectEditing(ctx: Ctx, projectId: string, requested: Run
         const choice = continuationChoice(task, requested);
         const switched = choice.agent && (choice.agent !== task.agent || choice.model !== task.model);
         const tuned = choice.agent && (switched || choice.effort !== task.effort || choice.fast !== task.fast || choice.serviceTier !== task.serviceTier);
-        if (!tuned && !task.heldAfterFailures) return task;
+        const sessionHoldUntil = !switched && previous.editingPaused && task.resumesAfterProjectStop && !task.startedAt
+          ? holdForSessionHost(task) : undefined;
+        if (!tuned && !task.heldAfterFailures && !sessionHoldUntil) return task;
         // A check queued before a failure hold still names the old model. Resume can choose a new one.
         if (switched && task.heldAfterFailures) {
           for (const check of ctx.repos.tasks.select("project_id = ? AND kind = 'layer_check' AND state = 'queued' AND json_extract(json, '$.context.checksTaskId') = ?", [projectId, task.id])) cancelTask(ctx, check);
@@ -335,8 +310,9 @@ export function resumeProjectEditing(ctx: Ctx, projectId: string, requested: Run
           heldAfterFailures: undefined,
           ...runChoiceOverride(choice),
           ...(choice.agent && { context: { ...task.context, projectChoiceAtDispatch: undefined } }),
-          ...(switched && { session: undefined, sessionWorkspaceId: undefined }),
+          ...(switched ? { session: undefined, sessionWorkspaceId: undefined, sessionHostId: undefined, sessionHoldUntil: undefined } : sessionHoldUntil ? { sessionHoldUntil } : {}),
         });
+        if (sessionHoldUntil) ctx.db.afterCommit(() => scheduleTaskWakeup(ctx, updated.id, updated.projectId, sessionHoldUntil));
         if (switched && task.resumeRootId) {
           // The prior attempt's CLI session belonged to the old model and won't be resumed.
           const prior = ctx.repos.tasks.select("project_id = ? AND json_extract(json, '$.retryTaskId') = ?", [projectId, task.id])[0];
@@ -352,10 +328,11 @@ export function resumeProjectEditing(ctx: Ctx, projectId: string, requested: Run
 
 function settleTask(ctx: Ctx, task: Task, unstarted: boolean, quit: boolean, lastSeen?: string | null): Task {
   const finishedAt = now();
-  const finish = (saved: Partial<Task>) => {
+  const sessionHostId = task.session ? (task.sessionHostId ?? task.hostId ?? undefined) : undefined;
+  const finish = (saved: Partial<Task>, workEndedAt?: string) => {
     // A run cut short while Scarlet stayed open lost its worker. It's marked before it's reported, so it's reported as a crash.
     const lostWorker = !quit && saved.state === "failed" && saved.interrupted;
-    const finished = saveTask(ctx, { ...task, hostId: null, finishedAt, ...saved, ...(lostWorker && { lostWorker: true }) });
+    const finished = saveTask(ctx, { ...task, hostId: null, sessionHostId, sessionHoldUntil: undefined, finishedAt, ...saved, ...(lostWorker && { lostWorker: true }) }, workEndedAt);
     recordTaskFinished(ctx, finished);
     return finished;
   };
@@ -384,18 +361,22 @@ function settleTask(ctx: Ctx, task: Task, unstarted: boolean, quit: boolean, las
     .get(task.id) as { type: string; text: string; at: string; choices: string | null } | undefined;
   // An interrupt reported by a live worker stops now. A lost worker is measured through its latest activity.
   const observed = [task.startedAt, lastSeen, lastEvent?.at].filter((at): at is string => !!at && at <= finishedAt).sort().at(-1);
-  const { workedMs } = recordWorkThrough(task, lastSeen === undefined ? finishedAt : observed ?? finishedAt);
+  const workEndedAt = lastSeen === undefined ? finishedAt : observed ?? finishedAt;
+  const { workedMs } = recordWorkThrough(task, workEndedAt);
   if (task.resultSkillId) return finish({ state: "done", changeIds, workedMs, summary: "The skill was saved before the interruption." });
   if (task.resultStyleGuideId) return finish({ state: "done", changeIds, workedMs, summary: "The style was updated before the interruption." });
   if (lastEvent?.type === "question") return saveTask(ctx, { ...recordWorkThrough(task, lastEvent.at),
-    changeIds, state: "waiting_for_user", question: lastEvent.text, questionAt: lastEvent.at, questionChoices: lastEvent.choices ? questionChoicesOf({ choices: JSON.parse(lastEvent.choices) }) : undefined, hostId: null });
+    changeIds, state: "waiting_for_user", question: lastEvent.text, questionAt: lastEvent.at, questionChoices: lastEvent.choices ? questionChoicesOf({ choices: JSON.parse(lastEvent.choices) }) : undefined, hostId: null, sessionHostId, sessionHoldUntil: undefined }, lastEvent.at);
   // Preserve the answer and task workspace of requests stranded by the old host protocol.
   const pendingAnswer = task.state === "running" && lastEvent?.type === "answer" && lastEvent.at >= (task.startedAt ?? "");
   if ((unstarted && !changeIds.length) || pendingAnswer) {
-    return saveTask(ctx, { ...task, workedMs: pendingAnswer ? task.workedMs : workedMs, changeIds, state: "queued", hostId: null, question: null, questionAt: undefined, questionChoices: undefined });
+    const sessionHoldUntil = pendingAnswer ? holdForSessionHost({ session: task.session, sessionHostId }) : undefined;
+    const queued = saveTask(ctx, { ...task, workedMs: pendingAnswer ? task.workedMs : workedMs, changeIds, state: "queued", hostId: null, sessionHostId, sessionHoldUntil, question: null, questionAt: undefined, questionChoices: undefined }, workEndedAt);
+    if (sessionHoldUntil) ctx.db.afterCommit(() => scheduleTaskWakeup(ctx, queued.id, queued.projectId, sessionHoldUntil));
+    return queued;
   }
   return finish({ state: "failed", interrupted: true, changeIds, workedMs, error: changeIds.length
-    ? "The agent was interrupted after saving changes." : "The editing request was interrupted before a result was saved." });
+    ? "The agent was interrupted after saving changes." : "The editing request was interrupted before a result was saved." }, workEndedAt);
 }
 
 /** `quit`: Scarlet is quitting. Otherwise the run's engine went away while Scarlet stayed open, which counts as a lost worker. */
@@ -443,6 +424,8 @@ export function recoverTasks(ctx: Ctx, starting = false, inherited = false): voi
       try {
         ctx.db.savepoint(() => {
           const task = ctx.repos.tasks.get(id)!;
+          // Its request was settled earlier in this round, and took it with it.
+          if (FINISHED_TASK.has(task.state)) return;
           // Found dead at startup: Scarlet was closed or crashed mid-run.
           reconcileTask(ctx, task, pid !== null && !alive && task.state === "claimed", starting, seen);
           ctx.bus.taskQueued({ taskId: id, projectId: task.projectId });
@@ -455,16 +438,13 @@ export function recoverTasks(ctx: Ctx, starting = false, inherited = false): voi
     for (const task of ctx.repos.tasks.select("state = 'running' AND host_id IS NULL AND json_extract(json, '$.pendingHandOffs') IS NOT NULL")) {
       try {
         ctx.db.savepoint(() => {
-          // A parent that has returned its result no longer polls hand_off. Only an explicit scan can
-          // distinguish an unavailable specialist from a busy slot or a host still starting up.
-          const hosts = hostsWithOnline(ctx).filter(h => h.online);
+          // A parent that has returned its result no longer polls hand_off, which would have told it.
           for (const id of task.pendingHandOffs!.ids) {
             const child = latestAttempt(ctx, id);
             if (child?.kind !== "hand_off" || child.projectId !== task.projectId || child.context.checksTaskId !== task.id ||
                 child.state !== "queued" || (child.retryAfter && child.retryAfter > now())) continue;
-            if (!hosts.some(h => h.agents.some(a => a.id === child.agent)) || hosts.some(h => claimInputs(ctx, h, child))) continue;
-            // Cancellation settles the parent once all its other specialists are finished, preserving their saves.
-            cancelTask(ctx, child);
+            // Ending it settles the parent once all its other specialists are finished, preserving their saves.
+            if (noHostCanRun(ctx, child)) endUnavailableHandOff(ctx, task, child);
           }
           const current = ctx.repos.tasks.get(task.id);
           if (current?.pendingHandOffs) settleHandOffs(ctx, current);
@@ -488,6 +468,11 @@ export function recoverTasks(ctx: Ctx, starting = false, inherited = false): voi
         ctx.db.savepoint(() => recoverOrphanedLearnings(ctx));
       } catch (err) {
         ctx.log(`[task] couldn’t resume approved rules waiting to save: ${errorMessage(err)}`);
+      }
+      try {
+        ctx.db.savepoint(() => holdSessionsAfterStart(ctx));
+      } catch (err) {
+        ctx.log(`[task] couldn’t hold runs for the computers they carry on at: ${errorMessage(err)}`);
       }
     }
   }, "immediate")();
@@ -683,11 +668,16 @@ function resumeTask(ctx: Ctx, task: Task, opts: { choice?: RunChoice; afterProje
   else saveTask(ctx, prior);
   ctx.log(`[task] ${id} ${action === "resume" ? "resumed" : "retried"} as ${retry.id}${carriesOn ? " in its CLI session" : ""}`);
   if (carriesOn) {
+    const sessionHostId = task.sessionHostId ?? task.hostId ?? undefined;
+    const sessionHoldUntil = holdForSessionHost({ session: task.session, sessionHostId }, byEditor ? undefined : SESSION_HOST_RETURN_MS);
     const resumed = saveTask(ctx, {
       ...retry,
       session: task.session,
+      sessionHostId,
+      sessionHoldUntil,
       ...(task.sessionWorkspaceId && { sessionWorkspaceId: task.sessionWorkspaceId }),
     });
+    if (sessionHoldUntil) ctx.db.afterCommit(() => scheduleTaskWakeup(ctx, resumed.id, resumed.projectId, sessionHoldUntil));
     // The session still holds the plan it was working to, and reports it again only when a step changes. Until then
     // the plan stands as it was left, so the editor sees it where it stopped (2026-11-09: a plan of four steps was
     // gone after a restart while the run carried on).

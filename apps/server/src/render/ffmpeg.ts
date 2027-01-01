@@ -11,6 +11,8 @@ export interface RunOptions {
   onStdoutBytes?: (total: number) => void;
   /** Open an IPC channel for a Node worker that reports progress alongside its stdout result. */
   onMessage?: (message: unknown) => void;
+  /** Called with the program once it is started. */
+  onStart?: (child: ChildProcess) => void;
   signal?: AbortSignal;
   /** Called with 0..1 as ffmpeg reports `out_time_us` (requires `-progress pipe:1`). */
   onProgress?: (p: number) => void;
@@ -50,6 +52,7 @@ function start(bin: string, args: string[], opts: RunOptions): Promise<Buffer> {
     const child = spawn(bin, args, { windowsHide: true, stdio: opts.onMessage ? ["ignore", "pipe", "pipe", "ipc"] : ["ignore", "pipe", "pipe"], ...(opts.env && { env: opts.env }) });
     editorFirst.adoptChild(child);
     if (opts.onMessage) child.on("message", opts.onMessage);
+    opts.onStart?.(child);
     const out: Buffer[] = [];
     let outBytes = 0;
     let err = "";
@@ -129,12 +132,13 @@ export async function extractWav(
   input: string,
   output: string,
   opts: { start?: number; duration?: number; sampleRate?: number; audio?: HeardAudio; signal?: AbortSignal; onCutShort?: () => void;
-    progress?: { duration: number; onProgress: (fraction: number) => void } } = {},
+    singleThread?: boolean; progress?: { duration: number; onProgress: (fraction: number) => void } } = {},
 ): Promise<void> {
   const args: string[] = [];
   const rate = opts.sampleRate ?? 16000;
   if (opts.start !== undefined) args.push("-ss", ffmpegPosition(opts.start));
   if (opts.duration !== undefined) args.push("-t", String(opts.duration));
+  if (opts.singleThread) args.push("-threads", "1", "-filter_threads", "1", "-filter_complex_threads", "1");
   args.push(...LOCAL_MEDIA_INPUT, "-i", input);
   if (opts.progress) args.push("-progress", "pipe:1", "-nostats");
   args.push(...audioMapArgs(opts.audio, { filters: SOURCE_AUDIO_CLOCK, sampleRate: rate, channelLayout: "mono", label: "wav" }),

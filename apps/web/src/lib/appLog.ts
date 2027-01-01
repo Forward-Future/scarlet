@@ -119,6 +119,15 @@ export function errorName(error: unknown) {
   return /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(error.name) ? error.name : "Error";
 }
 
+// Said once a session each: drafts are written on every keystroke.
+const draftWarnings = new Set<string>();
+export function warnDraftOnce(kind: string, event: "draft-not-saved" | "draft-unreadable", err: unknown) {
+  const key = `${kind}:${event}`;
+  if (draftWarnings.has(key)) return;
+  draftWarnings.add(key);
+  appLog("error", event, { kind, name: errorName(err) }, { level: "warn" });
+}
+
 /** Text someone else wrote (an error, an alert) without the addresses in it: a sign-in page or a file's link carries a token or a path. */
 export const withoutAddresses = (text: string) => text.replace(/[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi, "…");
 

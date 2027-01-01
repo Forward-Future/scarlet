@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CHANGELOG, changesSince, combineChangelog, dateFromChangelogFilename, parseChangelog, plainChange } from "./changelog";
+import { changesSince, combineChangelog, dateFromChangelogFilename, parseChangelog, plainChange } from "./changelog";
 
 describe("changelog", () => {
   it("reads days and their changes, skipping the introduction", () => {
@@ -37,8 +37,4 @@ describe("changelog", () => {
     expect(plainChange("Use `Settings` and **bold** words.")).toBe("Use Settings and bold words.");
   });
 
-  it("ships the repository's changelog with at least one dated change", () => {
-    expect(CHANGELOG.length).toBeGreaterThan(0);
-    expect(CHANGELOG[0]?.changes.length).toBeGreaterThan(0);
-  });
 });

@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act } from "react";
+import { act, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { startAppLog, stopAppLog } from "../../lib/appLog";
@@ -337,6 +337,19 @@ it("keeps the picture up while a version saved during a pause loads its own", as
   expect(posterOf()).toBe("blob:second");
   expect(urls.mock.calls[2]![0]).toBe(second);
   expect(revoke).toHaveBeenCalledWith("blob:held");
+});
+
+it("asks only for the frame at a saved place restored as the project opens", async () => {
+  const fetchFrame = vi.fn<typeof fetch>(() => new Promise(() => {}));
+  vi.stubGlobal("fetch", fetchFrame);
+  usePlayerStore.setState({ time: 0 });
+  // The workspace restores the place in a layout effect, after its player has rendered.
+  function Workspace() {
+    useLayoutEffect(() => usePlayerStore.setState({ time: 4 }), []);
+    return <CutStream project={project} timeline={timeline} version={project.head!} onStart={onStart} />;
+  }
+  await act(async () => root.render(<Workspace />));
+  expect(fetchFrame.mock.calls.map(([url]) => new URL(String(url)).searchParams.get("frame"))).toEqual([String(Math.floor(4 * project.settings.fps))]);
 });
 
 it("cancels superseded posters and releases the last one on returning to Projects", async () => {

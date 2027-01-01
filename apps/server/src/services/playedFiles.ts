@@ -3,8 +3,8 @@ import { stat } from "node:fs/promises";
 import type { Ctx } from "../context.js";
 import { rememberLast } from "../util.js";
 
-/** A file that is played on and on is noted this often at most. */
-const NOTE_EVERY_MS = 10 * 60_000;
+/** A file that is played on and on is noted this often at most. A clean-up that spares what plays has to wait longer. */
+export const NOTE_EVERY_MS = 10 * 60_000;
 /** What nobody played for this long is as good as never played. */
 const FORGET_MS = 30 * 86_400_000;
 

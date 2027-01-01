@@ -1,7 +1,8 @@
-import { styleNavigation } from "./settingsEditorNavigation";
+import { styleNavigation, useLatestEditorRecord } from "./settingsEditorNavigation";
+import { EditorLoadState, QuestionChoices } from "./SettingsEditorShell";
 import { trackSave } from "../lib/pendingSaves";
 import { clearSentDraft, draftText, moveMessageDraft, useMessageDraft } from "../lib/localChoice";
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import {
   expectedQuestionOf,
@@ -13,10 +14,10 @@ import {
   type UpdateStyleGuideRequest,
 } from "@scarlet/shared";
 import { AgentChip, useAgentAvailability } from "../components/agent/AgentChip";
-import { SkillCommandInput } from "../components/agent/SkillCommandInput";
+import { SettingsPrompt } from "./SettingsPrompt";
 import { Said } from "../components/review/RunBundle";
 import { WindowActions } from "../components/shell/WorkspaceNavigation";
-import { ConfirmDialog, ErrorState, Icon, InlineError, Loading, Modal, Spinner, Toggle } from "../components/ui/primitives";
+import { ConfirmDialog, Icon, InlineError, Loading, Modal, Toggle } from "../components/ui/primitives";
 import { SyncStatus } from "../components/ui/SyncStatus";
 import { errorMessage } from "../lib/client";
 import { computerApi } from "../lib/computerApi";
@@ -29,7 +30,7 @@ import { isComposing } from "../lib/hotkeys";
 import { useDeviceList } from "../lib/linkedDevices";
 import { taskActivityLabel } from "../lib/taskActivity";
 import { isActiveTask } from "../lib/taskRun";
-import { useBeforeUnloadGuard, useEscapeToLeave, useFileDropTarget, useStillOpen } from "../lib/uiHooks";
+import { focusFromEscape, useBeforeUnloadGuard, useEscapeToLeave, useFileDropTarget, useOnReconnect, useStillOpen } from "../lib/uiHooks";
 import { useStyleGuidesStore } from "../stores/styleGuides";
 import { PreviewBackdropMedia } from "./style-guide/PreviewBackdropMedia";
 import { StyleRulesPreview } from "./style-guide/StyleRulesPreview";
@@ -85,13 +86,7 @@ export function StyleGuideEditorPage() {
   const stillOpen = useStillOpen();
 
   // Merge live store updates (e.g. preview updated via WebSocket) with loaded record.
-  const guide = useMemo(() => {
-    if (isNew) return loaded && loaded.id === createdHere.current ? loaded : null;
-    if (storeGuide && loaded) {
-      return (storeGuide.updatedAt ?? "") >= (loaded.updatedAt ?? "") ? storeGuide : loaded;
-    }
-    return storeGuide ?? loaded;
-  }, [isNew, storeGuide, loaded]);
+  const guide = useLatestEditorRecord(isNew, storeGuide, loaded, createdHere);
 
   const [name, setName] = useState(() => storeGuide?.name ?? "");
   const [nameErr, setNameErr] = useState<string | null>(null);
@@ -109,7 +104,7 @@ export function StyleGuideEditorPage() {
     setEdits(all => (all.some(t => t.id === task.id) ? all.map(t => (t.id === task.id ? task : t)) : [...all, task]));
 
   const messageKey = (id?: string) => `scarlet.styleMessage.v1/${id ?? "new"}`;
-  const [ask, setAsk] = useMessageDraft(messageKey(styleGuideId));
+  const [ask] = useMessageDraft(messageKey(styleGuideId));
   // What this page's box last said, for once it has closed.
   const lastAsk = useRef(ask);
   lastAsk.current = ask;
@@ -127,7 +122,6 @@ export function StyleGuideEditorPage() {
   const threadRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLTextAreaElement>(null);
   const sendButton = useRef<HTMLButtonElement>(null);
-  const askId = useId();
   const { effective, unavailableReason } = useAgentAvailability();
   const { view: devices } = useDeviceList();
 
@@ -222,29 +216,17 @@ export function StyleGuideEditorPage() {
     return () => { gone = true; window.clearInterval(timer); };
   }, [working, editId, styleGuideId]);
 
-  useEffect(() => {
-    if (!loadError || isNew) return;
-    const onReconnected = () => setLoadAttempt(n => n + 1);
-    window.addEventListener("scarlet:reconnected", onReconnected);
-    return () => window.removeEventListener("scarlet:reconnected", onReconnected);
-  }, [loadError, isNew]);
+  useOnReconnect(Boolean(loadError) && !isNew, () => setLoadAttempt(n => n + 1));
 
   // Keep chat scrolled to the newest message.
   useLayoutEffect(() => {
     if (threadRef.current) threadRef.current.scrollTop = threadRef.current.scrollHeight;
   }, [edits.length, edit?.state, activeEvents.length]);
 
-  const land = (el: HTMLElement | null) => {
-    if (!el) return;
-    el.dataset.escFocus = "";
-    el.addEventListener("blur", () => { delete el.dataset.escFocus; }, { once: true });
-    el.focus();
-    if (document.activeElement !== el) delete el.dataset.escFocus;
-  };
   useEscapeToLeave(() => {
     if (lightboxOpen) { setLightboxOpen(false); return; }
     if (rulesOpen) { setRulesOpen(false); return; }
-    if (ask.trim() || stagedFiles.length > 0) { land(sendButton.current ?? boxRef.current); return; }
+    if (ask.trim() || stagedFiles.length > 0) { focusFromEscape(sendButton.current ?? boxRef.current); return; }
     navigate("/settings/styles");
   }, 'dialog[open], [role="menu"], [data-shortcut-overlay]');
 
@@ -502,21 +484,8 @@ export function StyleGuideEditorPage() {
     </button>
   );
   // A style that can't be read, or is still being read, has the way back, and its top row still moves the window.
-  if (!isNew && loadError) {
-    return (
-      <div className="flex-1 min-h-0 flex flex-col">
-        <div className="skill-editor-toolbar" data-tauri-drag-region="deep">{back}</div>
-        <ErrorState title="Couldn’t load style" body={loadError} onRetry={() => setLoadAttempt(n => n + 1)} />
-      </div>
-    );
-  }
-  if (!isNew && !guide) {
-    return (
-      <div className="flex-1 min-h-0 flex flex-col">
-        <div className="skill-editor-toolbar" data-tauri-drag-region="deep">{back}</div>
-        <Loading label="Loading style…" />
-      </div>
-    );
+  if (!isNew && (loadError || !guide)) {
+    return <EditorLoadState back={back} drag="deep" error={loadError} errorTitle="Couldn’t load style" loadingLabel="Loading style…" onRetry={() => setLoadAttempt(n => n + 1)} />;
   }
 
   const previewUrl = guide?.preview ? computerApi().styleGuidePreviewUrl(guide.id, guide.preview.updatedAt) : undefined;
@@ -648,15 +617,7 @@ export function StyleGuideEditorPage() {
                           {e.question}
                           <button type="button" className="simple-link is-warn" onClick={() => boxRef.current?.focus()}>Answer</button>
                         </p>
-                        {e.questionChoices && e.questionChoices.length > 0 && (
-                          <div className="flex flex-wrap gap-1.5 mt-2">
-                            {e.questionChoices.map(choice => (
-                              <button key={choice} type="button" className="btn-ghost max-w-full whitespace-normal text-left leading-snug text-[12px] py-1 px-2.5" onClick={() => void send(choice)}>
-                                {choice}
-                              </button>
-                            ))}
-                          </div>
-                        )}
+                        <QuestionChoices choices={e.questionChoices} onChoose={choice => void send(choice)} />
                       </div>
                     </div>
                   ) : active ? (
@@ -713,8 +674,12 @@ export function StyleGuideEditorPage() {
                   ))}
                 </div>
               )}
-              <div
-                className="composer-box"
+              <SettingsPrompt key={messageKey(styleGuideId)} draftKey={messageKey(styleGuideId)} inputRef={boxRef} sendButton={sendButton}
+                label="Describe captions, graphics, transitions, sounds, or color look, or drop files"
+                placeholder="Describe this style, or drop a file…" attachmentIds={stagedFiles.map(file => file.key)} onStart={player.stop}
+                busy={sending || importingFile} spinning={sending}
+                edit={edit} disabled={boxOff} canSend={canSend}
+                clearError={() => setAskErr(null)} onSend={send}
                 onPaste={e => {
                   const files = Array.from(e.clipboardData?.files ?? []);
                   if (!files.length || pastedWordsWithPicture(e.clipboardData)) return;
@@ -722,45 +687,17 @@ export function StyleGuideEditorPage() {
                   void handleIncomingFiles(files);
                 }}
               >
-                <div className="composer-row">
-                  <button
-                    type="button"
-                    className="btn-icon shrink-0 text-muted hover:text-fg"
-                    aria-label="Attach style file, logo, font, audio, or look file"
-                    title="Attach style file (.json, .md, .yaml, .pdf), logo, font, audio, or .cube look file"
-                    disabled={boxOff || sending || importingFile}
-                    onClick={() => void pickFiles()}
-                  >
-                    <Icon name="paperclip" size={14} />
-                  </button>
-                  <SkillCommandInput
-                    inputRef={boxRef}
-                    value={ask}
-                    skills={[]}
-                    plain
-                    id={askId}
-                    disabled={boxOff}
-                    ariaLabel={question ? "Answer Scarlet" : "Describe captions, graphics, transitions, sounds, or color look, or drop files"}
-                    placeholder={question ? "Answer Scarlet…" : "Describe this style, or drop a file…"}
-                    onChange={text => { setAsk(text); setAskErr(null); }}
-                    onSubmit={() => void send()}
-                  />
-                  {sending && <Spinner className="size-3.5 shrink-0" />}
-                  {canSend && (
-                    <button
-                      ref={sendButton}
-                      type="button"
-                      className="btn-primary composer-send shrink-0"
-                      aria-label="Send"
-                      title="Send"
-                      disabled={sending || making || boxOff}
-                      onClick={() => void send()}
-                    >
-                      <Icon name="arrow" size={15} />
-                    </button>
-                  )}
-                </div>
-              </div>
+                <button
+                  type="button"
+                  className="btn-icon shrink-0 text-muted hover:text-fg"
+                  aria-label="Attach style file, logo, font, audio, or look file"
+                  title="Attach style file (.json, .md, .yaml, .pdf), logo, font, audio, or .cube look file"
+                  disabled={boxOff || sending || importingFile}
+                  onClick={() => void pickFiles()}
+                >
+                  <Icon name="paperclip" size={14} />
+                </button>
+              </SettingsPrompt>
             </div>
           </div>
         </aside>

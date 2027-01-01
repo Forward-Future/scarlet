@@ -9,12 +9,10 @@ import { useDeviceList } from "../../lib/linkedDevices";
 import { PageCovered } from "../../lib/pageVisibility";
 import { player } from "../../lib/player";
 import { projectNotFound } from "../../lib/requestError";
-import { readSettings } from "../../lib/settingsSaves";
 import { onFlushSaves, savesSettled } from "../../lib/pendingSaves";
 import { openedElsewhere, readyForComputer } from "../../lib/switchComputer";
 import { captureProjectPlace } from "../../lib/updatePlace";
 import { useUiStore } from "../../stores/ui";
-import { BootSplash } from "./BootSplash";
 import { usePlayerStore } from "../../stores/player";
 import { ProjectTabCache } from "../../stores/projectTabCache";
 import { useProjectStore } from "../../stores/project";
@@ -38,6 +36,7 @@ function useCatalog(enabled: boolean, tabs: ProjectTab[]) {
   const { view, peers } = useDeviceList(enabled);
   const [local, setLocal] = useState<ProjectSummary[]>();
   const device = activeDevice;
+  const offline = useUiStore(s => !!device && s.wsStatus !== "open");
   // A linked catalog can be stale. Only the owning computer can confirm a missing tab.
   useEffect(() => {
     if (!enabled) return;
@@ -59,7 +58,8 @@ function useCatalog(enabled: boolean, tabs: ProjectTab[]) {
     let live = true;
     const refresh = () => {
       if (document.hidden) return;
-      void useProjectStore.getState().loadList();
+      // The connection already retries. Keep local tabs current without probing an offline project host.
+      if (!offline) void useProjectStore.getState().loadList();
       if (device) void clientForDevice().projects().then(data => {
         if (live) setLocal(data.projects);
       }).catch(() => { /* Keep the last local list while reconnecting. */ });
@@ -72,7 +72,7 @@ function useCatalog(enabled: boolean, tabs: ProjectTab[]) {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [enabled, device]);
+  }, [enabled, device, offline]);
   return useMemo(() => {
     if (!list) return new Map<string, ProjectTab>();
     const entries = list.map(p => projectTab(p, device || undefined));
@@ -109,31 +109,9 @@ export function ProjectRoute() {
   return <LibraryOpen.Provider value={prepared}><ProjectDesk /></LibraryOpen.Provider>;
 }
 
-/** Tabs belong to this window. Opening a linked project must not adopt that computer's preference. */
-export function ProjectDesk() {
-  const here = useUiStore(s => s.alphaFeaturesLoaded ? s.alphaFeatures.projectTabs : undefined);
-  const [localChoice, setLocalChoice] = useState<boolean>();
-  const covered = useContext(PageCovered);
-  const device = activeDevice;
-  useEffect(() => {
-    if (!device || covered) return;
-    let live = true;
-    void readSettings(clientForDevice()).then(({ settings }) => {
-      if (live) setLocalChoice(settings.alphaFeatures?.projectTabs === true);
-    }).catch(() => { if (live) setLocalChoice(previous => previous ?? false); });
-    return () => { live = false; };
-  }, [covered, device]);
-  // A tab on another computer opens before its settings are read. The tabs it was picked from are on.
-  const known = useRef<boolean>(undefined);
-  const enabled = (device ? localChoice : here) ?? known.current;
-  useLayoutEffect(() => { known.current = enabled; }, [enabled]);
-  // Resolve the layout before opening a project so a late settings response never opens it twice.
-  if (enabled === undefined) return <BootSplash />;
-  return <Projects tabbed={enabled} />;
-}
-
 /** The rail follows the route. The monitors live outside it so switching the rail keeps their streams and clocks. */
-function Projects({ tabbed }: { tabbed: boolean }) {
+export function ProjectDesk() {
+  const tabbed = useUiStore(s => s.showProjectTabs);
   const covered = useContext(PageCovered);
   const { id = "" } = useParams();
   const navigate = useNavigate();
@@ -207,7 +185,7 @@ function Projects({ tabbed }: { tabbed: boolean }) {
       cache.retain([]);
       setSaved(undefined);
       // The Grid on screen goes with the tabs: the project now opens in its full editor, and is there when they come back.
-      // One saved from the last session stays, since a choice that couldn't be read yet looks the same as off.
+      // Leave the saved tabs and their positions intact while the editor uses one project at a time.
       const left = latest.current;
       if (left.grid || left.fromGrid) {
         latest.current = { ...left, grid: false, fromGrid: false };
@@ -364,8 +342,20 @@ function Projects({ tabbed }: { tabbed: boolean }) {
     void navigate(address, { replace: true, flushSync: true });
   }
 
+  const speaking = useUiStore(s => s.speaking);
+  const [showVoiceNotice, setShowVoiceNotice] = useState(false);
+  useEffect(() => { if (!speaking) setShowVoiceNotice(false); }, [speaking]);
+
+  // Changing the project or grid can unmount the composer that owns the microphone.
+  function holdForDictation() {
+    if (!useUiStore.getState().speaking) return false;
+    setShowVoiceNotice(true);
+    return true;
+  }
+
   function select(tab: ProjectTab, showGrid: boolean, open = tabs, replace = false) {
     if (tab.key === key && grid === showGrid && !expanding) return callOff();
+    if (!replace && holdForDictation()) return;
     const away = !!leaving.current;
     if (tab.key === key) {
       callOff(false);
@@ -416,6 +406,7 @@ function Projects({ tabbed }: { tabbed: boolean }) {
   }
 
   function close(tab: ProjectTab, deleted = false) {
+    if (!deleted && tab.key === key && holdForDictation()) return;
     const { tabs, visible, places } = latest.current;
     const remaining = tabs.filter(t => t.key !== tab.key);
     const index = tabs.indexOf(tab);
@@ -494,6 +485,7 @@ function Projects({ tabbed }: { tabbed: boolean }) {
     }}
     onGrid={() => active && select(active, !grid)}
     onProjects={action => {
+      if (holdForDictation()) return;
       leavingForLibrary();
       void navigate("/", { state: { newProject: action === "new" } });
     }} />;
@@ -501,6 +493,7 @@ function Projects({ tabbed }: { tabbed: boolean }) {
   // slot preserves its player and project subscription when the preference changes.
   return <>
     {showTabs && controls}
+    {speaking && showVoiceNotice && <div className="project-voice-notice" role="status">Finish or cancel dictation before switching projects.</div>}
     <div className={tabbed ? "project-desk-body" : "contents"} data-grid={grid || undefined}>
       <div className={tabbed ? "project-desk-editor" : "contents"}>
         <ProjectDeskContext.Provider value={tabbed ? {

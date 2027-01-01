@@ -3,6 +3,7 @@ import { fileInDirectoryAsync, masterSoundEffects, movieFaults, probeMedia, soun
 import type { ExportFigures, ExportReport, FileStretches, Render } from "@scarlet/shared";
 import { snapToFrame, stableStringify, timelineDuration, type TimeRange } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
+import { OWED_RENDER } from "../dbMigrations.js";
 import { conflict, HttpError, notFound } from "../errors.js";
 import { measuredLoudness } from "../render/loudness.js";
 import { clip, logId } from "../logText.js";
@@ -112,7 +113,11 @@ export async function exportReports(ctx: Ctx, projectId: string, opts: { renderI
     if (!isFinishedExport(render)) throw conflict("not_exported", "This isn’t a finished video export.");
     wanted = [{ mix: mixes.find(mix => of(render, mix))?.name ?? null, version: render.version, render }];
   } else {
-    const finished = ctx.repos.renders.select("project_id = ? AND state = 'done'", [projectId], "created_at DESC").filter(isFinishedExport);
+    const finished = ctx.repos.renders.select(
+      `project_id = ? AND state = 'done' AND (kind = 'export' OR (kind = 'full' AND json_extract(json, '$.quality') = 'delivery')) AND ${OWED_RENDER}`,
+      [projectId],
+      "created_at DESC",
+    ).filter(isFinishedExport);
     wanted = mixes.map(mix => ({ mix: mix.name, version: mix.head, render: finished.find(render => of(render, mix)) }));
   }
   let timer: ReturnType<typeof setTimeout> | undefined;

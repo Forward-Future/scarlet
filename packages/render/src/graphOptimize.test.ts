@@ -339,7 +339,7 @@ it("skips the hidden camera under an opaque full-screen graphic (.mp4 or .png) a
   const gfxMov = path.join(dir, "alpha-graphic.mov");
   await ffmpeg("-f", "lavfi", "-i", "testsrc2=s=64x36:r=30:d=3", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", gfxMp4);
   await ffmpeg("-f", "lavfi", "-i", "color=c=red:s=64x36:r=1", "-frames:v", "1", gfxPng);
-  await ffmpeg("-f", "lavfi", "-i", "color=c=red@0.5:s=64x36:r=30:d=3,format=rgba", "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", gfxMov);
+  await ffmpeg("-f", "lavfi", "-i", "color=c=red@0.5:s=64x36:r=30:d=3,format=rgba", "-c:v", "prores_ks", "-profile:v", "4444", "-q:v", "1", "-pix_fmt", "yuva444p10le", gfxMov);
   const mp4Probe = await probeMedia(gfxMp4);
   const movProbe = await probeMedia(gfxMov);
   const gfxProject = {

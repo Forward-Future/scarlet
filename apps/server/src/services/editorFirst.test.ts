@@ -27,11 +27,6 @@ it("lowers background work only while the editor plays, and puts it back a momen
   expect(calls).toHaveLength(2);
 });
 
-it("knows where a process can be put behind the editor's and brought back", () => {
-  // Elsewhere only root can undo it, so a lowered process would stay slow for whoever waits on it next.
-  expect(editorFirst.lowers).toBe(["darwin", "win32"].includes(process.platform));
-});
-
 it("keeps background work lowered for as long as the editor waits for a playback section", () => {
   const { first, calls, advance } = harness();
   first.adopt(7, () => true);

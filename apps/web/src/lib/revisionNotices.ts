@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
+import { readStoredObject } from "./localJson";
 
 /** Only the window that asked for Undo knows that the revert failed after the request stopped.
  * Keep that outcome with its attempt, even after the short-lived Undo alert goes away. */
@@ -17,13 +18,7 @@ interface Receipt {
 }
 type Receipts = Record<string, Receipt>;
 const storageKey = "scarlet.revisionNotices.v1";
-function loadReceipts(): Receipts {
-  try {
-    const saved = JSON.parse(localStorage.getItem(storageKey) ?? "{}");
-    return saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
-  } catch { return {}; }
-}
-const useReceipts = create<Receipts>(loadReceipts);
+const useReceipts = create<Receipts>(() => readStoredObject<Receipts>(storageKey));
 useReceipts.subscribe(items => {
   try { localStorage.setItem(storageKey, JSON.stringify(items)); } catch { /* A storage failure must never mask the Undo result. */ }
 });

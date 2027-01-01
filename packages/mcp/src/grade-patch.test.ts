@@ -49,7 +49,7 @@ function tools(tl = episode()) {
   const session = createMediaSession({ client, projectId: tl.projectId, errors, evidence: new DialogueEvidence(),
     postEvent: async () => ({ posted: true }) });
   const handlers = new Map<string, (args: unknown) => Promise<ToolResult>>();
-  const propose = vi.fn(async () => json({}));
+  const propose = vi.fn(async () => ({ result: json({}) }));
   registerTimelineTools({
     client, projectId: tl.projectId, session, errors, authoring: undefined,
     caps: { plan: false, images: false, files: false, audio: false, resultChars: 450 },
@@ -58,7 +58,7 @@ function tools(tl = episode()) {
       handlers.set(name, args => handler(z.object(shape).parse(args)));
     },
     proposePipeline: {
-      propose, ripplesOnFrames: async ops => ops, recordingAreas: vi.fn(), insideShowAreas: vi.fn(), framedOn: vi.fn(),
+      projectForSave: () => session.getProject, propose: vi.fn(), proposeWithChange: propose, ripplesOnFrames: async ops => ops, recordingAreas: vi.fn(), insideShowAreas: vi.fn(), framedOn: vi.fn(),
       cutsRead: vi.fn(), briefOn: vi.fn(), insetLooks: vi.fn(), presetInsetOver: vi.fn(), presetInsetText: vi.fn(),
     },
   });

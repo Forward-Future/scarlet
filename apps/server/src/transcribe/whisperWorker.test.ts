@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { FfmpegError } from "../render/ffmpeg.js";
 import { editorFirst } from "../services/editorFirst.js";
+import { audioWorker } from "./audioWorker.js";
 import { whisperWorker, type WhisperRequest } from "./whisperWorker.js";
 
 /**
@@ -54,7 +55,7 @@ beforeAll(async () => {
   helper = join(dir, "helper.mjs");
   await writeFile(helper, FAKE_HELPER);
 });
-afterEach(() => { whisperWorker.stop(); vi.useRealTimers(); });
+afterEach(() => { audioWorker.wanted = undefined; whisperWorker.stop(); vi.useRealTimers(); });
 afterAll(async () => { await rm(dir, { recursive: true, force: true }); });
 
 let outputs = 0;
@@ -76,13 +77,13 @@ const exited = async (pid: number) => {
 it("reads one request after another in one helper, with each request's own options and stderr lines", async () => {
   const lines: string[][] = [[], []];
   const first = await read("a.wav", { progress: true, onStderrLine: line => lines[0]!.push(line) });
-  const second = await read("b.wav", { language: "en", prompt: "Um, uh.", maxContext: -1, onStderrLine: line => lines[1]!.push(line) });
+  const second = await read("b.wav", { language: "en", dictation: true, prompt: "Um, uh.", maxContext: -1, onStderrLine: line => lines[1]!.push(line) });
   expect(second.pid).toBe(first.pid);
   expect(second.served).toBe(2);
   expect(first.args).toEqual(["--serve", "-m", "model.bin"]);
   expect(first.request).toEqual({ id: expect.any(Number), wav: join(dir, "a.wav"), out: expect.any(String), language: "auto", prompt: "",
     max_context: 0, progress: true });
-  expect(second.request).toMatchObject({ language: "en", prompt: "Um, uh.", max_context: -1, progress: false });
+  expect(second.request).toMatchObject({ language: "en", dictation: true, prompt: "Um, uh.", max_context: -1, progress: false });
   expect(lines).toEqual([
     [`read_audio_data: reading audio data from '${join(dir, "a.wav")}' ...`, "whisper_print_progress_callback: progress = 100%"],
     [`read_audio_data: reading audio data from '${join(dir, "b.wav")}' ...`],
@@ -203,4 +204,28 @@ it("frees an idle model without stopping a reading, then reloads it on demand", 
   const second = await read("next.wav");
   expect(second.pid).not.toBe(first.pid);
   expect(await exited(first.pid)).toBe(true);
+});
+
+it("keeps at most one idle helper warm during an agent run and retires it after 5 minutes", async () => {
+  audioWorker.wanted = () => true;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const a = read("late.wav");
+  const b = read("late.wav");
+  const c = read("late.wav");
+  await vi.advanceTimersByTimeAsync(150);
+  const [first, second, third] = await Promise.all([a, b, c]);
+  expect(new Set([first.pid, second.pid, third.pid]).size).toBe(3);
+  expect(whisperWorker.count()).toEqual({ running: 3, busy: 0 });
+
+  // After 30 seconds, the two extra burst helpers exit while one stays warm.
+  vi.advanceTimersByTime(30_000);
+  expect(whisperWorker.count()).toEqual({ running: 1, busy: 0 });
+
+  // That one helper stays warm until 5 minutes of idleness, then exits even though the agent is still active.
+  vi.advanceTimersByTime(4 * 60_000);
+  expect(whisperWorker.count()).toEqual({ running: 1, busy: 0 });
+  vi.advanceTimersByTime(30_000);
+  expect(whisperWorker.count()).toEqual({ running: 0, busy: 0 });
+  vi.useRealTimers();
+  expect(await Promise.all([first, second, third].map(r => exited(r.pid)))).toEqual([true, true, true]);
 });

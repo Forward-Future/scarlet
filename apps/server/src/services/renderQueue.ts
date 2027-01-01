@@ -1,7 +1,8 @@
 import { mkdirSync, rmSync, statSync } from "node:fs";
+import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { isLinkedMedia, mediaFilePath } from "@scarlet/render";
+import { isLinkedMedia, mediaFilePath, type CaptionFonts } from "@scarlet/render";
 import type { Render, ResourcePressure, StorageDisk } from "@scarlet/shared";
 import { newId, spanningSections, stableStringify, timelineDuration, type MediaAsset, type Project, type TimeRange } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
@@ -29,12 +30,14 @@ import {
   NO_ROOM_TO_RENDER,
   playbackCoverage,
   playbackRangeAt,
+  projectCaptionFonts,
   renderFailure,
   renderKeyFor,
   renderOutputFormat,
   renderVersionSections,
   resolveRenderVersion,
   sameQueuedSource,
+  statNow,
   statSourceFiles,
   windowRenderVersion,
   workerAlive,
@@ -46,9 +49,10 @@ import {
   type SourceStats,
 } from "./renderKeys.js";
 import { releaseIdleHelpers, scarletMemory } from "./scarletMemory.js";
+import { otherTimes, sameBytesWithin } from "./sameBytes.js";
 import { prepareSourceProxies, sourcePreviewMemoryChanged, wantSourceProxy } from "./sourcePreviews.js";
 import { previewPictures } from "./previewPictures.js";
-import { CRITICAL_DISK_BYTES, isLibraryDiskCritical, libraryDisk, libraryDiskSync, relieveDiskSpaceIfLow, trimForLowDisk } from "./storage.js";
+import { CRITICAL_DISK_BYTES, isLibraryDiskCritical, libraryDisk, libraryDiskSync, relieveDiskSpaceIfLow, scheduleFullPreviewTrim, trimForLowDisk } from "./storage.js";
 import { activeProjectUpload } from "./youtubePublish.js";
 
 type MediaHold = "memory" | "disk";
@@ -216,13 +220,15 @@ export class RenderQueue {
     });
   }
 
-  private assertQueuedSourceUnchanged(render: Render, project: Project, currentKey = this.contentKeyOf(render, project), unread?: RenderJob["unread"]): void {
+  private assertQueuedSourceUnchanged(render: Render, project: Project, currentKey?: string, unread?: RenderJob["unread"]): void {
+    const fonts = projectCaptionFonts(this.ctx, project);
+    currentKey ??= this.contentKeyOf(render, project, false, fonts);
     const previousKey = render.previewContentKey;
     // A corrected placement or overlay window retires the old pictures, but an interrupted export can
     // still finish if the same inputs reproduce its original fingerprint.
     const priorRevision = (rev: PreviousRenderRevision) => computeRenderContentKey(
       this.ctx, this.versions, project, { ...render, quality: render.quality ?? "preview" }, render,
-      previousKey?.startsWith("local-v1-") ? "local" : undefined, false, this.sources, rev);
+      previousKey?.startsWith("local-v1-") ? "local" : undefined, false, this.sources, rev, fonts);
     // Mix 6 used the same source fingerprint, including the optional proxy clock.
     // Only the assembled sound changed. Require an exact match before resuming,
     // even if corrected bytes for the new key are already cached. Older request
@@ -246,10 +252,12 @@ export class RenderQueue {
       // A different app build can gain or lose its native helper mid-export. Check the same
       // sources and picture clock, then rekey the queued work before looking up completed files.
       if (sameQueuedSource(previousKey, currentKey) ||
-          (unread?.length && sameQueuedSource(previousKey, this.contentKeyOf(render, beforeRead(project, unread)))) ||
+          (unread?.length && sameQueuedSource(previousKey, this.contentKeyOf(render, beforeRead(project, unread), false, fonts))) ||
           sameQueuedSource(previousKey, priorRevision("other-renderer")) ||
           sameQueuedSource(previousKey, priorRevision("before-edge-room")) ||
           sameQueuedSource(previousKey, priorRevision("before-edge-room-other-renderer")) ||
+          sameQueuedSource(previousKey, priorRevision("before-range-rows")) ||
+          sameQueuedSource(previousKey, priorRevision("before-range-rows-other-renderer")) ||
           sameQueuedSource(previousKey, priorRevision("before-on-screen")) ||
           sameQueuedSource(previousKey, priorRevision("before-on-screen-other-renderer")) ||
           sameQueuedSource(previousKey, priorRevision("before-section-color")) ||
@@ -269,7 +277,7 @@ export class RenderQueue {
           sameQueuedSource(previousKey, priorRevision("before-ramp-audio-other-renderer")) ||
           sameQueuedSource(previousKey, priorRevision("before-overlay-end")) ||
           sameQueuedSource(previousKey, priorRevision("before-frame-placement")) ||
-          sameQueuedSource(previousKey, this.contentKeyOf(render, project, true))) return;
+          sameQueuedSource(previousKey, this.contentKeyOf(render, project, true, fonts))) return;
     }
     if (!render.key.endsWith(ASSEMBLY_REVISION)) {
       // Both mix5 engines used the same suffix. Check their actual fingerprints, including the
@@ -278,7 +286,7 @@ export class RenderQueue {
       const mode = previousKey.startsWith("local-v1-") ? "local" : undefined;
       const formats = mix5 ? [[5, false], ["5-before-clock", false]] as const : [[4, false], [4, true]] as const;
       for (const [mix, legacyTransitions] of formats) {
-        const previous = computeRenderContentKey(this.ctx, this.versions, project, input, render, mode, legacyTransitions, this.sources, mix);
+        const previous = computeRenderContentKey(this.ctx, this.versions, project, input, render, mode, legacyTransitions, this.sources, mix, fonts);
         if (sameQueuedSource(previousKey, previous)) return;
       }
     }
@@ -421,8 +429,8 @@ export class RenderQueue {
     return { ...effective, media: this.ctx.repos.projects.assets(effective.id, sourceIds) };
   }
 
-  private renderContentKey(project: Project, input: RenderInput, output?: Partial<RenderFormat>, mode?: "local" | "export", legacyTransitions = false): string | undefined {
-    return computeRenderContentKey(this.ctx, this.versions, project, input, output, mode, legacyTransitions, this.sources);
+  private renderContentKey(project: Project, input: RenderInput, output?: Partial<RenderFormat>, mode?: "local" | "export", legacyTransitions = false, fonts?: CaptionFonts): string | undefined {
+    return computeRenderContentKey(this.ctx, this.versions, project, input, output, mode, legacyTransitions, this.sources, undefined, fonts);
   }
 
   /**
@@ -477,7 +485,10 @@ export class RenderQueue {
     return this.withStats(files.length ? await statSourceFiles(files) : undefined, fn);
   }
 
-  inspectionKey(project: Project, version: string) {
+  inspectionKey(project: Project, version: string, range?: TimeRange) {
+    // A local inspection can survive an edit elsewhere. Use the same source stamps, mix
+    // context and picture inputs as a preview of the entire requested frame interval.
+    if (range) return this.renderContentKey(project, { projectId: project.id, version, kind: "segment", quality: "preview", range });
     return this.renderContentKey(project, { projectId: project.id, version, kind: "full", quality: "preview", range: null }, undefined, "local");
   }
 
@@ -513,9 +524,9 @@ export class RenderQueue {
   }
 
   /** The content key a saved render has now, in the format and project settings it was queued with. */
-  private contentKeyOf(render: Render, project: Project, legacyTransitions = false): string | undefined {
+  private contentKeyOf(render: Render, project: Project, legacyTransitions = false, fonts?: CaptionFonts): string | undefined {
     return this.renderContentKey({ ...project, settings: render.projectSettings ?? project.settings },
-      { ...render, quality: render.quality ?? "preview" }, render, render.previewContentKey?.startsWith("local-v1-") ? "local" : undefined, legacyTransitions);
+      { ...render, quality: render.quality ?? "preview" }, render, render.previewContentKey?.startsWith("local-v1-") ? "local" : undefined, legacyTransitions, fonts);
   }
 
   isCurrent(render: Render, project: Project): boolean {
@@ -710,21 +721,12 @@ export class RenderQueue {
     const hadExportOwner = current?.export?.owner === owner;
     const hadYouTubeOwner = current?.youtubeUploadId === owner;
     // Cancel before clearing `export` when the last owner leaves so cancellation telemetry knows this was an export.
-    if (owners?.delete(owner)) {
-      if (!owners.size) {
-        // Another version waiting on these exact bytes still needs the running encoder.
-        const active = this.running.get(id);
-        if (active?.job.playback && !active.controller.signal.aborted && this.queue.some(job => job.key === active.job.key)) this.pump();
-        else if (!this.drain(id)) this.cancel(id);
-        return;
-      }
-      if (hadExportOwner || hadYouTubeOwner) {
-        this.update(id, r => ({
-          ...(r.export?.owner === owner ? { export: undefined } : {}),
-          ...(r.youtubeUploadId === owner ? { youtubeUploadId: undefined } : {}),
-        }));
-      }
-      this.pump();
+    const removed = Boolean(owners?.delete(owner));
+    if (removed && !owners!.size) {
+      // Another version waiting on these exact bytes still needs the running encoder.
+      const active = this.running.get(id);
+      if (active?.job.playback && !active.controller.signal.aborted && this.queue.some(job => job.key === active.job.key)) this.pump();
+      else if (!this.drain(id)) this.cancel(id);
       return;
     }
     if (hadExportOwner || hadYouTubeOwner) {
@@ -733,6 +735,7 @@ export class RenderQueue {
         ...(r.youtubeUploadId === owner ? { youtubeUploadId: undefined } : {}),
       }));
     }
+    if (removed) this.pump();
   }
 
   /**
@@ -1434,6 +1437,19 @@ export class RenderQueue {
     for (const check of this.pausedBatches) check();
   }
 
+  /**
+   * The whole video's preview gives a recording that was tagged or copied back a moment to be proven the same, so its
+   * finished sections are used and not drawn again. No longer than drawing them takes on a fast computer, a thirtieth of
+   * the video's length, and only where there are sections. What the editor is watching, and an export, never wait.
+   */
+  private async keepSections(render: Render, changed: readonly MediaAsset[], signal: AbortSignal) {
+    if (!(await readdir(this.ctx.paths.segments(render.projectId)).catch(() => [])).length) return;
+    const { duration } = this.version({ id: render.projectId, head: null }, render.version);
+    // Asked to make way for something the editor waits on, it stops waiting too.
+    const drain = this.running.get(render.id)?.drain?.signal;
+    await sameBytesWithin(this.ctx, changed.map(asset => ({ ...asset, projectId: render.projectId })), duration * 1000 / 30, drain ? AbortSignal.any([signal, drain]) : signal);
+  }
+
   private async run(job: RenderJob, signal: AbortSignal) {
     const { id } = job;
     let render = this.update(id, r => r.state === "queued" ? { state: "running", progress: 0, reused: undefined, remainingSeconds: undefined } : undefined);
@@ -1458,6 +1474,18 @@ export class RenderQueue {
       const linked = this.linkedSourceFiles(render.projectId, render.version, upgrading ? undefined : sourceWindow(render));
       const sources = linked && await statSourceFiles(linked);
       if (signal.aborted) return;
+      if (!upgrading && isFullPreview(render) && !render.export) {
+        // Files in the project's own folder are read on the spot. A preview of files nobody touched starts as it always did.
+        const root = this.ctx.paths.media(render.projectId);
+        const changed = this.sourceAssets(render.projectId, render.version).filter(asset => {
+          const file = mediaFilePath(root, asset);
+          return otherTimes(asset, sources ? sources.get(file) : statNow(file));
+        });
+        if (changed.length) {
+          await this.keepSections(render, changed, signal);
+          if (signal.aborted) return;
+        }
+      }
       let queuedKey: string | undefined;
       const outer = this.sources;
       if (sources) this.sources = outer ? new Map([...outer, ...sources]) : sources;
@@ -1517,9 +1545,9 @@ export class RenderQueue {
         }
         last = t;
         quietProgress(this.ctx, `render progress (${id})`, () => {
-          const upd = this.update(id, r => r.state === "running"
+          const upd = this.ctx.db.unsynced(() => this.update(id, r => r.state === "running"
             ? { progress, remainingSeconds, ...(cachedRanges && { cachedRanges }), ...(reused && { reused }) }
-            : undefined);
+            : undefined));
           if (upd) this.ctx.bus.publish({ type: "render.updated", projectId: upd.projectId, render: upd });
         });
       };
@@ -1623,6 +1651,7 @@ export class RenderQueue {
       const fallback = captionFallback ? { key: render.key + "-fallback", previewContentKey: render.previewContentKey && render.previewContentKey + "-fallback" } : {};
       this.finish(id, { state: "done", progress: 1, path: file, durationSeconds: duration, finishedAt: now(), ...fallback });
       unpublished = undefined;
+      if (isFullPreview(render) && !render.export) scheduleFullPreviewTrim(this.ctx, render.projectId);
       if (encoding && isVideoExport(render)) {
         let mode: string;
         if (encoding.encoder === "copy") mode = "copied original video";

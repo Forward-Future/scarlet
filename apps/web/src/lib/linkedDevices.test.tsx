@@ -572,3 +572,244 @@ it.each([
   await expect(deviceCall(`/to/${studio.id}/api/storage/media`))
     .rejects.toMatchObject({ status, code: "device_error", message: "Couldn’t reach the device." });
 });
+
+it("shares one /api/devices poll at 5 s across status and catalog readers while keeping catalog at 10 s", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-12-25T10:00:00.000Z"));
+  const catalog = "/api/devices/projects?cached=1";
+  fetchState.view = { state: "on", device: here, peers: [{ ...studio, online: true }] };
+  fetchState.devices = [{ ...studio, online: true, projects: [] }];
+  let refreshStatus!: () => void;
+  let refreshCatalog!: () => void;
+  function Status() { refreshStatus = useDeviceList(false).refresh; return null; }
+  function Catalog() { refreshCatalog = useDeviceList(true).refresh; return null; }
+
+  await act(async () => root.render(<><Catalog /><Status /></>));
+  expect([reads("/api/devices"), reads(catalog)]).toEqual([1, 1]);
+
+  await advance(5_000);
+  expect([reads("/api/devices"), reads(catalog)]).toEqual([2, 1]);
+  await advance(5_000);
+  expect([reads("/api/devices"), reads(catalog)]).toEqual([3, 2]);
+  await advance(5_000);
+  expect([reads("/api/devices"), reads(catalog)]).toEqual([4, 2]);
+
+  // A device-change event runs once across both readers rather than twice.
+  await act(async () => { window.dispatchEvent(new Event("scarlet:device-change")); });
+  expect([reads("/api/devices"), reads(catalog)]).toEqual([5, 3]);
+
+  // Manual refresh on a status-only reader does not force a catalog fetch; catalog reader refresh does.
+  await act(async () => refreshStatus());
+  expect([reads("/api/devices"), reads(catalog)]).toEqual([6, 3]);
+  await act(async () => refreshCatalog());
+  expect([reads("/api/devices"), reads(catalog)]).toEqual([7, 4]);
+});
+
+it("keeps catalog-only polling at 10 s and handles catalogReaders 0 -> 1 and 1 -> 0 transitions", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-12-25T10:00:00.000Z"));
+  const catalog = "/api/devices/projects?cached=1";
+  fetchState.view = { state: "on", device: here, peers: [{ ...studio, online: true }] };
+  fetchState.devices = [{ ...studio, online: true, projects: [] }];
+  let refreshStatus!: () => void;
+  function Status() { refreshStatus = useDeviceList(false).refresh; return null; }
+  function Catalog() { useDeviceList(true); return null; }
+
+  // Catalog-only stays at 10 s (not 5 s).
+  await act(async () => root.render(<Catalog />));
+  expect([reads("/api/devices"), reads(catalog)]).toEqual([1, 1]);
+  await advance(5_000);
+  expect([reads("/api/devices"), reads(catalog)]).toEqual([1, 1]);
+  await advance(5_000);
+  expect([reads("/api/devices"), reads(catalog)]).toEqual([2, 2]);
+
+  // Fast cadence (1.5 s) still applies when reconnecting.
+  fetchState.view = { state: "starting", device: here, peers: [] };
+  await act(async () => { window.dispatchEvent(new Event("scarlet:device-change")); });
+  expect([reads("/api/devices"), reads(catalog)]).toEqual([3, 3]);
+  await advance(1_500);
+  expect([reads("/api/devices"), reads(catalog)]).toEqual([4, 4]);
+
+  // Back to normal; dropping to status-only (catalogReaders 1 -> 0) switches to 5 s and stops catalog reads.
+  fetchState.view = { state: "on", device: here, peers: [{ ...studio, online: true }] };
+  await act(async () => root.render(<Status />));
+  await act(async () => refreshStatus());
+  const afterDrop = [reads("/api/devices"), reads(catalog)];
+  await advance(5_000);
+  expect([reads("/api/devices"), reads(catalog)]).toEqual([afterDrop[0]! + 1, afterDrop[1]!]);
+  await advance(10_000);
+  expect([reads("/api/devices"), reads(catalog)]).toEqual([afterDrop[0]! + 3, afterDrop[1]!]);
+
+  // Adding a catalog reader while active (catalogReaders 0 -> 1) immediately loads catalog without duplicating /devices.
+  await act(async () => root.render(<><Status /><Catalog /></>));
+  expect([reads("/api/devices"), reads(catalog)]).toEqual([afterDrop[0]! + 3, afterDrop[1]! + 1]);
+
+  // Removing the status reader (readers.size - catalogReaders: 1 -> 0) returns /devices to 10 s.
+  await act(async () => root.render(<Catalog />));
+  const catalogOnly = [reads("/api/devices"), reads(catalog)];
+  await advance(5_000);
+  expect([reads("/api/devices"), reads(catalog)]).toEqual(catalogOnly);
+  await advance(5_000);
+  expect([reads("/api/devices"), reads(catalog)]).toEqual([catalogOnly[0]! + 1, catalogOnly[1]! + 1]);
+});
+
+it("skips redundant sessionStorage writes for unchanged snapshots and refreshes once after 60 s", async () => {
+  vi.useFakeTimers();
+  const start = new Date("2026-12-25T10:00:00.000Z").getTime();
+  vi.setSystemTime(start);
+  const storage = new Storage();
+  const setItem = vi.spyOn(storage, "setItem");
+  vi.stubGlobal("sessionStorage", storage);
+  clearDeviceCache();
+
+  fetchState.view = { state: "on", device: here, peers: [{ ...studio, online: true }] };
+  function Status() { useDeviceList(false); return null; }
+
+  await act(async () => root.render(<Status />));
+  expect(setItem).toHaveBeenCalledTimes(1);
+
+  await advance(55_000);
+  expect(reads("/api/devices")).toBe(12);
+  expect(setItem).toHaveBeenCalledTimes(1);
+
+  // At 60 s the saved timestamp refreshes once so it never expires past the 5-minute TTL while idle.
+  await advance(5_000);
+  expect(setItem).toHaveBeenCalledTimes(2);
+  expect(JSON.parse(storage.getItem("scarlet.devices.cache.v1")!).at).toBe(start + 60_000);
+
+  // An actual change persists immediately.
+  fetchState.view = { state: "on", device: here, peers: [{ ...studio, online: false }] };
+  await advance(5_000);
+  expect(setItem).toHaveBeenCalledTimes(3);
+
+  // clearDeviceCache resets the persisted timestamp so the next write saves immediately.
+  clearDeviceCache();
+  await advance(5_000);
+  expect(setItem).toHaveBeenCalledTimes(4);
+});
+
+it("pauses all three pollers while hidden, defers refresh events, and honors failure backoff on resume", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-12-25T10:00:00.000Z"));
+  let hidden = false;
+  const hiddenSpy = vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
+  const addVis = vi.spyOn(document, "addEventListener");
+  const removeVis = vi.spyOn(document, "removeEventListener");
+  const paths = ["/api/devices", "/api/devices/projects?cached=1", "/api/devices/sends", "/api/devices/moves/" + here.id];
+  fetchState.view = { state: "on", device: here, peers: [{ ...studio, online: true }] };
+  fetchState.devices = [{ ...studio, online: true, projects: [] }];
+  const setHidden = (next: boolean) => act(async () => {
+    hidden = next;
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  function All() {
+    useDeviceList(true);
+    useFileSends(true);
+    useProjectMoves([here.id], () => {});
+    return null;
+  }
+
+  try {
+    await act(async () => root.render(<All />));
+    expect(paths.map(reads)).toEqual([1, 1, 1, 1]);
+
+    // While hidden, no timers fire and automatic refresh events are deferred.
+    await setHidden(true);
+    await advance(30_000);
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("scarlet:device-change", { detail: "devices.updated" }));
+    });
+    expect(paths.map(reads)).toEqual([1, 1, 1, 1]);
+
+    // Becoming visible triggers one immediate read per poller.
+    await setHidden(false);
+    expect(paths.map(reads)).toEqual([2, 2, 2, 2]);
+
+    // During an outage, a bare visibility flip does not bypass backoff, nor does a deferred automatic refresh.
+    paths.forEach(p => fetchState.failures.add(p));
+    await advance(10_000);
+    // Devices/catalog failed once at +10 s (retry at +20 s); sends/moves failed at +5 s (retry at +10 s) and +10 s (retry at +20 s).
+    const failedCounts = paths.map(reads);
+    await setHidden(true);
+    await advance(1_000);
+    await setHidden(false);
+    expect(paths.map(reads)).toEqual(failedCounts);
+
+    await setHidden(true);
+    await advance(1_000);
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("scarlet:device-change", { detail: "devices.updated" }));
+    });
+    expect(paths.map(reads)).toEqual(failedCounts);
+    await setHidden(false);
+    expect(paths.map(reads)).toEqual(failedCounts);
+
+    // Once backoff elapses while hidden, becoming visible resumes immediately.
+    await setHidden(true);
+    await advance(10_000);
+    expect(paths.map(reads)).toEqual(failedCounts);
+    await setHidden(false);
+    const afterElapsed = failedCounts.map(n => n + 1);
+    expect(paths.map(reads)).toEqual(afterElapsed);
+
+    // A reconnect while hidden is deferred until visible, then bypasses backoff immediately.
+    await setHidden(true);
+    await advance(1_000);
+    fetchState.failures.clear();
+    await act(async () => { window.dispatchEvent(new Event("scarlet:reconnected")); });
+    expect(paths.map(reads)).toEqual(afterElapsed);
+    await setHidden(false);
+    expect(paths.map(reads)).toEqual(afterElapsed.map(n => n + 1));
+
+    // Unmounting removes every visibilitychange listener.
+    await act(async () => root.render(null));
+    const added = addVis.mock.calls.filter(([t]) => t === "visibilitychange").length;
+    const removed = removeVis.mock.calls.filter(([t]) => t === "visibilitychange").length;
+    expect(added).toBeGreaterThan(0);
+    expect(removed).toBe(added);
+  } finally {
+    hiddenSpy.mockRestore();
+    addVis.mockRestore();
+    removeVis.mockRestore();
+  }
+});
+
+it("preserves useProjectMoves array identity and avoids re-renders when moves are unchanged", async () => {
+  vi.useFakeTimers();
+  const path = "/api/devices/moves/" + studio.id;
+  const sources = [studio.id];
+  const completed = () => {};
+  const seen: unknown[] = [];
+  function Probe() {
+    const { moves } = useProjectMoves(sources, completed);
+    seen.push(moves);
+    return null;
+  }
+
+  await act(async () => root.render(<Probe />));
+  expect(reads(path)).toBe(1);
+  expect(seen).toHaveLength(1);
+
+  await advance(5_000);
+  await advance(5_000);
+  expect(reads(path)).toBe(3);
+  expect(seen).toHaveLength(1);
+
+  const move: ProjectMove = { id: "m1", projectId: PRJ, destination: here.id, state: "copying", copied: 2, total: 10 };
+  fetchState.moves.set(path, [move]);
+  await advance(5_000);
+  expect(seen).toHaveLength(2);
+  const firstRef = seen[1];
+
+  // Identical payload on the next fast tick keeps the exact same array reference.
+  await advance(600);
+  expect(reads(path)).toBe(5);
+  expect(seen).toHaveLength(2);
+  expect(seen.at(-1)).toBe(firstRef);
+
+  // A changed payload still updates and triggers a render.
+  fetchState.moves.set(path, [{ ...move, copied: 5 }]);
+  await advance(600);
+  expect(seen).toHaveLength(3);
+  expect(seen.at(-1)).not.toBe(firstRef);
+});

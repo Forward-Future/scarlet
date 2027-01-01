@@ -42,12 +42,12 @@ describe("results within resultChars", () => {
   it("pages the repeat check's lists together in fewer than 25 when they don't fit", () => {
     const pair = (i: number) => ({ id: `rep_${i}`, phrase: "and so the company meter which is a well regarded", first: { start: i, end: i + 1 }, second: { start: i + 2, end: i + 3 } });
     const result = { version: "v1", remaining: 40, repeats: Array.from({ length: 25 }, (_, i) => pair(i)), fragments: [{ id: "frag_1" }],
-      silences: Array.from({ length: 3 }, (_, i) => ({ id: `sil_${i}` })), nextOffset: 25 };
+      silences: Array.from({ length: 3 }, (_, i) => ({ id: `sil_${i}` })), nextOffset: 50 };
     const page = fitRepeatPage(result, 25, 2000);
     expect(JSON.stringify(page).length).toBeLessThanOrEqual(2000);
     expect(page.repeats!.length).toBeLessThan(25);
     expect(page.repeats).toEqual(result.repeats.slice(0, page.repeats!.length));
-    // The next page starts after what this one shows; the lists not paged by offset stay whole.
+    // The next page starts after what this one shows; shorter lists fit on this page.
     expect(page.nextOffset).toBe(25 + page.repeats!.length);
     expect(page.fragments).toEqual(result.fragments);
     expect(page.silences).toEqual(result.silences);
@@ -70,40 +70,27 @@ describe("results within resultChars", () => {
   it.each([
     ["nearly the limit", { repeats: 8, shortPieces: 22, joins: 0 }, "", 2],
     ["just over the limit", { repeats: 8, shortPieces: 25, joins: 0 }, "", 2],
-    ["far over it", { repeats: 30, shortPieces: 25, joins: 45 }, " and then the one after that, which is where the whole thing starts to make sense to anyone new", 12],
-  ] as const)("pages every list when the ones given whole are %s by themselves, counts what it leaves out and brings it with the next offset", (_name, count, more, answers) => {
+    ["far over it", { repeats: 30, shortPieces: 32, joins: 45 }, " and then the one after that, which is where the whole thing starts to make sense to anyone new", 12],
+  ] as const)("pages every list when the ones given whole would be %s, without repeats or omissions", (_name, count, more, answers) => {
     const words = { before: `and that is how the whole thing fits together${more}`, after: `so let me show you the next part of it${more}` };
     const list = (kind: string, length: number) => Array.from({ length }, (_, i) => ({ id: `${kind}_${i}`, start: i * 10, end: i * 10 + 1.5, seconds: 1.5, mediaId: "m1", ...words }));
     const open = { repeats: list("rep", count.repeats), silences: list("sil", 25), shortPieces: list("short", count.shortPieces), joins: list("join", count.joins), openFlags: list("flag", 2) };
     const names = ["repeats", "silences", "shortPieces", "joins", "openFlags"] as const;
-    // As the engine answers: the repeats and flags 25 from the offset, the others from the first each time.
-    const read = (offset: number) => fitRepeatPage({ version: "v1", remaining: 80, repeats: open.repeats.slice(offset, offset + 25), ...(offset + 25 < open.repeats.length && { nextOffset: offset + 25 }),
-      silences: open.silences, shortPieces: open.shortPieces, joins: open.joins, ...(offset < open.openFlags.length && { openFlags: open.openFlags.slice(offset, offset + 25) }) }, offset, 9_000);
-    const seen = { repeats: new Set<string>(), silences: new Set<string>(), shortPieces: new Set<string>(), joins: new Set<string>(), openFlags: new Set<string>() };
+    const read = (offset: number) => {
+      const lists = Object.fromEntries(names.map(name => [name, open[name].slice(offset, offset + 25)]));
+      const more = names.some(name => open[name].length > offset + 25);
+      return fitRepeatPage({ version: "v1", remaining: 80, ...lists, ...(more && { nextOffset: offset + 25 }) }, offset, 9_000);
+    };
+    const seen: Record<typeof names[number], string[]> = { repeats: [], silences: [], shortPieces: [], joins: [], openFlags: [] };
     for (let offset: number | undefined = 0, pages = 1; offset !== undefined; pages++) {
       expect(pages).toBeLessThanOrEqual(answers);
-      const page = read(offset) as ReturnType<typeof read> & { leftOut?: Record<string, number>; leftOutNext?: string };
+      const page = read(offset) as ReturnType<typeof read> & typeof open;
       expect(JSON.stringify(page).length).toBeLessThanOrEqual(9_000);
       expect(page.remaining).toBe(80);
-      for (const name of names) {
-        for (const item of page[name] ?? []) seen[name].add(item.id);
-        // What this page had no room for is counted, list by list.
-        const had = name === "repeats" || name === "openFlags" ? offset + 25 : Infinity;
-        expect(seen[name].size + (page.leftOut?.[name] ?? 0), name).toBe(Math.min(open[name].length, had));
-      }
-      if (page.nextOffset !== undefined) {
-        expect(page.nextOffset).toBeGreaterThan(offset);
-        if (page.leftOut) expect(page.leftOutNext).toContain(`offset ${page.nextOffset}`);
-      }
+      for (const name of names) seen[name].push(...page[name].map(item => item.id));
+      if (page.nextOffset !== undefined) expect(page.nextOffset).toBeGreaterThan(offset);
       offset = page.nextOffset;
     }
-    for (const name of names) expect([...seen[name]]).toEqual(open[name].map(item => item.id));
-  });
-
-  it("goes on from the end of the engine's own page, even when more of another list fits", () => {
-    const list = (kind: string, from: number, length: number) => Array.from({ length }, (_, i) => ({ id: `${kind}_${from + i}` }));
-    const result = { version: "v1", repeats: list("rep", 30, 25), nextOffset: 55, joins: list("join", 0, 100) };
-    const page = fitRepeatPage(result, 30, JSON.stringify({ ...result, repeats: result.repeats.slice(0, 1) }).length - 1);
-    expect(page).toMatchObject({ repeats: result.repeats, nextOffset: 55, joins: list("join", 30, 25), leftOut: { joins: 45 } });
+    for (const name of names) expect(seen[name]).toEqual(open[name].map(item => item.id));
   });
 });

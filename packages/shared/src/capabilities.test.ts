@@ -87,7 +87,7 @@ describe("agentCapabilities", () => {
   });
 
   it("treats only Gemini models on agy as hearing WAV files, not third-party models hosted there", () => {
-    for (const model of [undefined, "gemini-4-neon", "gemini-3.8-flash", "models/gemini-2.5-pro"]) {
+    for (const model of [undefined, "gemini-4-neon", "gemini-3.8-flash", "models/gemini-2.5-pro", "agy-cobalt", "agy-cobalt-medium"]) {
       const caps = agentCapabilities("gemini", undefined, model);
       expect(caps.audioFiles, String(model)).toBe(true);
       expect(canHear(caps), String(model)).toBe(true);
@@ -145,7 +145,7 @@ describe("video and what each model can take in", () => {
   it("counts only the Gemini models that watched a test clip, picture and sound, as watching video", () => {
     // The same models at another thinking effort watch the same way: `pnpm hear` runs gemini-4-neon-medium.
     for (const model of [undefined, "gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "gemini-pro-orchestrator", "gemini-pro-orchestrator-neon",
-      "gemini-4-neon-medium", "gemini-4-neon-xhigh", "models/gemini-4-carbon"]) {
+      "gemini-4-neon-medium", "gemini-4-neon-xhigh", "models/gemini-4-carbon", "agy-cobalt", "agy-cobalt-medium", "agy-cobalt-xhigh"]) {
       expect(modelWatchesVideoFiles("gemini", model), String(model)).toBe(true);
       expect(agentCapabilities("gemini", undefined, model).videoFiles, String(model)).toBe(true);
     }
@@ -269,11 +269,32 @@ describe("Ollama, LM Studio, OpenRouter and a custom endpoint", () => {
 });
 
 describe("image generation helper selection", () => {
-  it("enables image generation only on the Gemini harness", () => {
+  it("knows which providers have built-in generators", () => {
     expect(harnessGeneratesImages("gemini")).toBe(true);
-    for (const agent of ["claude", "codex", "openrouter", "ollama", "lmstudio", "custom", undefined, ""]) {
+    expect(harnessGeneratesImages("codex")).toBe(true);
+    for (const agent of ["claude", "openrouter", "ollama", "lmstudio", "custom", undefined, ""]) {
       expect(harnessGeneratesImages(agent), String(agent)).toBe(false);
     }
+  });
+
+  it("distinguishes built-ins, direct output models and vision inputs across computers", () => {
+    const vision = { inputModalities: ["image"] };
+    const codex = { id: "codex", installed: true, models: ["reader", "maker"], modelOptions: {
+      reader: vision, maker: { imageGeneration: true },
+    } };
+    const direct = { id: "openrouter", installed: true, models: ["reader"], modelOptions: {
+      reader: vision, "sample/model:free": { outputModalities: ["image"] },
+    } };
+    const hosts = [direct, codex, direct, codex, { ...direct, id: "custom", loggedIn: false }];
+    expect(imageGenerationModels(hosts)).toEqual([
+      { agent: "codex", label: "GPT Image" },
+      { agent: "openrouter", model: "sample/model:free", label: "sample/model:free" },
+    ]);
+    expect(chooseImageGenerator(hosts, "codex:default")?.model).toBe("maker");
+    expect(chooseImageGenerator(hosts, "codex:reader")).toBeUndefined();
+    expect(chooseImageGenerator(hosts, "openrouter:sample/model:free")?.model).toBe("sample/model:free");
+    expect(chooseImageGenerator([direct])).toBeUndefined();
+    expect(chooseImageGenerator(hosts, "openrouter:reader")).toBeUndefined();
   });
 
   it("lists the built-in generator once, keeping the session model separate", () => {

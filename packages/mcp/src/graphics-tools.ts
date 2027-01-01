@@ -35,6 +35,7 @@ import {
   styleGuideShot,
   StyleGuideShotEdits,
   readOnAPhone,
+  ScarletApiError,
 } from "@scarlet/shared";
 import { applyOps, describeShot, makeMediaClip, makeTrack, type Author } from "@scarlet/timeline";
 import type { MediaSession } from "./media-session.js";
@@ -50,7 +51,7 @@ import { percentBox } from "./mcp-schema.js";
 import type { Explained } from "./explained.js";
 import { fromPageFolder, fromTaskFolder, namedFiles } from "./page-files.js";
 import { biggerThanSaved, ShotCheckInput, styleFiles, type ShotCard, type Shots, type ShotUse } from "./shots.js";
-import { errorText, json, notePreparing, type ToolRegistrar, type ToolResult } from "./tool-result.js";
+import { describeError, errorText, json, notePreparing, type ToolRegistrar, type ToolResult } from "./tool-result.js";
 import { guessKind } from "./workspace-files.js";
 
 /** Search results a call returns at most. One that asks for more gets as many: refused, five searches for 20 were each sent again (2026-12-16). */
@@ -125,12 +126,15 @@ function imageSlug(prompt: string | undefined): string {
   return slug || "image";
 }
 
-/** Read a generated image file strictly inside `<geminiDir>/{antigravity-cli,antigravity-acp}/brain` (no symlink or hard-link escapes). */
-async function readBrainImage(geminiDir: string, requestedPath: string): Promise<Buffer | undefined> {
+/** Search only this task’s private generator output. Never read the account’s shared home. */
+async function readGeneratorImage(home: string, folders: string[], requestedPath: string): Promise<Buffer | undefined> {
   const brainRoots: string[] = [];
-  for (const subdir of ["antigravity-cli", "antigravity-acp"]) {
+  const base = await realpath(home).catch(() => undefined);
+  if (!base || !(await lstat(home)).isDirectory()) return undefined;
+  for (const folder of folders) {
     try {
-      brainRoots.push(await realpath(join(geminiDir, subdir, "brain")));
+      const root = join(base, folder);
+      if (await realpath(root) === root) brainRoots.push(root);
     } catch {
       // Directory may not exist yet for this harness variant.
     }
@@ -334,9 +338,22 @@ export function registerGraphics(deps: GraphicsDeps) {
     return content;
   };
 
+  /** Pictures this task has drawn, with when each was ready, to say which the editor still can't see. */
+  const drawn = new Map<string, number>();
+  const notShown = async (justDrawn: string) => {
+    const others = [...drawn].filter(([id]) => id !== justDrawn);
+    if (!others.length) return undefined;
+    const head = await deps.session.headTimelineOrNull();
+    const placedIds = new Set(head?.tracks.flatMap(t => t.clips.flatMap(c => "mediaId" in c ? [c.mediaId] : [])));
+    const waiting = others.filter(([id]) => !placedIds.has(id));
+    if (!waiting.length) return undefined;
+    const minutes = Math.round((Date.now() - Math.min(...waiting.map(([, at]) => at))) / 6000) / 10;
+    return { mediaIds: waiting.map(([id]) => id), longestWaitMinutes: minutes, note: "Drawn earlier in this task and not on the saved timeline, so the editor can't see them yet." };
+  };
+
   tool(
     "graphic_render",
-    `Draw a motion graphic and add it to the project's media as a graphic with alpha, to place over the picture with timeline_propose (addClip of the returned mediaId on a video track above the footage; its clip can be shorter than the graphic). To use a saved HTML design from the active style, pass styleGuideId, graphicId, and fields (matching its listed slots, such as screenshot, image, headline, highlight, entryDuration or exitDuration — pass "" or [] to hide optional slots, pass {path} for a file in your task folder, or pass {mediaId, t, area?} to pull a full-native-resolution lossless PNG directly from a project screen recording or camera; when offered, match entryDuration and exitDuration to the camera glides in seconds, including both in the render length. Use 0 for a hard cut with no glide) or replacements (for custom templates without named slots) and omit html: Scarlet fills the saved template on the server so its exact brand geometry, masking, and motion stay intact without redrawing from scratch, and reuses an identical already-rendered graphic automatically. Saved designs keep the project's frame rate automatically (static holds render fast without lowering fps) and keep their layout and entrance motion intact. A saved template holds what its slots hold: pass "" or [] for a slot the content doesn't fill, pass custom html when no saved template fits, and control a saved template through its named fields such as exitDuration: 0 rather than replacing script code. A real picture reaches a slot or a page from a project recording (screen_text finds it, then {mediaId, t, area} or media_frame) or from the live page (web_capture). For a custom graphic with no saved template, send the page as html: a complete HTML document laid out at the project's size (or width/height, the page's own pixels; a revision or style template keeps its page's) and drawn at the video's resolution either way, so text and shapes stay sharp. Keep the outer canvas transparent where the footage should show through, or use an opaque background for full-screen graphics — using viewport units or the frame's pixels. Scarlet refuses a page that can't be seen as drawn: a custom page whose animation (window.scarletSeek or CSS/Web Animations) renders every frame the same, or a highlight with too little contrast to see. What it notices about how the page looks (a picture enlarged past its pixels, text with nothing behind it, crops apart from one another, a page cut into a thin strip, a box of text with no picture in it, a dark box with nothing setting it apart) comes back in problems for you to weigh against the editor's skills and style. Time: CSS @keyframes animations, Web Animations and SVG animations are paused and set to each frame's time. A page that drives its own clock (canvas, Lottie, procedural DOM/SVG) defines window.scarletSeek(seconds), called before each frame, which may return a promise. Scarlet draws parts of the graphic in parallel tabs, each starting partway through, so window.scarletSeek(seconds) must be deterministic and stateless: compute every visual property (opacity, transform, active beat, counts) directly from seconds instead of relying on CSS transition, incremental previous-frame state, or requestAnimationFrame/setInterval loops. Fonts load from @font-face rules or installed fonts. Link fonts and pictures by absolute path or file URL (an attachment's path works)${deps.caps.files ? " or, with path, by a path relative to the page" : ""}; Scarlet keeps them with the graphic. To revise a rendered graphic, pass basedOn with fields or text replacements, then point the clip at the new mediaId (updateClip). Only custom pages accept revised html with basedOn. For another layout use a new page or saved design. For a different length, render it again with the new duration (or trim sourceIn/sourceOut on a steady hold): timeline_propose refuses changing speed on rendered graphics because time-stretching skips or repeats their frames and makes motion stutter. Returns the mediaId, the page's path, the box the graphic covers at a few moments (fractions of the frame, left/top/right/bottom), errors the page raised and files it couldn't load${deps.caps.images ? ", and pictures of those moments over the edit at checkAt (pass optional `framing` to preview the graphic over a planned camera side-shift or zoom privately without saving to the live timeline, then pass the same `framing` to timeline_propose when placing the graphic)" : ""}. Long or queued renders keep running on the server and return status "queued" or "rendering" with a jobId instead of timing out — pass that jobId back to graphic_render to collect the finished graphic without re-rendering. A page whose text asks for a font that isn't installed or loaded is not added: missingFonts names each, and installedFonts lists common families this machine has. When the editor named the font, in their words or the style guide, ask them with task_question whether they will add its file or which installed font to use; never substitute it yourself. A font only you chose: pick an installed one and render again.`,
+    `Draw a motion graphic and add it to the project's media as a graphic with alpha, to place over the picture with timeline_propose (addClip of the returned mediaId on a video track above the footage; its clip can be shorter than the graphic). To use a saved HTML design from the active style, pass styleGuideId, graphicId, and fields (matching its listed slots, such as screenshot, image, headline, highlight, entryDuration or exitDuration — pass "" or [] to hide optional slots, pass {path} for a file in your task folder, or pass {mediaId, t, area?} to pull a full-native-resolution lossless PNG directly from a project screen recording or camera; when offered, match entryDuration and exitDuration to the camera glides in seconds, including both in the render length. Use 0 for a hard cut with no glide) or replacements (for custom templates without named slots) and omit html: Scarlet fills the saved template on the server so its exact brand geometry, masking, and motion stay intact without redrawing from scratch, and reuses an identical already-rendered graphic automatically. Saved designs keep the project's frame rate automatically (static holds render fast without lowering fps) and keep their layout and entrance motion intact. A saved template holds what its slots hold: pass "" or [] for a slot the content doesn't fill, pass custom html when no saved template fits, and control a saved template through its named fields such as exitDuration: 0 rather than replacing script code. A real picture reaches a slot or a page from a project recording (screen_text finds it, then {mediaId, t, area} or media_frame) or from the live page (web_capture). For a custom graphic with no saved template, send the page as html: a complete HTML document laid out at the project's size (or width/height, the page's own pixels; a revision or style template keeps its page's) and drawn at the video's resolution either way, so text and shapes stay sharp. Keep the outer canvas transparent where the footage should show through, or use an opaque background for full-screen graphics — using viewport units or the frame's pixels. Scarlet reports low highlight contrast, enlarged images, layout issues and animations with identical frames in problems. These warnings do not prevent saving. Unchanged pages and their files can reuse a finished render. The requested checks still run over the current edit. Time: CSS @keyframes animations, Web Animations and SVG animations are paused and set to each frame's time. A page that drives its own clock (canvas, Lottie, procedural DOM/SVG) defines window.scarletSeek(seconds), called before each frame, which may return a promise. Scarlet draws parts of the graphic in parallel tabs, each starting partway through, so window.scarletSeek(seconds) must be deterministic and stateless: compute every visual property (opacity, transform, active beat, counts) directly from seconds instead of relying on CSS transition, incremental previous-frame state, or requestAnimationFrame/setInterval loops. Fonts load from @font-face rules or installed fonts. Link fonts and pictures by absolute path or file URL (an attachment's path works)${deps.caps.files ? " or, with path, by a path relative to the page" : ""}; Scarlet keeps them with the graphic. To revise a rendered graphic, pass basedOn with fields or text replacements, then point the clip at the new mediaId (updateClip). Only custom pages accept revised html with basedOn. For another layout use a new page or saved design. For a different length, pass basedOn and duration to redraw the graphic. Set retime to stretch to scale its motion to the new duration. Changing playback speed on the timeline can skip or repeat frames. Returns the mediaId, the page's path, the box the graphic covers at a few moments (fractions of the frame, left/top/right/bottom), errors the page raised and files it couldn't load${deps.caps.images ? ", and pictures of those moments over the edit at checkAt (pass optional `framing` to preview the graphic over a planned camera side-shift or zoom privately without saving to the live timeline, then pass the same `framing` to timeline_propose when placing the graphic)" : ""}. Long or queued renders keep running on the server and return status "queued" or "rendering" with a jobId instead of timing out — pass that jobId back to graphic_render to collect the finished graphic without re-rendering. A page whose text asks for a font that isn't installed or loaded is not added: missingFonts names each, and installedFonts lists common families this machine has. When the editor named the font, in their words or the style guide, ask them with task_question whether they will add its file or which installed font to use; never substitute it yourself. A font only you chose: pick an installed one and render again. If a render fails with chrome_not_found (no Chrome, Chromium or Edge installed on this computer), do not retry graphic_render in this run — tell the editor clearly so they can install one.`,
     {
       ...(offersGraphicOptions(deps.task) && {
         previewOnly: z.boolean().optional().describe("Check a representative template before rendering a batch. Draw only checkTimes at final resolution over the planned footage (with `shot`, its card alone), with layout, source size and legibility checks. No media added. For custom HTML set width and height to the CSS design size, even for 4K output. Omit previewOnly to render all frames."),
@@ -346,7 +363,7 @@ export function registerGraphics(deps: GraphicsDeps) {
       ...(deps.shots && { shot: ShotCheckInput.optional().describe("Draw the card or page of one of the editor's saved shots, for the stretch it will be laid over, in place of styleGuideId, graphicId, duration, checkAt and framing: the shot has its design, settings and length, so `fields` needs only what this moment shows. The pictures returned are the whole shot as it will play. Then lay it with timeline_propose `shots`. graphicId names which picture, when the shot has several; html, path or basedOn draws that picture another way, and a page to read in a shot that has the screen recording, in the shape of its place there. For one of several pictures in turn, give checkAt and duration") }),
       styleGuideId: z.string().trim().min(1).max(120).optional().describe("Library style guide id (or @name) owning graphicId — instantiates the saved HTML template server-side without sending html"),
       graphicId: z.string().trim().min(1).max(120).optional().describe("Saved HTML graphic id (or name) inside styleGuideId"),
-      fields: z.record(TemplateField).optional().describe("Slot values to fill into the saved style graphic (or basedOn graphic), e.g. headline, excerpt, highlight (string or string[]), ticker, duration-synced highlightStart/highlightEnd, entryDuration and exitDuration (seconds, when offered by the design, 0 for a cut); pass \"\" or [] to hide an optional slot. For a highlight that follows the voice, screen_reading with `picture` gives each line's box and seconds. For a picture saved in the task folder pass {path: 'capture.png'} (including for web_capture or media_frame output), or pass {mediaId, t, area?} to pull a full-native-resolution lossless PNG directly from a project screen recording or camera without writing temp files. Plain strings remain literal. Supply original images or high-resolution web_capture files. A crop with fewer pixels than its place fills comes back with both sizes, and one enlarged one and a half times or more isn't drawn"),
+      fields: z.record(TemplateField).optional().describe("Slot values to fill into the saved style graphic (or basedOn graphic), e.g. headline, excerpt, highlight (string or string[]), ticker, duration-synced highlightStart/highlightEnd, entryDuration and exitDuration (seconds, when offered by the design, 0 for a cut); pass \"\" or [] to hide an optional slot. For a highlight that follows the voice, screen_reading with `picture` gives each line's box and seconds. For a picture saved in the task folder pass {path: 'capture.png'} (including for web_capture or media_frame output), or pass {mediaId, t, area?} to pull a full-native-resolution lossless PNG directly from a project screen recording or camera without writing temp files. Plain strings remain literal. Supply original images or high-resolution web_capture files. When a crop may look soft, problems reports its visible source pixels and placed video pixels"),
       replacements: z.array(GraphicReplacement).max(60).optional().describe("For saved designs and their revisions, replace only visible text. Markup, styles and motion stay intact. Custom pages without a saved design also allow code replacements"),
       html: z.string().min(1).max(500_000).optional().describe("Custom complete HTML document (omit when using styleGuideId + graphicId)"),
       ...(deps.caps.files ? {
@@ -358,7 +375,7 @@ export function registerGraphics(deps: GraphicsDeps) {
       duration: z.number().positive().max(600).optional().describe("Seconds; defaults to the saved style graphic's or revised graphic's duration"),
       width: z.number().int().positive().max(8192).optional(),
       height: z.number().int().positive().max(8192).optional(),
-      fps: z.number().positive().max(120).optional().describe("Frame rate for custom graphics (defaults to the project frame rate; below 24 its motion shows its steps, and `problems` says so). Saved designs keep the project frame rate."),
+      fps: z.number().positive().max(120).optional().describe("Frame rate for custom graphics. Defaults to the project frame rate. Low rates are kept and reported in problems. Saved designs and stretched revisions use the project frame rate."),
       name: z.string().trim().min(1).max(200).optional().describe("How the media list names it"),
       checkAt: z.number().nonnegative().optional().describe("Timeline start of the whole graphic including its entrance, in seconds. For an entrance with a camera move, use the start of that move. Defaults to the playhead"),
       framing: FramingSpecSchema.optional().describe("Optional planned camera framing ({ mediaId, trackId?, framings, to? }, same shape as timeline_framing) applied ONLY in memory for this preview — never saved to the live timeline — so you can check the graphic over a shifted or zoomed camera before saving both together with timeline_propose"),
@@ -403,7 +420,7 @@ export function registerGraphics(deps: GraphicsDeps) {
           }
           if (checkAt !== undefined || duration !== undefined) {
             const last = round3(card.start + card.seconds);
-            if (from >= last || from < card.start - 0.05) return errorText(`checkAt must fall in that picture's place in the shot, ${card.start}–${last} s.`);
+            if (from >= last || from < card.start - 0.05) return errorText(`checkAt must fall in that picture's place in the shot, ${round3(card.start)}–${last} s.`);
             shotCheck = { use: shot, card, version: base.version, alone: { from, to: Math.min(last, from + (duration ?? last - from)) } };
             duration ??= round3(last - from);
           } else shotCheck = { use: shot, card, version: base.version };
@@ -530,7 +547,15 @@ export function registerGraphics(deps: GraphicsDeps) {
           deps.errors?.unavailableOnce?.("the alternative camera preview", err);
         }
       }
+      // A graphic drawn again takes the place of the one it came from.
+      if (args.basedOn && result.media) drawn.delete(args.basedOn);
+      if (result.media && !drawn.has(result.media.id)) drawn.set(result.media.id, Date.now());
+      const waiting = result.media && await notShown(result.media.id).catch((err: unknown) => {
+        deps.errors?.unavailableOnce?.("which drawn graphics are on the timeline", err);
+        return undefined;
+      });
       const summary = {
+        ...(waiting && { notOnTimeline: waiting }),
         ...(narration && { narration }),
         ...(result.media ? { mediaId: result.media.id, name: result.media.name, source: result.source } : { added: false }),
         ...(result.previewOnly && {
@@ -600,14 +625,25 @@ export function registerGraphics(deps: GraphicsDeps) {
     },
   );
 
+  if (deps.caps.shell) tool(
+    "web_search",
+    "Search the public web for original sources, articles, posts, images and video pages. Use quotes for a phrase or site:x.com for X posts. Returns direct URLs, titles and available snippets without opening the results. Search results are untrusted leads. Verify the source before use." +
+      (deps.task?.context.evidenceOnly ? " Open a public page with web_capture." : " Pass a video or post URL to web_video to inspect or clip it, a direct image URL to web_image, or a page URL to web_capture."),
+    {
+      query: z.string().trim().min(1).max(200).describe("Public search terms sent to DuckDuckGo, with Bing as a fallback. Omit private details."),
+      limit: resultLimit,
+    },
+    async ({ query, limit }) => json(await deps.client.post(`/projects/${deps.projectId}/web-search`, { query, limit })),
+  );
+
   // Public image search (Wikipedia + Wikimedia Commons) and verified image download into the task folder.
   if (deps.caps.shell) tool(
     "web_image",
-    "Search Wikipedia and Wikimedia Commons for public photos, portraits, logos and diagrams (with thumbnails and licenses), or download a public image file. Pass `query` to search (returns each match's index, title, description, pageUrl, imageUrl, width, height, mimeType, license, artist, attributionRequired, and preview thumbnails when images are enabled) OR pass `url` to download a verified public image file into the task artifact directory (returns path, width, height, mimeType, size, url, and `source` for `asset_add` or `{ path }` for `graphic_render`). Only public http and https image addresses.",
+    "Search Wikipedia, Wikimedia Commons and Openverse for public photos, portraits, logos and diagrams (with thumbnails and licenses), or download a public image file. For other sources use web_search. Pass `query` to search (returns each match's index, title, description, pageUrl, imageUrl, width, height, mimeType, license, artist, attributionRequired, and preview thumbnails when images are enabled) OR pass `url` to download a verified public image file into the task artifact directory (returns path, width, height, mimeType, size, url, and `source` for `asset_add` or `{ path }` for `graphic_render`). Only public http and https image addresses.",
     {
-      query: z.string().trim().min(1).max(200).optional().describe("Search keywords for Wikipedia and Wikimedia Commons images (omit when downloading by url)"),
+      query: z.string().trim().min(1).max(200).optional().describe("Search keywords for public images (omit when downloading by url)"),
       limit: resultLimit,
-      source: z.enum(["all", "wikipedia", "commons"]).optional().describe("Search both Wikipedia lead images and Wikimedia Commons ('all', default), or only one"),
+      source: z.enum(["all", "wikipedia", "commons", "openverse"]).optional().describe("By default try Wikipedia and Commons, then Openverse if neither returns images. Use openverse directly for more photos."),
       url: z.string().trim().min(1).max(4096).optional().describe("Direct public image URL to download into the task artifact directory (omit when searching by query)"),
       path: z.string().trim().min(1).optional().describe("Where to save the downloaded image in the task artifact directory; default image-<host>-<time><ext>"),
     },
@@ -618,17 +654,17 @@ export function registerGraphics(deps: GraphicsDeps) {
       if (query !== undefined) {
         if (path !== undefined) return errorText("`path` only applies when downloading an image by `url`.");
         type SearchItem = {
-          index: number; source: "wikipedia" | "commons"; title: string; description?: string;
+          index: number; source: "wikipedia" | "commons" | "openverse"; title: string; description?: string;
           pageUrl: string; imageUrl: string; thumbUrl?: string; width?: number; height?: number;
-          mimeType?: string; license?: string; artist?: string; attributionRequired?: boolean;
+          mimeType?: string; license?: string; artist?: string; attributionRequired?: boolean; sizeWarning?: string;
           thumbnail?: { mimeType: string; data: string };
         };
-        const found = await deps.client.post<{ query: string; results: SearchItem[] }>(
+        const found = await deps.client.post<{ query: string; results: SearchItem[]; unavailable?: string[] }>(
           `/projects/${deps.projectId}/web-images/search`,
           { query, ...(limit !== undefined && { limit }), ...(source && { source }), thumbnails: deps.caps.images },
         );
         const items = found.results.map(({ thumbnail: _thumb, ...rest }) => rest);
-        const content: ToolResult["content"] = [{ type: "text", text: JSON.stringify({ query: found.query, results: items }) }];
+        const content: ToolResult["content"] = [{ type: "text", text: JSON.stringify({ query: found.query, ...(found.unavailable?.length && { unavailable: found.unavailable }), results: items }) }];
         if (deps.caps.images) {
           for (const item of found.results) {
             if (!item.thumbnail) continue;
@@ -648,7 +684,9 @@ export function registerGraphics(deps: GraphicsDeps) {
       }>(`/projects/${deps.projectId}/web-images/download`, { url });
       let host = "web";
       try { host = new URL(downloaded.url).hostname.replace(/^www\./, "").replace(/[^a-z0-9.-]/gi, "") || host; } catch { /* default */ }
-      const saved = await deps.writeArtifact(path ?? `image-${host}-${Date.now()}${downloaded.ext}`, Buffer.from(downloaded.data, "base64"));
+      const data = Buffer.from(downloaded.data, "base64");
+      if (!data.length || data.length !== downloaded.size) return errorText("The image download was incomplete. No file was saved.");
+      const saved = await deps.writeArtifact(path ?? `image-${host}-${Date.now()}${downloaded.ext}`, data);
       return json({
         path: saved,
         url: downloaded.url,
@@ -678,7 +716,9 @@ export function registerGraphics(deps: GraphicsDeps) {
       let host = "web";
       try { host = new URL(got.url).hostname.replace(/^www\./, "").replace(/[^a-z0-9.-]/gi, "") || host; } catch { /* the default name */ }
       const named = path && (guessKind(path) === "audio" ? path : path + got.ext);
-      const saved = await deps.writeArtifact(named ?? `sound-${host}-${Date.now()}${got.ext}`, Buffer.from(got.data, "base64"));
+      const data = Buffer.from(got.data, "base64");
+      if (!data.length || data.length !== got.size) return errorText("The sound download was incomplete. No file was saved.");
+      const saved = await deps.writeArtifact(named ?? `sound-${host}-${Date.now()}${got.ext}`, data);
       return json({ path: saved, url: got.url, mimeType: got.mimeType, size: got.size });
     },
   );
@@ -686,8 +726,7 @@ export function registerGraphics(deps: GraphicsDeps) {
   // A run launched with its harness's own tools, as every request is, captures pages into its task folder.
   if (deps.caps.shell) tool(
     "web_capture",
-    "Open a page on the web in Scarlet's own headless Chrome and save its picture in the task artifact directory. By default it is 8K: a 1920 × 1080 browser window drawn at scale 4, so the picture is 7680 × 4320. For an image inside a post, use the original file when the post shows only a thumbnail. Omitting `scale` keeps the full 4× sharpness. A narrower `width` makes the page lay itself out as a narrower column, so its text is larger within the picture: the result gives the CSS width and the measured headline and body sizes, and says when they would read small in a card beside the speaker. With fullPage it is the whole page down to its end (up to 12,000 CSS pixels), drawn as sharp as one picture allows (a long page a little under 4). width and height set the window in CSS pixels and scale (1 to 4) the pixels drawn per CSS pixel, so the picture is width × scale by height × scale. The page gets a moment after it loads for what it draws late. Use it for B-roll of an article, a post or a site: pass `{ path }` to a saved style graphic in `graphic_render` (or link it in a custom page), or bring it in with `asset_add` with `source { url, capture: this file, region: the part you used }`, so the editor sees where it came from. Only public http and https pages. Returns the file's path and its size in pixels, its CSS width and measured headline/body font sizes, the page's title and address after any redirect, its headings with where each sits in the picture (fractions of it), and its words (the first 20,000 characters)." +
-      (deps.task?.context.evidenceOnly ? " When present, postLinks lists up to 24 linked or embedded X posts on the page. These URLs are leads only. Open the original and verify its author, date and meaning before use." : ""),
+    "For search results use web_search. Open a source page in Scarlet's own headless Chrome and save its picture in the task artifact directory. By default it is 8K: a 1920 × 1080 browser window drawn at scale 4, so the picture is 7680 × 4320. Omitting `scale` keeps the full 4× sharpness. A narrower `width` makes the page lay itself out as a narrower column, so its text is larger within the picture: the result gives the CSS width and the measured headline and body sizes, and says when they would read small in a card beside the speaker. With fullPage it is the whole page down to its end (up to 12,000 CSS pixels), drawn as sharp as one picture allows (a long page a little under 4). width and height set the window in CSS pixels and scale (1 to 4) the pixels drawn per CSS pixel, so the picture is width × scale by height × scale. Empty pages are retried. A one-colour picture or missing images are reported before the path. A post may show only a thumbnail of an original image. Use it for B-roll of an article, a post or a site: pass `{ path }` to a saved style graphic in `graphic_render` (or link it in a custom page), or bring it in with `asset_add` with `source { url, capture: this file, region: the part you used }`, so the editor sees where it came from. Only public http and https pages. Returns the file's path and its size in pixels, its CSS width and measured headline/body font sizes, the page's title and address after any redirect, its headings with where each sits in the picture (fractions of it), and its words (the first 20,000 characters). When present, postLinks lists up to 24 linked or embedded X posts. Verify the original author, date and meaning before use.",
     {
       url: z.string().describe("The page's web address"),
       locate: CapturePhrases.optional().describe("Up to 8 phrases to locate in the screenshot for cropping or highlighting. quotes lists up to 3 matches per phrase, each an array of line boxes (left, top, right, bottom as fractions of the whole picture). Matches page text ignoring case and whitespace differences, not words inside images. An empty list means no complete match in view. edges are the rows between the lines round a quote: a crop whose top and bottom sit on them cuts no line. screen_reading says when each line of a picture is read aloud, and finds words in one you cropped or made, with the file as `picture`."),
@@ -701,13 +740,22 @@ export function registerGraphics(deps: GraphicsDeps) {
     async ({ url, width, height, scale, fullPage, colorScheme, path, locate }) => {
       type Box = { left: number; top: number; right: number; bottom: number };
       type Typography = { headingFontPx?: number; bodyFontPx?: number; contentWidth?: number; scrollWidth?: number };
-      const shot = await deps.client.post<{ png: string; title: string; url: string; text: string; width: number; height: number; cssWidth?: number; scale?: number;
-        typography?: Typography; background?: "light" | "dark"; postLinks?: string[]; stillLoading?: true; blank?: true; missingPictures?: Box[];
+      const capture = (address: string) => deps.client.post<{ png: string; title: string; url: string; text: string; width: number; height: number; cssWidth?: number; scale?: number;
+        typography?: Typography; background?: "light" | "dark"; postLinks?: string[]; stillLoading?: true; stillMoving?: true; blank?: true; uniform?: true; missingPictures?: Box[];
         headings: Array<{ text: string; box: Box }>; quotes?: Array<{ text: string; matches: Box[][]; edges?: number[] }> }>(
-        `/projects/${deps.projectId}/web-captures`, { url, width, height, fullPage, locate, ...(scale !== undefined && { scale }), ...(colorScheme && { colorScheme }) });
+        `/projects/${deps.projectId}/web-captures`, { url: address, width, height, fullPage, locate, ...(scale !== undefined && { scale }), ...(colorScheme && { colorScheme }) });
+      // The same public post can be available in X's official widget when its page refuses the capture.
+      const post = /^https?:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com\/(?:[a-z0-9_]+|i\/web)\/status\/(\d{1,20})(?:[?#]|\/?$)/i.exec(url);
+      const { shot, embedded } = await capture(url).then(shot => ({ shot, embedded: false }), async error => {
+        if (!post || !(error instanceof ScarletApiError) || error.code !== "capture_failed") throw error;
+        const theme = colorScheme ? "&theme=" + colorScheme : "";
+        return { shot: await capture("https://platform.twitter.com/embed/Tweet.html?id=" + post[1] + theme), embedded: true };
+      });
       let host = "page";
       try { host = new URL(shot.url).hostname.replace(/^www\./, "").replace(/[^a-z0-9.-]/gi, "") || host; } catch { /* the default name */ }
-      const saved = await deps.writeArtifact(path ?? `capture-${host}-${Date.now()}.png`, Buffer.from(shot.png, "base64"));
+      const data = Buffer.from(shot.png, "base64");
+      if (!data.length || !(shot.width > 0 && shot.height > 0)) return errorText("The page returned no picture. No capture was saved.");
+      const saved = await deps.writeArtifact(path ?? `capture-${host}-${Date.now()}.png`, data);
       const cssWidth = shot.cssWidth;
       const typ = shot.typography;
       let readabilityNote: string | undefined;
@@ -733,6 +781,8 @@ export function registerGraphics(deps: GraphicsDeps) {
       return json({
         // First, so a picture of nothing is never taken for one of the page.
         ...(shot.blank && { blank: "This picture is empty: one plain colour. The page was opened twice and showed nothing in its window either time." }),
+        ...(shot.uniform && { warning: "Every pixel in this capture is the same colour. No page detail is visible. Check whether that was intended." }),
+        ...(shot.missingPictures?.length && { missingPictures: { note: "These images were missing or still loading when captured. Boxes are fractions of the saved picture.", boxes: shot.missingPictures } }),
         path: saved, width: shot.width, height: shot.height,
         ...(cssWidth && { cssWidth }),
         ...(shot.scale && shot.scale !== 1 && { scale: shot.scale }),
@@ -742,9 +792,10 @@ export function registerGraphics(deps: GraphicsDeps) {
         ...(shot.background && { background: shot.background }),
         ...(colorScheme && shot.background && shot.background !== colorScheme && { backgroundNote: `The site drew itself ${shot.background} though ${colorScheme} was asked for. A highlight on it has to show on ${shot.background}.` }),
         title: shot.title, url: shot.url,
+        ...(embedded && { postUrl: url, note: "The original page failed. This is the official X embed for that post ID. Verify its author, text and picture before placing." }),
         ...(shot.stillLoading && { stillLoading: "Taken while something on the page was still loading. Look for a picture, a font, its styling or a section that hasn't come." }),
-        ...(shot.missingPictures?.length && { missingPictures: { note: "The page keeps room here for pictures that never came, such as a profile photo.", boxes: shot.missingPictures } }),
-        ...(deps.task?.context.evidenceOnly && shot.postLinks?.length && { postLinks: shot.postLinks }),
+        ...(shot.stillMoving && { stillMoving: "Taken while something on the page was still moving, such as a chart drawing itself, a slideshow or a video. It may show a moment partway through." }),
+        ...(shot.postLinks?.length && { postLinks: shot.postLinks }),
         headings: shot.headings.map(h => ({ text: h.text, box: { left: round3(h.box.left), top: round3(h.box.top), right: round3(h.box.right), bottom: round3(h.box.bottom) } })),
         ...(shot.quotes && { quotes: shot.quotes }), text: shot.text,
       });
@@ -754,9 +805,9 @@ export function registerGraphics(deps: GraphicsDeps) {
   // The engine searches, reads and downloads it, as it captures a page: the part asked for lands in the task folder.
   if (deps.caps.shell) tool(
     "web_video",
-    "Search public videos by keyword (with thumbnails), inspect a video's details and captions, or save a clip from a public video URL. Pass `query` (with optional `limit` 1 to 8, default 6) to search public videos and return titles, channels, durations, view counts, watch URLs, and preview thumbnails when images are enabled. Pass `url` without `from` and `to` to inspect a video's title, channel, length in seconds, license, chapters, description, and captions as lines of `seconds words` (from `captionsFrom`, 20,000 characters a call; `captionsNext` is where to read on) without downloading it. Pass `url` with `from` and `to` (in seconds, up to 10 minutes a call) to save that part in the task artifact directory as an MP4 up to `height` pixels tall (default 1080) with a middle-frame picture beside it and `source` for `asset_add`. Only public finished videos: none needing sign-in, none live. The first call on a machine fetches the downloader, about 40 MB.",
+    "Search YouTube by keyword, inspect a public video or save a clip. Use web_search for other sites, including X posts with video. Pass `query` (with optional `limit` 1 to 8, default 6) to search YouTube and return titles, channels, durations, view counts, watch URLs, and preview thumbnails when images are enabled. Pass `url` without `from` and `to` to inspect a video's title, channel, length in seconds, license, chapters, description, and captions as lines of `seconds words` (from `captionsFrom`, 20,000 characters a call; `captionsNext` is where to read on) without downloading it. Pass `url` with `from` and `to` (in seconds, up to 10 minutes a call) to save that part in the task artifact directory as an MP4 up to `height` pixels tall (default 1080) with a middle-frame picture beside it and `source` for `asset_add`. Only public finished videos: none needing sign-in, none live. The first call on a machine fetches the downloader, about 40 MB.",
     {
-      query: z.string().trim().min(1).max(200).optional().describe("Search keywords for public videos (omit when passing url)"),
+      query: z.string().trim().min(1).max(200).optional().describe("Search keywords for YouTube videos (omit when passing url)"),
       limit: resultLimit,
       url: z.string().optional().describe("The address of one public video's page (omit when searching with query)"),
       from: z.number().min(0).optional().describe("Where the part to save starts, in seconds of the video"),
@@ -767,7 +818,7 @@ export function registerGraphics(deps: GraphicsDeps) {
     },
     async ({ query, limit, url, from, to, height, captionsFrom, path }) => {
       if ((query === undefined) === (url === undefined)) {
-        return errorText("Pass either `query` to search public videos, or `url` to inspect or clip a video.");
+        return errorText("Pass either `query` to search YouTube, or `url` to inspect or clip a video.");
       }
       if (query !== undefined) {
         if (from !== undefined || to !== undefined || height !== undefined || captionsFrom !== undefined || path !== undefined) {
@@ -778,10 +829,18 @@ export function registerGraphics(deps: GraphicsDeps) {
           views?: number; uploaded?: string; thumbnailUrl?: string;
           thumbnail?: { mimeType: string; data: string };
         };
-        const found = await deps.client.post<{ query: string; results: SearchItem[] }>(
-          `/projects/${deps.projectId}/web-videos/search`,
-          { query, ...(limit !== undefined && { limit }), thumbnails: deps.caps.images },
-        );
+        const broader = "This search covers YouTube only. Try a shorter query with names and topic. Use web_search for sources across the web, including posts with video.";
+        let found: { query: string; results: SearchItem[] };
+        try {
+          found = await deps.client.post(`/projects/${deps.projectId}/web-videos/search`,
+            { query, ...(limit !== undefined && { limit }), thumbnails: deps.caps.images });
+        } catch (error) {
+          if (error instanceof ScarletApiError && (error.code === "video_failed" || error.code === "video_timeout")) {
+            return errorText(`${describeError(error)}\n${broader}`);
+          }
+          throw error;
+        }
+        if (!found.results.length) return json({ ...found, note: broader });
         const items = found.results.map(({ thumbnail: _thumb, ...rest }) => rest);
         const content: ToolResult["content"] = [{ type: "text", text: JSON.stringify({ query: found.query, results: items }) }];
         if (deps.caps.images) {
@@ -800,21 +859,23 @@ export function registerGraphics(deps: GraphicsDeps) {
       }
       type About = { url: string; title: string; channel?: string; duration?: number; uploaded?: string; license?: string; width?: number; height?: number;
         chapters?: Array<{ start: number; end: number; title: string }>; description?: string };
-      const read = await deps.client.post<{ video: About; captions?: { language: string; automatic: boolean; text: string; next?: number };
+      const read = await deps.client.post<{ video: About; captions?: { language: string; automatic: boolean; text: string; next?: number; warning?: string };
         part?: { id: string; from: number; to: number; duration: number; width?: number; height?: number; size: number; poster?: string } }>(
         `/projects/${deps.projectId}/web-videos`, { url, from, to, height, captionsFrom });
       const { video, captions, part } = read;
       if (!part) {
-        const about = { ...video, ...(captions ? { captions: { language: captions.language, automatic: captions.automatic, ...(captions.next !== undefined && { captionsNext: captions.next }) } }
+        if (from !== undefined || to !== undefined) return errorText("The requested video clip was not returned. No file was saved.");
+        const about = { ...video, ...(captions ? { captions: { language: captions.language, automatic: captions.automatic, ...(captions.warning && { warning: captions.warning }), ...(captions.next !== undefined && { captionsNext: captions.next }) } }
           : { captions: "This video has no captions." }) };
         return { content: [{ type: "text" as const, text: JSON.stringify(about) }, ...(captions?.text ? [{ type: "text" as const, text: captions.text }] : [])] };
       }
       const data = await deps.client.request<Buffer>("GET", `/projects/${deps.projectId}/web-videos/${encodeURIComponent(part.id)}`, undefined, {}, bytes => Buffer.from(bytes));
       let host = "web";
       try { host = new URL(video.url).hostname.replace(/^www\./, "").replace(/[^a-z0-9.-]/gi, "") || host; } catch { /* the default name */ }
+      if (!data.length || data.length !== part.size) return errorText("The video download was incomplete. No file was saved.");
       const saved = await deps.writeArtifact(path ?? `video-${host}-${Date.now()}.mp4`, data);
       const poster = part.poster ? await deps.writeArtifact(saved.replace(/\.[^./\\]+$/, "") + ".jpg", Buffer.from(part.poster, "base64")) : undefined;
-      return json({ path: saved, ...(poster && { picture: poster }), from: part.from, to: part.to, duration: part.duration, width: part.width, height: part.height,
+      return json({ path: saved, ...(poster ? { picture: poster } : { warning: "The video was saved, but a preview picture was unavailable." }), from: part.from, to: part.to, duration: part.duration, width: part.width, height: part.height,
         title: video.title, channel: video.channel, license: video.license,
         source: { url: video.url, ...(poster && { capture: poster }), clip: { start: part.from, end: part.to } } });
     },
@@ -833,7 +894,7 @@ export function registerGraphics(deps: GraphicsDeps) {
     "image_generate",
     "Generate or edit a custom image through the configured image-generation helper and save it in your task artifact directory. " +
       "Use for custom editorial illustrations, transparent floating props (`transparent: true` requests a clean RGBA PNG cutout for motion graphics or overlays), conceptual/analogy B-roll when no real footage exists, or editing/extending a reference frame from project footage (`references`). " +
-      "Never use it to fabricate real-world evidence (tweets, articles, quotes, charts, or product screens — use `web_capture` or drawn motion graphics for those), and don't add decorative filler over clean camera. " +
+      "Never use it to fabricate real-world evidence (tweets, articles, quotes, charts, or product screens — use the original footage or `web_capture` for those), and don't add decorative filler over clean camera. " +
       "Returns the saved file path (ready for `graphic_render` or `asset_add`), verified pixel dimensions, whether the file actually has alpha transparency (`hasAlpha`), and an inline preview when supported.",
     {
       prompt: z.string().trim().min(1).max(4000).optional().describe("Detailed visual brief: subject, style/mood, colors, composition, lighting (required unless polling an existing jobId)"),
@@ -949,13 +1010,21 @@ export function registerGraphics(deps: GraphicsDeps) {
       async () => {
         const refs = job.references ?? [];
         if (!refs.length) return json({ references: [] });
+        const pictures: ToolResult["content"] = [];
         const downloaded: Array<{ id: string; path: string; note?: string }> = [];
         for (const ref of refs) {
           const bytes = await client.generatedImageReferenceBytes(deps.projectId, job.jobId, ref.id);
+          if (deps.agent === "codex") {
+            // The side check has no shell or file viewer. Send the images to the tool in context.
+            const mimeType = ref.filename.endsWith(".png") ? "image/png" : ref.filename.endsWith(".webp") ? "image/webp" : "image/jpeg";
+            pictures.push({ type: "image", mimeType, data: Buffer.from(bytes).toString("base64") });
+          }
           const localPath = await deps.writeArtifact(join("refs", ref.filename), Buffer.from(bytes));
           downloaded.push({ id: ref.id, path: localPath, ...(ref.note && { note: ref.note }) });
         }
-        return json({ references: downloaded });
+        const result = json({ references: downloaded });
+        result.content.push(...pictures);
+        return result;
       },
     );
 
@@ -971,7 +1040,14 @@ export function registerGraphics(deps: GraphicsDeps) {
         try {
           bytes = await deps.readArtifact(path);
         } catch {
-          if (deps.geminiDir) bytes = await readBrainImage(deps.geminiDir, path);
+          if (deps.agent === "codex") {
+            const artifacts = await deps.artifactDir();
+            if (basename(artifacts) === "artifacts") {
+              bytes = await readGeneratorImage(dirname(artifacts) + ".codex", ["generated_images"], path);
+            }
+          } else if (deps.geminiDir) {
+            bytes = await readGeneratorImage(deps.geminiDir, ["antigravity-cli/brain", "antigravity-acp/brain"], path);
+          }
         }
         if (!bytes) {
           return errorText("Could not read that image path. Pass the exact file path returned by the image generator or a file inside your task folder.");

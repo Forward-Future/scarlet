@@ -21,7 +21,7 @@ Some requests aren't usage reports and don't depend on the setting: checking Git
 | Event | When | Properties |
 | --- | --- | --- |
 | `server.boot.heartbeat` | The engine starts | `projectCount` |
-| `onboarding.progress` | A step in first-time setup or the move from the sample to the editor's own footage | `step` (listed below) |
+| `onboarding.progress` | A step in first-time setup or the move from the sample to the editor's own footage | `step` (listed below), `provider` and `failureReason` on failed sign-in |
 | `feature.used` | A listed request succeeds | `feature` |
 | `task.requested` | A request is queued | `kind`, `agent`, `fast` |
 | `task.finished` | A request is done, failed or cancelled | `kind`, `agent`, `state`, `changeCount`, `interrupted`, `durationMs` (omitted if a queued transcription ended before starting), `failureReason` (failed only; clean pauses, project deletes and quits are reported as `cancelled` with `interrupted: true`) |
@@ -61,7 +61,7 @@ Every event also carries its capture time, a random UUID for delivery deduplicat
 | `transcription_model_missing` | No transcription runtime or model was available |
 | `media_unreadable` | A recording couldn't be found, read or decoded |
 | `file_access` | A file operation was blocked by a lock or denied access |
-| `ffmpeg_error` | FFmpeg returned an ordinary error code while exporting |
+| `ffmpeg_error` | FFmpeg returned an ordinary error code during transcription or export |
 | `out_of_disk` | The disk was full |
 | `network` | A connection, DNS or TLS failure, including a stalled or interrupted model download |
 | `other` | Anything else |
@@ -86,7 +86,7 @@ The engine generates `editId` using HMAC-SHA-256 with the original local edit re
 
 Use distinct installations on `channel=release` and versions that report these events. Allow each installation the same follow-up time, such as 24 hours after its first observed startup with no projects. Count an installation once at each step, in timestamp order. This measures observed behavior across projects. An installation can reopen a sheet, try several destinations, or finish a different project. On linked computers, setup, preview and export actions follow the local library’s reporting preference. The engine doing the editing or rendering can report its own work under a different installation.
 
-- For setup, `onboarding.progress` reports only `shown`, `sample`, `look_around`, `sign_in_started`, `install_started`, `needs_node`, `install_failed`, `sign_in_waiting`, `sign_in_failed`, `signed_in`, `cancelled`, `video_tools_missing`, `video_tools_install_started`, `video_tools_installed`, `video_tools_install_failed`, `sample_import_clicked`, `sample_import_cancelled` or `sample_import_failed`. Check for `media.added` with `addedBy=editor` after the sample. The bundled sample footage bypasses import.
+- For setup, `onboarding.progress` reports only `shown`, `sample`, `look_around`, `sign_in_started`, `install_started`, `needs_node`, `install_failed`, `sign_in_waiting`, `sign_in_failed`, `signed_in`, `cancelled`, `video_tools_missing`, `video_tools_install_started`, `video_tools_installed`, `video_tools_install_failed`, `sample_import_clicked`, `sample_import_cancelled` or `sample_import_failed`. Failed sign-in includes only the selected provider (`claude`, `codex` or `gemini`) and a fixed reason (`start`, `timeout`, `unconfirmed`, `process_exit`, `network`, `callback_in_use`, `access_denied`, `missing_git_bash` or `incompatible`). Usage reports omit the sign-in address, account, authorization code and error text. Check for `media.added` with `addedBy=editor` after the sample. The bundled sample footage bypasses import.
 - `shown` refers to the sign-in screen in an empty library. `sign_in_waiting` means the local sign-in process started. `signed_in` requires that same process to finish successfully, even if the editor has opened the sample in the meantime. An account already configured at startup skips these steps.
 - Start the editing cohort at `task.finished` with `kind` in `edit`, `note` or `revise`, `state=done` and `changeCount>0`. Compare the share that subsequently plays the working cut, requests a revision (`edit.reviewed` with `decision=revise`), or opens Export. These paths can overlap. A change can still be pending review.
 - Playback requires five seconds of continuous timeline progress, or 80% of a shorter cut if that comes first. A seek, pause or stall resets progress. Raw files, drafts and the sample's prebuilt request are excluded. Each workspace visit reports at most one preview per latest completed request. No playback positions or request IDs are sent.

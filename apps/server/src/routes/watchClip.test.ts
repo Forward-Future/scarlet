@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -78,6 +78,19 @@ async function settledTwoPieces() {
   while (pending.size) await Promise.allSettled([...pending]);
   return media;
 }
+
+it("clears the clips an earlier run left without touching one made right after it starts", async () => {
+  const folder = join(workspace.ctx.paths.tmp, "watch-edit"), left = join(folder, "earlier"), fresh = join(folder, "fresh", "0-60.mp4");
+  await workspace.ctx.close();
+  // Enough for the clearing to be still at work when the first clip is made.
+  for (let i = 0; i < 50; i++) { mkdirSync(join(left, String(i)), { recursive: true }); writeFileSync(join(left, String(i), "0-60.mp4"), "old"); }
+  workspace = createApp({ dataDir: directory, skillsSeedDir: join(directory, "empty-seed"), env: {}, log: () => {} });
+  expect(existsSync(left)).toBe(false);
+  mkdirSync(join(folder, "fresh"), { recursive: true });
+  writeFileSync(fresh, "new");
+  await vi.waitFor(() => expect(readdirSync(workspace.ctx.paths.tmp).filter(name => name.startsWith("watch-edit"))).toEqual(["watch-edit"]), { timeout: 20_000 });
+  expect(existsSync(fresh)).toBe(true);
+}, 30_000);
 
 it("returns the requested edited sound right to both edges, without rendering a picture", async () => {
   await twoPieces();
@@ -217,6 +230,13 @@ it("draws a short stretch of the edit by itself before the minute round it, and 
   near(await firstShade({ from: 78.01, to: 86.99 }), 78);
   expect(drawn[0]).toBe("78-87");
   await vi.waitFor(() => expect(drawn).toEqual(["78-87", "60-120"]), 20_000);
+  // Appending to the end leaves the requested clip intact. Report the new version
+  // without drawing either that short clip or its surrounding minute a second time.
+  const longer = structuredClone(ctx.repos.versions.get(project.id, version)!.timeline);
+  longer.tracks[0]!.clips.push(makeMediaClip("still", 0, 5, 480));
+  const saved = storeVersion(ctx, project.id, longer, { parent: version });
+  expect(await clipOf({ version: saved.version, from: 78.01, to: 86.99 })).toMatchObject({ id: saved.version, clock: "edit" });
+  expect(drawn).toEqual(["78-87", "60-120"]);
   // The next stretch reads the minute, and the minute after it is drawn ahead.
   near(await firstShade({ from: 90, to: 99 }), 90);
   await vi.waitFor(() => expect(drawn.slice(2)).toEqual(["120-180"]), 20_000);

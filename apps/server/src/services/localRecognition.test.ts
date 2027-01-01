@@ -44,6 +44,15 @@ it("honors cancellation during backoff and a manual retry can release the waitin
   expect(starts).toEqual(["a", "b", "c", "manual", "e"]);
 });
 
+it("keeps reading the batch after ordinary FFmpeg errors on three different recordings", async () => {
+  const { starts, read } = batch();
+  const bad = new Error("Couldn’t transcribe.", { cause: new FfmpegError("ffmpeg exited with code 1", [], "Stream map matches no streams") });
+  const done = Promise.all([read("a", bad), read("b", bad), read("c", bad), read("d")]);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(starts).toEqual(["a", "b", "c", "d"]);
+  expect(await done).toEqual([bad, bad, bad, "d"]);
+});
+
 it("does not delay a batch for bad files, repeated tries on one recording or crashes separated by success", async () => {
   const { starts, read, crashed } = batch();
   const bad = new FfmpegError("ffmpeg exited with code 1", [], "invalid data found");

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::host::runner::{RunOptions, RunnerCommand};
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use crate::host::spawn::real_codex;
 use crate::host::types::{McpSpec, Workspace};
 
@@ -18,12 +18,12 @@ pub(super) struct CodexCommand {
     pub(super) last_message_path: std::path::PathBuf,
 }
 
-// Seatbelt re-executes Codex to load AGENTS.md. Launch the real file and
-// grant only that file, since a Homebrew symlink is not covered by the grant.
+// Seatbelt (macOS) and bubblewrap (Linux) re-execute Codex under a denied-root sandbox.
+// Launch the real file and grant only that file, since a symlink is not covered by the grant.
 pub(super) fn codex_executable(bin: &str) -> Option<String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     return real_codex(Path::new(bin)).map(|path| path.to_string_lossy().into_owned());
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = bin;
         None

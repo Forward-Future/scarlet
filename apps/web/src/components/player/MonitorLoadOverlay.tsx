@@ -1,7 +1,7 @@
 import { useCutFrame } from "../review/previewFrame";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { usePictureWait } from "./usePictureWait";
-import { activeVideos, useMonitorPicture } from "./useMonitorPicture";
+import { activeVideos, useMonitorPicture, useOpeningStill, type OpeningStill } from "./useMonitorPicture";
 import { COMPARE_KEY } from "../../lib/hotkeys";
 
 /** Matches `usePictureWait`'s blink threshold so instant cached switches show nothing extra. */
@@ -178,11 +178,12 @@ interface MonitorLoadOverlayProps {
  * - On ready: glides the bar to 100% and lifts cleanly over 280ms directly into playback (instant with reduced motion).
  */
 export function MonitorLoadOverlay(props: MonitorLoadOverlayProps) {
-  const { monitor, openingJoin, openingDraft, disabled, audioOnly, initialPicture } = props;
+  const { monitor, openingJoin, openingDraft, disabled, audioOnly, initialPicture, resolveLeadIn } = props;
   // Keep the last good picture across selections, but let each edit own its
   // wait timer, progress and fade. A slow edit mustn't cover a ready one.
   const picture = useMonitorPicture(monitor, !!(openingJoin || openingDraft), !!(disabled || audioOnly), initialPicture);
-  return <MonitorWait key={props.transitionKey} {...props} picture={picture} />;
+  const opening = useOpeningStill(monitor, !!(disabled || audioOnly), initialPicture, () => resolveLeadIn().sharp);
+  return <MonitorWait key={props.transitionKey} {...props} picture={picture ?? opening?.image} opening={opening} />;
 }
 
 function MonitorWait({
@@ -191,9 +192,10 @@ function MonitorWait({
   applyingEdits = false,
   disabled = false,
   picture,
+  opening,
   resolveLeadIn,
   canWatchBefore = false,
-}: MonitorLoadOverlayProps & { picture: ReturnType<typeof useMonitorPicture> }) {
+}: MonitorLoadOverlayProps & { picture: ReturnType<typeof useMonitorPicture>; opening?: OpeningStill }) {
   const pictureWaiting = usePictureWait(monitor);
   const [openingReady, setOpeningReady] = useState(false);
   const [videoWait, setVideoWait] = useState<VideoWaitInfo>({ marked: false });
@@ -207,6 +209,7 @@ function MonitorWait({
   const waitStartedAt = useRef<number | undefined>(undefined);
   const peakFraction = useRef<number | undefined>(undefined);
   const heldHost = useRef<HTMLDivElement>(null);
+  const openingLeadIn = useRef<OpeningStill>(undefined);
   const lastSnapshot = useRef<DisplaySnapshot>({ stage: "loading", showHint: false });
   const resolveLeadInRef = useRef(resolveLeadIn);
   resolveLeadInRef.current = resolveLeadIn;
@@ -305,12 +308,18 @@ function MonitorWait({
   useEffect(() => {
     if (needsLeadIn) setLeadIn(resolveLeadInRef.current());
     else if (!leaving) {
+      openingLeadIn.current = undefined;
       setLeadIn(undefined);
       setLoaded(undefined);
     }
   }, [needsLeadIn, leaving]);
 
-  const sharp = useCutFrame(leadIn?.sharp);
+  // The opening still is already this wait's sharp one. Use it through the lift instead of stepping down to the fast
+  // still and asking for the same frame again.
+  if (opening && opening.src === leadIn?.sharp) openingLeadIn.current = opening;
+  const held = openingLeadIn.current?.src === leadIn?.sharp ? openingLeadIn.current?.url : undefined;
+  const fetched = useCutFrame(held ? undefined : leadIn?.sharp);
+  const sharp = held ?? fetched;
   useEffect(() => {
     if (!sharp) return;
     const img = new Image();
@@ -318,8 +327,8 @@ function MonitorWait({
     img.src = sharp;
     return () => { img.onload = null; };
   }, [sharp]);
-  const stillUrl = sharp && sharp === decodedSharp ? sharp : leadIn?.fast;
-  const stillLoaded = !!stillUrl && (stillUrl === loaded || stillUrl === decodedSharp);
+  const stillUrl = sharp && (sharp === held || sharp === decodedSharp) ? sharp : leadIn?.fast;
+  const stillLoaded = !!stillUrl && (stillUrl === loaded || stillUrl === decodedSharp || stillUrl === held);
 
   const chromeVisible = active || leaving;
   // The outgoing frame holds until the lead-in still is on screen. A still that loads within the first 180ms isn't

@@ -95,26 +95,38 @@ export function noteRoutes(ctx: Ctx) {
    * Speech to text for voice-driven actions (revise a change, answer an agent,
    * give an instruction). The audio is transcribed and discarded.
    */
-  r.post("/speech", async (c) => {
+  // Separate paths fail closed against an older engine. No live sample, final recording or
+  // retry from a local session can be forwarded to a provider selected mid-recording.
+  r.on("POST", ["/speech", "/speech/local/preview", "/speech/local/final"], async (c) => {
+    const local = c.req.path.includes("/speech/local/");
+    const preview = local && c.req.path.endsWith("/preview");
     const expectedConnection = c.req.query("elevenLabsConnection");
     if (expectedConnection !== undefined) liveDictationPolicy(ctx, expectedConnection);
-    const { audio, ext } = await readVoiceRecording(c.req.raw);
-    const policy = expectedConnection === undefined ? undefined : liveDictationPolicy(ctx, expectedConnection);
+    const { audio, ext } = await readVoiceRecording(c.req.raw, preview ? 512_000 : undefined);
+    const policy = expectedConnection === undefined ? ctx.repos.settings.transcriptionPolicy() : liveDictationPolicy(ctx, expectedConnection);
+    if (local && (!c.var.editor || policy.settings.provider !== "whispercpp")) {
+      throw conflict("local_dictation_changed", "Local dictation is unavailable. Check transcription settings and try again.");
+    }
     const provider = getDictationProvider(ctx, policy);
     // Compare the exact credential the provider captured, including a switch during request setup.
-    if (policy && expectedConnection !== liveDictationRevision(policy.revision, provider?.workspaceRevision)) {
+    if (expectedConnection !== undefined && expectedConnection !== liveDictationRevision(policy.revision, provider?.workspaceRevision)) {
       throw conflict(ELEVENLABS_CONNECTION_CHANGED, ELEVENLABS_RETRY_RECORDING);
     }
     if (!provider) throw badRequest("transcription_not_configured", NOT_CONFIGURED);
+    if (local && (provider.localModel === "custom" || (preview && (provider.localModel !== "whispercpp" || !ctx.whisperCliBundled)))) {
+      throw conflict("local_dictation_changed", "The built-in dictation model is unavailable.");
+    }
     const abs = join(ctx.paths.tmp, `${newId("speech")}${ext}`);
     const wav = join(ctx.paths.tmp, `${newId("speech")}.wav`);
     await writeFile(abs, audio);
     try {
-      const text = await readDictation(ctx, provider, { audioPath: abs, wavPath: wav, signal: c.req.raw.signal });
+      const text = await readDictation(ctx, provider, { audioPath: abs, wavPath: wav, signal: c.req.raw.signal,
+        ...(local && { preview, localPolicy: policy.signal }) });
+      if (preview) return c.json({ text });
       if (!text) throw badRequest("no_speech", NO_SPEECH);
       return c.json({ text });
     } catch (error) {
-      if (policy?.signal.aborted) throw conflict(LIVE_DICTATION_SETTINGS_CHANGED, LIVE_DICTATION_RECORD_AGAIN);
+      if (expectedConnection !== undefined && policy.signal.aborted) throw conflict(LIVE_DICTATION_SETTINGS_CHANGED, LIVE_DICTATION_RECORD_AGAIN);
       if (!(error instanceof ElevenLabsAuthorizationError)) throw error;
       if (!error.browserSignIn) throw badRequest("elevenlabs_authorization_failed", error.message);
       if (!c.var.editor) throw badRequest("elevenlabs_authorization_failed", "Sign in to ElevenLabs again on the computer that holds this project.");

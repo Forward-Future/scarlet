@@ -10,7 +10,6 @@ import {
   isPublishedCall,
   makeTimeMap,
   mergeRanges,
-  onFrame,
   snapRangeToCutJoins,
   SUMMARY_MAX,
   timelineCutJoins,
@@ -667,8 +666,10 @@ function saveDialogueCuts(ctx: Ctx, user: User, projectId: string, body: Dialogu
               || cuts.some((o, k) => k !== i && o.originalRange && o.originalRange.start < reach.end - 1e-9 && o.originalRange.end > reach.start + 1e-9),
           );
           if (!snapped.length) continue;
-          const start = snapped.some(s => s.side === "start") ? Math.max(min, onFrame(range.start, fps)) : c.start;
-          const end = snapped.some(s => s.side === "end") ? Math.min(max, onFrame(range.end, fps)) : c.end;
+          // Keep the snapped join directly: calling onFrame here pulls an off-grid join within FRAME_SLACK back onto
+          // the frame grid and leaves a sub-millisecond sliver clip beside it (2026-12-24).
+          const start = snapped.some(s => s.side === "start") ? Math.max(min, range.start) : c.start;
+          const end = snapped.some(s => s.side === "end") ? Math.min(max, range.end) : c.end;
           const candidate = [...cuts];
           candidate[i] = widened(c, start, end);
           if (!wouldMergeProtected(candidate) && originalValid(candidate)) {

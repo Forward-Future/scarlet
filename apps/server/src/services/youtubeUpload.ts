@@ -4,7 +4,7 @@ import { open } from "node:fs/promises";
 import type { YouTubePublishRequest } from "@scarlet/shared";
 import type { Ctx } from "../context.js";
 import { HttpError } from "../errors.js";
-import { getYouTubeUploadToken, markYouTubeNeedsReconnect } from "./youtubeAuth.js";
+import { fetchImpl, getYouTubeUploadToken, markYouTubeNeedsReconnect } from "./youtubeAuth.js";
 import { isTemporaryStatus, mapYouTubeApiError, parseGoogleError } from "./youtubeErrors.js";
 
 const DEFAULT_UPLOAD_BASE = "https://www.googleapis.com";
@@ -34,10 +34,6 @@ interface UploadOptions {
   onVideo: (videoId: string) => void;
   /** A chunk that is sent again after a dropped connection or a server error. */
   onRetry: () => void;
-}
-
-function fetchImpl(ctx: Ctx): typeof fetch {
-  return ctx.options.youtube?.fetch ?? globalThis.fetch;
 }
 
 async function uploadError(ctx: Ctx, res: Response, accessToken: string): Promise<HttpError> {

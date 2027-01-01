@@ -148,7 +148,7 @@ describe.skipIf(process.platform === "win32")("reading a recording's letters whi
     crisperWorker.roomForTwo = roomForTwo;
     await app.ctx.close();
     vi.restoreAllMocks();
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   function add(id: string, more: Partial<MediaAsset> = {}) {
@@ -204,7 +204,7 @@ describe.skipIf(process.platform === "win32")("reading a recording's letters whi
     expect(aligner.runs).toHaveLength(47);
     expect(asked.filter(request => request.words)).toEqual(plain.turns);
     expect(windows).toEqual(plain.windows);
-    expect(working()).toEqual([]);
+    await waitFor(() => expect(working()).toEqual([]));
   });
 
   it("on auto begins once the first window says the recording is English, and not at all for another language", async () => {

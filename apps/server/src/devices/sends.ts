@@ -837,7 +837,7 @@ export class FileSends {
             item.sent = offset;
             job.current = offset;
             job.retries = 0;
-            this.save(job);
+            this.db.unsynced(() => this.save(job));
           } catch (err) {
             if (err instanceof HttpError && err.status === 409 && (err.code === "offset_mismatch" || err.code === "transfer_missing")) {
               resync = true;

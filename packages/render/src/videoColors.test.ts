@@ -13,12 +13,12 @@ import { rec601Ink, unpairedLayout } from "./videoColors.js";
 const W = 160, H = 96, RED = [200, 40, 40];
 /** One colour, as different cameras and programs store it. A file that names no matrix is read by its size, as players do. */
 const sources: Record<string, string[]> = {
-  "camera.mp4": ["scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=range=tv:colorspace=bt709", "-c:v", "libx264", "-qp", "0"],
-  "untagged.mp4": ["scale=out_color_matrix=bt601:out_range=tv,format=yuv420p,setparams=range=unspecified:colorspace=unknown", "-c:v", "libx264", "-qp", "0"],
-  "untagged-hd.mp4": ["scale=1280:768:out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=range=unspecified:colorspace=unknown", "-c:v", "libx264", "-qp", "0"],
-  "action.mp4": ["scale=out_color_matrix=bt709:out_range=pc,format=yuv420p,setparams=range=pc:colorspace=bt709", "-c:v", "libx264", "-qp", "0"],
-  "webcam.mp4": ["scale=out_color_matrix=bt601:out_range=tv,format=yuv420p,setparams=range=tv:colorspace=smpte170m", "-c:v", "libx264", "-qp", "0"],
-  "phone.mp4": ["scale=out_color_matrix=bt601:out_range=pc,format=yuv420p,setparams=range=pc:colorspace=smpte170m", "-c:v", "libx264", "-qp", "0"],
+  "camera.mp4": ["scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=range=tv:colorspace=bt709", "-c:v", "libx264", "-preset", "ultrafast", "-qp", "0"],
+  "untagged.mp4": ["scale=out_color_matrix=bt601:out_range=tv,format=yuv420p,setparams=range=unspecified:colorspace=unknown", "-c:v", "libx264", "-preset", "ultrafast", "-qp", "0"],
+  "untagged-hd.mp4": ["scale=1280:768:out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=range=unspecified:colorspace=unknown", "-c:v", "libx264", "-preset", "ultrafast", "-qp", "0"],
+  "action.mp4": ["scale=out_color_matrix=bt709:out_range=pc,format=yuv420p,setparams=range=pc:colorspace=bt709", "-c:v", "libx264", "-preset", "ultrafast", "-qp", "0"],
+  "webcam.mp4": ["scale=out_color_matrix=bt601:out_range=tv,format=yuv420p,setparams=range=tv:colorspace=smpte170m", "-c:v", "libx264", "-preset", "ultrafast", "-qp", "0"],
+  "phone.mp4": ["scale=out_color_matrix=bt601:out_range=pc,format=yuv420p,setparams=range=pc:colorspace=smpte170m", "-c:v", "libx264", "-preset", "ultrafast", "-qp", "0"],
   // As capture cards store them: the two colours in pairs, and nothing named.
   "capture.avi": ["scale=out_color_matrix=bt601:out_range=tv,format=nv12,setparams=range=unspecified:colorspace=unknown", "-c:v", "rawvideo"],
   "capture-hd.avi": ["scale=1280:768:out_color_matrix=bt709:out_range=tv,format=nv12,setparams=range=unspecified:colorspace=unknown", "-c:v", "rawvideo"],

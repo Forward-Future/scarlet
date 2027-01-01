@@ -36,6 +36,9 @@ type Job = RequestOptions & { id: number; message: AudioRequest;
   resolve(value: unknown): void; reject(error: unknown): void; cancel?: () => void; worker?: ChildProcess; background?: StillBackground };
 
 const IDLE_MS = 30_000;
+/** Even while an agent is at work, stop an idle helper after 5 minutes so speech/OCR models aren't pinned indefinitely (matches crisperWorker.ts). */
+const AGENT_IDLE_TICKS = 10;
+const AGENT_IDLE_MS = IDLE_MS * AGENT_IDLE_TICKS;
 /** Requests that load the speech models: with them a helper holds 3.1-3.4 GB, and with the face detector alone 0.2 (2026-12-16). */
 const SPEECH: ReadonlySet<AudioRequest["kind"]> = new Set(["align", "fillers"]);
 let next = 0;
@@ -54,8 +57,6 @@ function helperQueue(kept = () => false) {
   /** Why the engine stopped a helper, for the line its exit leaves in the log. */
   const stopping = new WeakMap<ChildProcess, string>();
 
-  /** Whether more requests are likely, which keeps a helper and its models through a pause. */
-  const wanted = () => kept() || !!audioWorker.wanted?.();
   const named = (worker: ChildProcess) => `the audio helper${worker.pid !== undefined ? ` (pid ${worker.pid})` : ""}`;
 
   function start() {
@@ -129,10 +130,17 @@ function helperQueue(kept = () => false) {
     const job = queue.splice(nextRead < 0 ? head : nextRead, 1)[0];
     if (!job) {
       if (child) hold(child, false);
+      let idleTicks = 0;
       const rest = () => {
         idle = setTimeout(() => {
-          if (child && wanted()) return rest();
-          if (child) stopping.set(child, "stopped after half a minute idle");
+          if (child && kept()) { idleTicks = 0; return rest(); }
+          idleTicks++;
+          if (child && audioWorker.wanted?.() && idleTicks < AGENT_IDLE_TICKS) return rest();
+          if (child) {
+            stopping.set(child, idleTicks > 1
+              ? `stopped after ${humanDuration(idleTicks * IDLE_MS)} idle`
+              : "stopped after half a minute idle");
+          }
           child?.kill();
           child = undefined;
         }, IDLE_MS);
@@ -144,9 +152,10 @@ function helperQueue(kept = () => false) {
     current = job;
     job.cancel?.();
     try {
-      // Footage read ahead can keep a helper from ever being idle. Its speech models go after half a minute all the same,
-      // and only another process gives their memory back.
-      if (child && spoke !== undefined && job.unasked?.() && !SPEECH.has(job.message.kind) && performance.now() - spoke >= IDLE_MS && !wanted()) {
+      // Footage read ahead can keep a helper from ever being idle. Its speech models go after half a minute all the same
+      // (or after 5 minutes even while an agent is at work), and only another process gives their memory back.
+      const speechLimit = audioWorker.wanted?.() ? AGENT_IDLE_MS : IDLE_MS;
+      if (child && spoke !== undefined && job.unasked?.() && !SPEECH.has(job.message.kind) && !kept() && performance.now() - spoke >= speechLimit) {
         stopping.set(child, "stopped to free its speech models' memory");
         child.kill();
         child = undefined;

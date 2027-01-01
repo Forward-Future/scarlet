@@ -17,6 +17,16 @@ export function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
+/** Return a getter holding one lazily created `Map` per owner object (e.g. an engine `Ctx`). */
+export function mapPer<O extends object, K, V>(): (owner: O) => Map<K, V> {
+  const maps = new WeakMap<O, Map<K, V>>();
+  return owner => {
+    let map = maps.get(owner);
+    if (!map) maps.set(owner, map = new Map());
+    return map;
+  };
+}
+
 /**
  * Put `value` in a map kept to `limit` entries as the most recently used, letting go of the least recently used first.
  * An entry `busy` says is in use stays, even past the limit.

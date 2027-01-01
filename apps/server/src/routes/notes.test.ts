@@ -10,6 +10,7 @@ import { accessToken, editorToken, localUser } from "../auth.js";
 import { createNote } from "../services/notes.js";
 import { sweepLeftovers } from "../services/leftovers.js";
 import { ElevenLabsAuthorizationError, ElevenLabsProvider } from "../transcribe/elevenlabs.js";
+import { WhisperCppProvider } from "../transcribe/whispercpp.js";
 import { OpenAIProvider } from "../transcribe/openai.js";
 import { readVoiceRecording } from "./notes.js";
 
@@ -273,4 +274,38 @@ it("accepts /speech/warm immediately with 204 whether transcription is configure
     headers: { Authorization: `Bearer ${accessToken(app.ctx)}` },
   });
   expect(res.status).toBe(204);
+});
+
+it.each(["preview", "final"])("keeps local %s audio on the editor's computer when settings change", async phase => {
+  const { ctx } = app;
+  ctx.env.openaiKey = "unused-fixture";
+  ctx.repos.settings.update({ transcription: { provider: "openai" } });
+  const upload = vi.spyOn(OpenAIProvider.prototype, "transcribe");
+  const form = new FormData();
+  form.append("audio", new Blob(["fixture audio"]), "voice.webm");
+  const response = await app.app.request("/api/speech/local/" + phase, {
+    method: "POST", headers: { Authorization: "Bearer " + editorToken(ctx) }, body: form,
+  });
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({ error: { code: "local_dictation_changed" } });
+  expect(upload).not.toHaveBeenCalled();
+});
+
+it("restricts both local readings to the editor and keeps previews separate from final dictation", async () => {
+  const { ctx } = app;
+  Object.assign(ctx, { whisperCli: "whisper-cli", whisperCliBundled: true });
+  ctx.repos.settings.update({ transcription: { provider: "whispercpp", localModel: "whispercpp" } });
+  const local = vi.spyOn(WhisperCppProvider.prototype, "transcribe").mockResolvedValue({
+    segments: [{ id: "s1", start: 0, end: 1, text: "Lower the music.", words: [] }],
+  });
+  const send = (token: string, phase: string) => {
+    const form = new FormData();
+    form.append("audio", new Blob(["fixture audio"]), "voice.webm");
+    return app.app.request("/api/speech/local/" + phase, { method: "POST", headers: { Authorization: "Bearer " + token }, body: form });
+  };
+  for (const phase of ["preview", "final"]) {
+    expect((await send(accessToken(ctx), phase)).status).toBe(409);
+    expect(await (await send(editorToken(ctx), phase)).json()).toEqual({ text: "Lower the music." });
+  }
+  expect(local.mock.calls.map(([input]) => !!input.preview)).toEqual([true, false]);
 });

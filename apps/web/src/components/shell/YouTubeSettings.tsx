@@ -1,3 +1,4 @@
+import { ConnectionState } from "../connectors/ConnectionState";
 import { trackSave } from "../../lib/pendingSaves";
 import { useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
@@ -173,7 +174,7 @@ export function YouTubeSettings() {
       className="card transcription-preferences youtube-settings"
       aria-labelledby="youtube-heading"
     >
-      <div className="flex items-center gap-3 flex-wrap px-5 pt-5 pb-4">
+      <div className="flex items-center gap-3 flex-wrap">
         <div className="transcription-heading min-w-0 flex-1 basis-48">
           <span className="transcription-glyph"><YouTubeMark size={20} /></span>
           <div>
@@ -263,10 +264,7 @@ export function YouTubeSettings() {
               <span className="text-warn">Sign-in expired{channel ? ` for ${channel.title}` : ""}. Reconnect to upload.</span>
             </>
           ) : (
-            <>
-              <span className={`size-2 rounded-full shrink-0 ${dotClass}`} aria-hidden />
-              <span>Not connected</span>
-            </>
+            <ConnectionState connected={false} />
           )}
         </div>
 

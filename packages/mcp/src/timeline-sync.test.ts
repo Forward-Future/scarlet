@@ -1,14 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { applyOps, buildMulticamTimeline, emptyTimeline, makeMediaClip, switchCameraOps, type MediaAsset, type MediaClip, type Timeline } from "@scarlet/timeline";
 import { syncRate } from "./audio-sync.js";
+import { envelope } from "./audio-sync.testkit.js";
 import { lagBetween, syncSummary, timelineSync } from "./timeline-sync.js";
-
-function envelope(seed: number, length: number) {
-  return Array.from({ length }, () => {
-    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-    return seed / 2 ** 32;
-  });
-}
 
 const asset = (id: string, kind: "video" | "audio" = "video", hasAudio = true) =>
   ({ id, name: id, kind, hasAudio, duration: 600 }) as unknown as MediaAsset;

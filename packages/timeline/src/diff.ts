@@ -42,7 +42,7 @@ function indexClips(tl: Timeline): Map<string, { trackId: string; clip: Clip }> 
   return m;
 }
 
-function changedFields(a: Record<string, unknown>, b: Record<string, unknown>): string[] {
+export function changedFields(a: Record<string, unknown>, b: Record<string, unknown>): string[] {
   const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
   const out: string[] = [];
   for (const k of keys) {

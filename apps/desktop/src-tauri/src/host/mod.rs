@@ -462,6 +462,20 @@ impl HostRuntime {
                     let _ = me.refresh_quota(force, None).await;
                 });
             }
+            Some("host.refresh_agents") => {
+                let me = self.clone();
+                tauri::async_runtime::spawn(async move {
+                    let env = providers::host_env(&me.paths);
+                    let _ = me.detect_agents(&env).await;
+                    if me.cancel.is_cancelled() {
+                        return;
+                    }
+                    me.heartbeat().await;
+                    me.wake.notify_one();
+                    me.emit_status();
+                    me.check_updates_fresh().await;
+                });
+            }
             Some("task.updated") => {
                 let task = v.get("task");
                 let state = task.and_then(|t| t.get("state")).and_then(Value::as_str);
@@ -511,7 +525,8 @@ impl HostRuntime {
         let mut idle = Vec::new();
         let mut saturated = false;
         let runnable = |a: &AgentAvailability| {
-            (CLI_AGENTS.contains(&a.id.as_str()) && a.id != "opencode")
+            (side_check && a.model_options.values().any(|o| o.get("outputModalities").is_some()))
+                || (CLI_AGENTS.contains(&a.id.as_str()) && a.id != "opencode")
                 || ((a.id == "opencode" || EXTRA_PROVIDERS.contains(&a.id.as_str())) && a.models.as_ref().is_some_and(|m| !m.is_empty()))
         };
         for agent in agents.iter().filter(|a| a.installed && a.logged_in != Some(false) && runnable(a)) {

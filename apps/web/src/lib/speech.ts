@@ -2,7 +2,7 @@ import { useCallback, useRef, useState } from "react";
 import { ELEVENLABS_CONNECTION_CHANGED, ELEVENLABS_RETRY_RECORDING, ELEVENLABS_SIGN_IN_REQUIRED, LIVE_DICTATION_RECORD_AGAIN,
   LIVE_DICTATION_SETTINGS_CHANGED, ScarletApiError } from "@scarlet/shared";
 import { appLog, errorName } from "./appLog";
-import { api, errorMessage } from "./client";
+import { api, errorMessage, localApi } from "./client";
 import type { RecorderResult } from "./recorder";
 
 /**
@@ -10,7 +10,7 @@ import type { RecorderResult } from "./recorder";
  * engine's /speech route, then hands the text to `onText`.
  * Supports aborting an in-flight transcription and retrying the last failed clip.
  */
-export function useSpeech(onText: (text: string, recording: RecorderResult) => void | Promise<void>, onError: (message: string) => void) {
+export function useSpeech(onText: (text: string, recording: RecorderResult) => void | Promise<void>, onError: (message: string) => void, target = api) {
   const [busy, setBusy] = useState(false);
   const [canRetry, setCanRetry] = useState(false);
   const [signInRequired, setSignInRequired] = useState(false);
@@ -33,7 +33,7 @@ export function useSpeech(onText: (text: string, recording: RecorderResult) => v
   }, []);
 
   const handle = async (recording: RecorderResult, refreshWorkspace = false, deliver = onText) => {
-    const client = api;
+    const client = recording.localOnly ? localApi() : target;
     const ac = new AbortController();
     controller.current = ac;
     lastFailed.current = null;
@@ -61,7 +61,7 @@ export function useSpeech(onText: (text: string, recording: RecorderResult) => v
         refreshWorkspace = false;
       }
       const text = live ?? (await client.speechToText(recording.blob, {
-        signal: ac.signal, ...(connection !== undefined && { elevenLabsConnection: connection }),
+        signal: ac.signal, ...(recording.localOnly && { local: "final" as const }), ...(connection !== undefined && { elevenLabsConnection: connection }),
       })).text;
       ac.signal.throwIfAborted();
       const clean = heard = text.trim();
@@ -109,7 +109,7 @@ export function useSpeech(onText: (text: string, recording: RecorderResult) => v
     setSigningIn(true);
     onError("Finish signing in in your browser.");
     try {
-      await api.connectElevenLabs();
+      await target.connectElevenLabs();
       setSignInRequired(false);
       onError("ElevenLabs is connected. Retry to transcribe your recording.");
     } catch (error) {

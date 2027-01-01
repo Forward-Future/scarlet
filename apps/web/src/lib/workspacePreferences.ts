@@ -7,13 +7,13 @@ import { flushSaves, trackSave } from "./pendingSaves";
 const exact = new Set([
   "captionFormat", "conversationsWidth", "exportQuality", "exportStarShown", "firstEditHint",
   "firstEditResultDismissed", "interfaceZoom", "lastPlace", "lastProject", "modelPicker.v1", "newProjectDevice", "playerMuted",
-  "projectDeviceFilter", "projectTabs", "projectView", "reviewBarAssetColor", "revisionNotices.v1",
-  "sdrPreview", "showReviewBar",
+  "projectDeviceFilter", "projectTabs", "projectView", "reviewBarAssetColor", "reviewGraphics", "revisionNotices.v1",
+  "sdrPreview", "showProjectTabs", "showReviewBar",
   "signInLater", "simpleTranscriptWidth", "skillSuggestionsDismissed", "speedUpRate",
 ]);
 const scoped = [
   "conversations.", "doneOpen.v1/", "export.v1/", "learningRule.v1/", "learnMessage.v1/", "linkedExport.",
-  "need-numbers.v1/", "openLists.v1:", "skillDraft.v1/", "skillMessage.v1/",
+  "need-numbers.v1/", "openLists.v1:", "reviewHistory.v1/", "skillDraft.v1/", "skillMessage.v1/",
   "styleMessage.v1/", "timelineZoom.v1/", "versionPlaces.v1/", "youtubeDraft.v1/",
 ];
 const marker = "scarlet.workspaceInitialized.v1";

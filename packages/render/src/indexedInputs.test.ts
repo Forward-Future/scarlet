@@ -13,7 +13,7 @@ it("recognizes a frame-aligned unaltered delivery picture and keeps all other pi
   try {
     const file = join(dir, "camera.mp4"), fps = 30000 / 1001;
     await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30000/1001:d=1",
-      "-vf", "setparams=range=tv:colorspace=bt709", "-c:v", "libx264", "-threads", "1", file]);
+      "-vf", "setparams=range=tv:colorspace=bt709", "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", file]);
     const probe = await probeMedia(file);
     const project = createProject("Original picture", { width: 320, height: 180, fps });
     project.media.push({ id: "cam", path: file, name: "Camera", kind: "video", ...probeToAssetFields(probe) });
@@ -58,7 +58,7 @@ it.each([1, 2])("recognizes one of a movie whose clock has %s ticks a picture", 
   try {
     const file = join(dir, "camera.mp4"), fps = 30;
     await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=1", "-vf", "setparams=range=tv:colorspace=bt709",
-      "-c:v", "libx264", "-threads", "1", "-video_track_timescale", String(fps * ticks), file]);
+      "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", "-video_track_timescale", String(fps * ticks), file]);
     const project = createProject("Original picture", { width: 320, height: 180, fps });
     project.media.push({ id: "cam", path: file, name: "Camera", kind: "video", ...probeToAssetFields(await probeMedia(file)) });
     const cut = timelineFromKeepRanges(project.id, "cam", [{ start: 2 / fps, end: 29 / fps }]);
@@ -79,7 +79,7 @@ it("seeks AVC and AAC from MP4 indices with the same pixels, timestamps and samp
     const file = join(dir, "camera.mp4"), rotated = join(dir, "rotated.mp4");
     await runCapture(ffmpeg, ["-v", "error", "-itsoffset", "0.217", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30000/1001:d=3",
       "-f", "lavfi", "-i", "sine=sample_rate=48000:d=3.5", "-fps_mode", "passthrough", "-enc_time_base:v", "1:90000",
-      "-c:v", "libx264", "-threads", "1", "-c:a", "aac", file]);
+      "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", "-c:a", "aac", file]);
     await runCapture(ffmpeg, ["-v", "error", "-display_rotation", "90", "-i", file, "-map", "0:v:0", "-map", "0:a:0", "-map", "0:a:0", "-c", "copy", rotated]);
     for (const time of [0, .216, .234, .435, 2.13]) {
       expect(await extractFrame(rotated, time, { width: 160, indexedMp4: true })).toEqual(await extractFrame(rotated, time, { width: 160 }));
@@ -110,7 +110,7 @@ it("seeks AVC and AAC from MP4 indices with the same pixels, timestamps and samp
     expect(rerender.args).not.toContain("-nofind_stream_info");
     const variable = join(dir, "variable.mp4");
     await runCapture(ffmpeg, ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=1",
-      "-vf", "select=not(eq(mod(n\\,3)\\,1))", "-fps_mode", "vfr", "-c:v", "libx264", "-threads", "1", variable]);
+      "-vf", "select=not(eq(mod(n\\,3)\\,1))", "-fps_mode", "vfr", "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", variable]);
     for (const input of [rotated, variable]) {
       const probed = await probeMedia(input);
       project.media[0] = { ...project.media[0]!, ...probeToAssetFields(probed), path: input, previewClock: undefined };
@@ -128,7 +128,7 @@ it("reads verified QuickTime AVC pictures by index without changing pixels, time
   const ffmpeg = resolveFfmpeg(), file = join(dir, "camera.mov"), fps = 24000 / 1001;
   try {
     await runCapture(ffmpeg, ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=24000/1001:d=2",
-      "-f", "lavfi", "-i", "sine=sample_rate=48000:d=2", "-c:v", "libx264", "-threads", "1", "-pix_fmt", "yuv422p10le", "-c:a", "pcm_s16be", file]);
+      "-f", "lavfi", "-i", "sine=sample_rate=48000:d=2", "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", "-pix_fmt", "yuv422p10le", "-c:a", "pcm_s16be", file]);
     const meta = await probeMedia(file), project = createProject("QuickTime", { width: 320, height: 180, fps });
     project.media.push({ id: "cam", path: file, name: "Camera", kind: "video", ...probeToAssetFields(meta),
       originalPlaybackType: 'video/quicktime; codecs="avc1,pcm_s16be"', previewClock: meta.previewClock });

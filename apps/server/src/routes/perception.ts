@@ -26,6 +26,7 @@ import { screenMotion } from "../services/screenMotion.js";
 import { screenText } from "../services/screenText.js";
 import { stillText } from "../services/stillText.js";
 import { listenFor, watchFor } from "../services/listening.js";
+import { independentReview } from "../services/watchReviewCheck.js";
 import { handOff } from "../services/taskModels.js";
 import { askAreas, editShowAreas, showArea, type ShowAreaEdit } from "../services/showArea.js";
 import { requestAttempt, requireActiveAttempt } from "../services/taskAttempt.js";
@@ -306,6 +307,18 @@ export function perceptionRoutes(ctx: Ctx) {
     const wait = Math.max(0, Math.min(240, optionalNumberParam(c.req.query("wait"), "wait") ?? 60)) * 1000;
     const signal = AbortSignal.any([c.req.raw.signal, ctx.shutdown]);
     return c.json(await watchFor(ctx, taskId, { ...(mediaId && { mediaId }), ...(version && { version }), from, to, ...(slow !== undefined && { slow }), question }, wait, again === true, signal));
+  });
+
+  const ReviewRequest = z.union([
+    z.object({ taskId: z.string().min(1), version: z.string().min(1), question: z.string().trim().min(1).max(8000) }).strict(),
+    z.object({ taskId: z.string().min(1), reviewId: z.string().min(1) }).strict(),
+  ]);
+  r.post("/projects/:projectId/independent-review", async c => {
+    const ask = await jsonBody(c, ReviewRequest);
+    const task = requireActiveAttempt(ctx, requestAttempt(c.req.raw), c.req.param("projectId"), ask.taskId);
+    if (!task) throw badRequest("invalid_review_request", "Choose an active edit.");
+    const wait = Math.max(0, Math.min(120, optionalNumberParam(c.req.query("wait"), "wait") ?? 60)) * 1000;
+    return c.json(await independentReview(ctx, task, ask, wait, AbortSignal.any([c.req.raw.signal, ctx.shutdown])));
   });
 
   // Hand one kind of work to the model the editor chose for it in Task models, and wait up to `wait` seconds (default

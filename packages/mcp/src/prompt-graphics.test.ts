@@ -147,5 +147,5 @@ it("leaves how graphics look to the skills and style, in every prompt Scarlet wr
     buildSystemPrompt({ project: "", skills: [], handOff: { name: "Motion graphics", request: "Add visuals" } }),
   ];
   for (const prompt of prompts) expect(prompt).not.toMatch(looks);
-  expect(prompts[0]).toContain("The editor’s skills and style decide what goes on the graphic, how it looks and how long it stays.");
+  expect(prompts[0]).toContain("Use the editor’s skills and style for taste.");
 });

@@ -42,14 +42,9 @@ describe("a save that lands after another request's", () => {
   }
 
   it.each(["voiceCleanup", "highpass", "lowpass"])("keeps a colour look and a %s on the same clips", sound => {
-    const merged = merge([patch("a", { effects: [effect("color")] })], [patch("a", { effects: [effect(sound)] })]);
-    expect(clips(merged, "v1")?.[0]).toMatchObject({ effects: [{ type: "color" }, { type: sound }] });
-  });
-
-  it.each(["highpass", "lowpass"])("keeps a colour look and a %s filter on the same clips", filter => {
-    const both = [{ type: "color" }, { type: filter }];
-    expect(clips(merge([patch("a", { effects: [effect("color")] })], [patch("a", { effects: [effect(filter)] })]), "v1")?.[0]).toMatchObject({ effects: both });
-    expect(clips(merge([patch("a", { effects: [effect(filter)] })], [patch("a", { effects: [effect("color")] })]), "v1")?.[0]).toMatchObject({ effects: both });
+    const both = [{ type: "color" }, { type: sound }];
+    expect(clips(merge([patch("a", { effects: [effect("color")] })], [patch("a", { effects: [effect(sound)] })]), "v1")?.[0]).toMatchObject({ effects: both });
+    expect(clips(merge([patch("a", { effects: [effect(sound)] })], [patch("a", { effects: [effect("color")] })]), "v1")?.[0]).toMatchObject({ effects: both });
   });
 
   it("gives a new track its own id when both requests named theirs the same", () => {

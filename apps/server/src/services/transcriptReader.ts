@@ -10,7 +10,7 @@ import { savedVoiceLabels } from "./transcriptSources.js";
 class TranscriptDocument {
   private source: Transcript;
   private validated = false;
-  private full?: { roles: DialogueVoiceRoles | undefined; transcript: Transcript };
+  private full?: { roles: DialogueVoiceRoles; transcript: Transcript };
   readonly bytes: number;
 
   constructor(json: string) {
@@ -25,7 +25,8 @@ class TranscriptDocument {
         this.source = Transcript.parse(this.source);
         this.validated = true;
       }
-      if (!this.full || this.full.roles?.me !== roles?.me || this.full.roles?.other !== roles?.other) {
+      if (!roles) return this.source;
+      if (!this.full || this.full.roles.me !== roles.me || this.full.roles.other !== roles.other) {
         this.full = { roles, transcript: savedVoiceLabels(this.source, roles) };
       }
       return this.full.transcript;
@@ -60,20 +61,31 @@ export function linkedTranscriptId(ctx: Ctx, projectId: string, mediaId: string,
     .get(mediaId, projectId) as { id: string } | undefined)?.id;
 }
 
-/** The transcript a recording reads: the linked one, else its latest. */
+/**
+ * The transcript a recording reads: the linked one, else its latest.
+ * Shares the engine's cached, read-only document; callers must not mutate it.
+ */
 export function linkedTranscript(ctx: Ctx, projectId: string, mediaId: string, transcriptId?: string): Transcript | undefined {
-  const id = linkedTranscriptId(ctx, projectId, mediaId, transcriptId);
-  return id ? ctx.repos.transcripts.get(id) ?? undefined : undefined;
+  return transcriptReader(ctx).read({ id: mediaId, projectId, transcriptId }, null, null, false) ?? undefined;
 }
 
+const readers = new WeakMap<Ctx, ReturnType<typeof createTranscriptReader>>();
+
+/** One revision-checked transcript cache per engine, shared across routes and services. */
 export function transcriptReader(ctx: Ctx) {
+  let reader = readers.get(ctx);
+  if (!reader) readers.set(ctx, reader = createTranscriptReader(ctx));
+  return reader;
+}
+
+function createTranscriptReader(ctx: Ctx) {
   const documents = new Map<string, { id: string; revision: string | null; doc: TranscriptDocument }>();
   let bytes = 0;
   // Room for two transcripts of a three-hour recording, as estimated below: each is read whole on every page of a pass.
   const budget = 96 * 1024 * 1024;
   const searches = new WeakMap<Transcript, { words: ReturnType<typeof flattenWords>; find: ReturnType<typeof indexTranscriptWords>; snapshotId?: string }>();
   return {
-    read(media: MediaWithStatus & { projectId: string }, from: number | null, to: number | null, omitWords: boolean) {
+    read(media: Pick<MediaWithStatus, "id" | "transcriptId" | "voiceRoles"> & { projectId: string }, from: number | null, to: number | null, omitWords: boolean) {
       const cached = documents.get(media.id), named = namedTranscriptId(ctx, media.id, media.transcriptId);
       // Test the cache and fetch any replacement in the same SQLite snapshot. On a hit, even a
       // multi-megabyte transcript transfers only its id and revision. Peer writes and rollbacks

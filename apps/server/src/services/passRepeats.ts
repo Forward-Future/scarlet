@@ -1,10 +1,11 @@
-import { CLOSING_LEFTOVERS_MOST, isHandOff, taskDialogueOperation, RepeatAuditRequest, type ClosingLeftover, type JoinFragment, type JoinHearing, type PictureCheckFinding,
-  type HeardSlip, type QuietDialogue, type ReadBackJoin, type RepeatEvidence, type ShortPiece, type SilenceLeft, type Task } from "@scarlet/shared";
-import { makeTimeMap, mergeRanges, timelineDuration, TimeRange, type Change } from "@scarlet/timeline";
+import { CLOSING_LEFTOVERS_MOST, REPEAT_AUDIT_LISTS, isHandOff, taskDialogueOperation, RepeatAuditRequest, type ClosingLeftover, type JoinFragment, type JoinHearing, type PictureCheckFinding,
+  type HeardSlip, type QuietDialogue, type ReadBackJoin, type RepeatAuditList, type RepeatEvidence, type ShortPiece, type SilenceLeft, type Task, type WsEvent } from "@scarlet/shared";
+import { makeTimeMap, mergeRanges, timelineDuration, TimeRange, type Change, type Timeline, type TimeMap } from "@scarlet/timeline";
 import type { z } from "zod/v3";
 import { now } from "../db.js";
 import type { Ctx } from "../context.js";
 import { badRequest, conflict } from "../errors.js";
+import { sharedVersions } from "../repo/versions.js";
 import { unreadPlaybackReason } from "./editReadBack.js";
 import { auditDialogueAudio } from "./dialogueRepeatAudit.js";
 import { heardSlips, slipHeard } from "./heardSlips.js";
@@ -40,6 +41,7 @@ const PICTURE_SAID: Record<PictureCheckFinding["kind"], string> = {
   smallText: "Text is too small to read",
   blankScreen: "A blank or loading screen shows",
   playerControls: "A video player's controls show",
+  graphicProblems: "A graphic may be hard to read",
 };
 
 /**
@@ -58,12 +60,7 @@ const QUOTE = 90;
 const quoted = (text: string) => `“${text.length > QUOTE ? `${text.slice(0, QUOTE - 1).trimEnd()}…` : text}”`;
 const at3 = (n: number) => +Math.max(0, n).toFixed(3);
 
-/**
- * What the closing check found that the pass neither changed nor kept, each where it plays and said in a line, kept with
- * the request for final review (`repeatAudit.left`), and the slips it kept without hearing them, marked `kept`. The
- * editor's check-in setting governs what to flag if the review leaves any of the first unresolved. A pass that finished with 17 of them unsaid left every one in the video
- * (2026-12-05).
- */
+/** Measurements left on the request as evidence for the editing model and any reviewer it asks. */
 export function leftovers(found: {
   repeats: Array<Pick<RepeatEvidence, "id" | "phrase" | "first" | "second">>;
   silences: Array<Pick<SilenceLeft, "id" | "start" | "end" | "seconds">>;
@@ -117,12 +114,34 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
   // findings this playback doesn't have.
   if (request.pictures && request.pictures.version !== tl.version) throw conflict("cut_changed", "Read the current edit and check its audio again.");
   const pictureFindings = request.pictures?.findings ?? [];
-  const stopped = AbortSignal.any([signal, ctx.projectSignal(projectId)]);
-  // The listening goes on beside the check's own readings: together they take as long as the slower.
-  const [check, written] = await ctx.track(Promise.all([
-    auditDialogueAudio(ctx, project, tl, task, stopped, request.silencesFrom, request.piecesUnder),
-    heardSlips(ctx, task, project, tl, request.hearSeconds, stopped),
-  ]), projectId);
+  const moved = new AbortController();
+  const branch = task.context.branch;
+  const changed = (event: WsEvent) => {
+    if (event.type !== "project.updated" && event.type !== "branches.updated") return;
+    if (event.projectId !== projectId) return;
+    try {
+      if (resolveBranchHeader(ctx, projectId, branch).head !== request.version) moved.abort();
+    } catch {
+      moved.abort();
+    }
+  };
+  ctx.bus.on("ws", changed);
+  let check: Awaited<ReturnType<typeof auditDialogueAudio>>;
+  let written: Awaited<ReturnType<typeof heardSlips>>;
+  try {
+    current();
+    const stopped = AbortSignal.any([signal, ctx.projectSignal(projectId), moved.signal]);
+    // The listening goes on beside the check's own readings: together they take as long as the slower.
+    [check, written] = await ctx.track(Promise.all([
+      auditDialogueAudio(ctx, project, tl, task, stopped, request.silencesFrom, request.piecesUnder),
+      heardSlips(ctx, task, project, tl, request.includeListening && !request.offset ? request.hearSeconds ?? 0 : undefined, stopped),
+    ]), projectId);
+  } catch (err) {
+    if (moved.signal.aborted) current();
+    throw err;
+  } finally {
+    ctx.bus.off("ws", changed);
+  }
   return ctx.db.transaction(() => {
     const owner = current();
     const root = runRoot(owner);
@@ -146,11 +165,34 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
      * or ask for any of them, so all three went to the editor, though each played clean by ear (2026-11-28).
      */
     const unrecommended: { changeId: string; index: number; summary?: string; held?: true; start?: number; end?: number }[] = [];
+    const readShared = sharedVersions(ctx.repos.versions, projectId);
+    const versions = new Map<string, Timeline>([[tl.version, tl]]);
+    let sharedHead: Timeline | undefined;
+    const versionOf = (version: string): Timeline | undefined => {
+      const cached = versions.get(version);
+      if (cached) return cached;
+      const found = readShared(version);
+      // Skip caching misses so a first-cut original stored by prepareCutReview mid-call stays visible.
+      if (found) versions.set(version, found);
+      return found;
+    };
+    const timeMaps = new Map<string, TimeMap>();
+    const timeMapOf = (version: string): TimeMap | undefined => {
+      const cached = timeMaps.get(version);
+      if (cached) return cached;
+      const earlier = versionOf(version);
+      if (!earlier) return undefined;
+      // Share the head timeline once so sourceTimeMap reuses its cached footage index across earlier versions.
+      sharedHead ??= readShared(tl.version) ?? tl;
+      const map = makeTimeMap(earlier, sharedHead, project.settings.fps);
+      timeMaps.set(version, map);
+      return map;
+    };
     const mapRanges = (version: string, ranges: TimeRange[], into: TimeRange[]) => {
       if (version === tl.version) { into.push(...ranges); return; }
-      const earlier = ctx.repos.versions.get(projectId, version);
-      if (!earlier) return;
-      const map = makeTimeMap(earlier.timeline, tl, project.settings.fps);
+      if (!ranges.length) return;
+      const map = timeMapOf(version);
+      if (!map) return;
       for (const r of ranges) {
         const start = map(r.start, "right"), end = map(r.end, "left");
         if (start !== null && end !== null && end > start) into.push({ start, end });
@@ -175,7 +217,7 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
     // The proposal lives on the picture frame grid. Its first or last speech frame can straddle that grid.
     const frame = 1 / project.settings.fps;
     // A pending ripple already covers this hearing. It belongs to the pass's review.
-    const changes = ctx.repos.changes.select(`project_id = ? AND (json_extract(json,'$.taskId') IN (SELECT value FROM json_each(?)) OR json_extract(json,'$.threadId') = ?)
+    const changes = ctx.repos.changes.shared(`project_id = ? AND (json_extract(json,'$.taskId') IN (SELECT value FROM json_each(?)) OR json_extract(json,'$.threadId') = ?)
       AND (state = 'ready' OR json_array_length(json_extract(json,'$.restoredCuts')) > 0)`, [projectId, ids, owner.context.threadId ?? root]);
     for (const change of changes) {
       if (change.state === "ready") {
@@ -202,7 +244,13 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
         }
       } else if (change.restoredCuts?.length) {
         const { review } = prepareCutReview(ctx, change);
-        if (review) mapRanges(review.original.version, change.restoredCuts.flatMap(i => review.cuts[i]?.removed ?? []), protectedRanges);
+        if (review) {
+          // A first-cut original stored inside this transaction (or any version outside the validated cache) isn't in sharedVersions yet.
+          if (!versions.has(review.original.version) && !ctx.repos.versions.cachedSize(projectId, review.original.version)) {
+            versions.set(review.original.version, review.original);
+          }
+          mapRanges(review.original.version, change.restoredCuts.flatMap(i => review.cuts[i]?.removed ?? []), protectedRanges);
+        }
       }
     }
     // A slip goes by where its word is. Written into the transcript since, the word is a little off where it was heard to
@@ -213,9 +261,13 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
         s.source.start < was.source.end + 0.05 && s.source.end > was.source.start - 0.05);
       if (now) kept.add(now.id);
     }
+    // A check that didn't ask for the pictures says nothing of the ones an earlier check left open on this version: they
+    // stay on the receipt, the one a final review reads, and can still be kept (2026-12-25).
+    const last = owner.repeatAudit;
+    const picturesOpen = !request.pictures && last?.version === tl.version ? (last.left ?? []).filter(l => l.kind === "picture") : [];
     // One kept on an earlier version of this pass stays kept. A run that sent all its reasons again after a save was
     // refused over one the save had settled, and not told which (2026-12-16).
-    const found = new Set([check.repeats, check.silences, check.fragments, check.shortPieces, check.quietPhrases, check.readBack, written.slips, pictureFindings].flatMap(list => list.map(f => f.id)));
+    const found = new Set([check.repeats, check.silences, check.fragments, check.shortPieces, check.quietPhrases, check.readBack, written.slips, pictureFindings, picturesOpen].flatMap(list => list.map(f => f.id)));
     const unknown = request.keep.filter(k => !found.has(k.id) && !kept.has(k.id));
     if (unknown.length)
       throw badRequest("unknown_repeat", `A kept id must match a repeat, a silence, a short piece, a quiet phrase, a divided sentence, a join read back, a slip or a picture found on this version. Leave out ${unknown.map(k => k.id).join(", ")}.`);
@@ -266,13 +318,11 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
     // One the pass kept by reading: the transcript joins a false start to the line said after it, so its words can't
     // show the break. “All— the major AI labs” was kept as “natural delivery of ‘All the major AI labs’” that way, the
     // one of six slips nobody had listened to (2026-12-15). It stays kept. The pass is told, and the final review is shown it.
-    const versionOf = (v: string) => v === tl.version ? tl : ctx.repos.versions.get(projectId, v)?.timeline;
     const keptUnheard = request.listenSeconds ? written.slips.filter(s => kept.has(s.id) && !slipHeard(project, s, heardByAny, versionOf)) : [];
     const keptUnheardNow = keptUnheard.filter(s => request.keep.some(k => k.id === s.id));
     const readBackUnread = unreadPlaybackReason(check.unreadPlayback.filter(join => plays(join.at)));
     const unavailable = check.unavailable.map(u => `Couldn’t check ${u.mediaId}: ${u.reason}`);
     if (readBackUnread) unavailable.push(`Scarlet couldn’t check playback at every join. ${readBackUnread}`);
-    const last = owner.repeatAudit;
     const openFlags = openFlagsOf(ctx, projectId, owner);
     // A picture finding is settled once the pass keeps it with its reason, or changes the picture there.
     const pictures = pictureFindings.filter(p => !kept.has(p.id));
@@ -287,31 +337,36 @@ export async function readPassRepeats(ctx: Ctx, task: Task, request: z.output<ty
     const notHeard = wasHeard && notHeardAt.length
       ? { joins: notHeardAt.length, heard: check.played.length - notHeardAt.length, listen: listenWindows(notHeardAt, request.listenSeconds!, timelineDuration(tl)).slice(0, 12) }
       : undefined;
-    const left = leftovers({ repeats, silences, shortPieces, quietPhrases, fragments, readBack, slips: [...slips, ...keptUnheard.map(s => ({ ...s, kept: true as const }))], pictures, joins });
+    const stillOpen = picturesOpen.filter(p => !kept.has(p.id));
+    const read = leftovers({ repeats, silences, shortPieces, quietPhrases, fragments, readBack, slips: [...slips, ...keptUnheard.map(s => ({ ...s, kept: true as const }))], pictures, joins });
+    const left = stillOpen.length ? [...read, ...stillOpen].sort((a, b) => a.start - b.start).slice(0, CLOSING_LEFTOVERS_MOST) : read;
     const noFindings = !check.repeats.length && !check.silences.length && !check.shortPieces.length && !check.quietPhrases.length && !check.fragments.length && !check.readBack.length && !written.slips.length && !joins.length && !unheardJoins.length && !unavailable.length &&
-      !pictureFindings.length;
+      !pictureFindings.length && !picturesOpen.length;
     // The receipt: what this reading left on the version it read, recorded with the request for the editor's window and
     // the evals. It holds nothing open: a pass that says it is done is done (2026-11-21). What an earlier engine noted of
     // sending the pass back for a closing check goes on as it was; the window names such a check while it runs.
-    saveTask(ctx, { ...owner, state: "running", repeatAudit: { version: tl.version, checkedAt: now(), remaining, unavailable, noFindings, returns: last?.returns ?? 0,
+    saveTask(ctx, { ...owner, state: "running", repeatAudit: { version: tl.version, checkedAt: now(), remaining: remaining + stillOpen.length, unavailable, noFindings, returns: last?.returns ?? 0,
       ...(left.length && { left }), ...(wasHeard && { notHeard: notHeardAt.length }),
       ...(last?.totalReturns !== undefined && { totalReturns: last.totalReturns }), ...(last?.queuedAt && { queuedAt: last.queuedAt }) } });
+    const lengths: Record<RepeatAuditList, number> = {
+      shortPieces: shortPieces.length, repeats: repeats.length, silences: silences.length, quietPhrases: quietPhrases.length,
+      fragments: fragments.length, readBack: readBack.length, slips: slips.length, pictures: pictures.length,
+      joins: joins.length, unrecommended: unrecommended.length, openFlags: openFlags.length,
+    };
+    const nonEmpty = REPEAT_AUDIT_LISTS.flatMap(name => lengths[name] ? [[name, lengths[name]] as const] : []);
+    const counts = nonEmpty.length ? Object.fromEntries(nonEmpty) as Partial<Record<RepeatAuditList, number>> : undefined;
+    const only = request.only;
+    const start = request.offset, end = start + 25;
+    const page = <T>(name: RepeatAuditList, list: T[]) => (!only || only === name) && start < list.length ? list.slice(start, end) : undefined;
+    const more = (only ? [only] : REPEAT_AUDIT_LISTS).some(name => lengths[name] > end);
+    const overview = !start && !only;
     return { version: tl.version, ...(named !== tl.version && { readInsteadOf: named }), heard: check.repeats.length, staged: staged.length, remaining,
-      // One offset pages the repeats, divided sentences, joins read back and picture findings together.
-      repeats: repeats.slice(request.offset, request.offset + 25),
-      ...(request.offset + 25 < Math.max(repeats.length, fragments.length, readBack.length, pictures.length, openFlags.length) && { nextOffset: request.offset + 25 }),
-      ...(silences.length && { silences: silences.slice(0, 25) }),
-      ...(shortPieces.length && { shortPieces: shortPieces.slice(0, 25) }),
-      ...(quietPhrases.length && { quietPhrases: quietPhrases.slice(0, 25) }),
-      ...(fragments.length && { fragments: fragments.slice(request.offset, request.offset + 25) }),
-      ...(readBack.length && request.offset < readBack.length && { readBack: readBack.slice(request.offset, request.offset + 25) }),
-      ...(readBackUnread && { readBackUnread }),
-      ...(slips.length && { slips: slips.slice(0, 25).map(({ end: _, token: _token, ...slip }) => slip) }), ...(written.unheard && { slipsUnheard: written.unheard }),
+      ...(counts && { counts }), ...(more && { nextOffset: end }), shortPieces: page("shortPieces", shortPieces), repeats: page("repeats", repeats) ?? [], silences: page("silences", silences),
+      quietPhrases: page("quietPhrases", quietPhrases), fragments: page("fragments", fragments), readBack: page("readBack", readBack), pictures: page("pictures", pictures),
+      slips: page("slips", slips)?.map(({ end: _, token: _token, ...slip }) => slip), ...(written.unheard && { slipsUnheard: written.unheard }),
       ...(keptUnheardNow.length && { keptUnheard: keptUnheardNow.map(({ id, at, heard }) => ({ id, at, heard })) }),
-      ...(pictures.length && request.offset < pictures.length && { pictures: pictures.slice(request.offset, request.offset + 25) }),
-      ...(check.unavailable.length && { unavailable: check.unavailable }),
-      ...(check.joins.length && { joins }), ...(unheardJoins.length && { unheardJoins }), ...(notHeard && { notHeard }),
-      ...(unrecommended.length && { unrecommended: unrecommended.slice(0, 25) }),
-      ...(request.offset < openFlags.length && { openFlags: openFlags.slice(request.offset, request.offset + 25) }) };
+      joins: page("joins", joins), unrecommended: page("unrecommended", unrecommended), openFlags: page("openFlags", openFlags),
+      ...(readBackUnread && { readBackUnread }), ...(check.unavailable.length && { unavailable: check.unavailable }),
+      ...(overview && unheardJoins.length && { unheardJoins }), ...(overview && notHeard && { notHeard }) };
   }, "immediate")();
 }

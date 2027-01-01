@@ -8,7 +8,7 @@ import { skillLead } from "./taskModels.js";
 import { assertSelectedModelsAvailable } from "./modelValidation.js";
 import { requireProjectLocalPauseTarget } from "./taskAttempt.js";
 import { ensureBranchHead } from "./branches.js";
-import { actorFor, agentName, logActivity, quote } from "./activity.js";
+import { actorFor, agentName, authorName, logActivity, quote } from "./activity.js";
 
 export interface CreateNoteInput {
   version?: string;
@@ -27,6 +27,7 @@ export interface CreateNoteInput {
   serviceTier?: string;
   changeId?: string;
   allowUnavailableHelpers?: boolean;
+  doubleCheck?: true;
 }
 
 /** Source notes belong to one file and are saved for the editor's later requests. */
@@ -61,6 +62,9 @@ export async function createNote(ctx: Ctx, user: User, projectId: string, input:
         allowUnavailableHelpers: input.allowUnavailableHelpers,
       });
     }
+    const author = caller
+      ? { type: "agent" as const, id: caller.agent, name: caller.agent, model: caller.model }
+      : actorFor(user);
     let note: Note = {
       id: newId("note"),
       projectId: project.id,
@@ -71,7 +75,7 @@ export async function createNote(ctx: Ctx, user: User, projectId: string, input:
       clipIds: input.clipIds ?? [],
       text,
       voiceTranscript: input.voiceTranscript,
-      author: actorFor(user),
+      author,
       assignedTo: target ? agentTarget(target.agent, target.model) : undefined,
       changeId: input.changeId,
       state: target ? "in_progress" : "open",
@@ -91,6 +95,7 @@ export async function createNote(ctx: Ctx, user: User, projectId: string, input:
         context: {
           ...(lead && original && { projectChoiceAtDispatch: original }),
           ...(input.allowUnavailableHelpers && { allowUnavailableHelpers: true }),
+          ...(input.doubleCheck && { doubleCheck: true }),
           branch: project.branch,
           branchId: project.branchId,
           skillIds: input.skillIds,
@@ -101,16 +106,16 @@ export async function createNote(ctx: Ctx, user: User, projectId: string, input:
           version: note.version,
           changeId: note.changeId,
         },
-        createdBy: actorFor(user),
+        createdBy: author,
       });
     }
     note = ctx.repos.notes.put(note);
     ctx.bus.publish({ type: "note.updated", projectId: note.projectId, note });
     logActivity(ctx, {
       projectId: note.projectId,
-      actor: actorFor(user),
+      actor: author,
       type: "note.added",
-      summary: `${user.name} ${input.voiceTranscript ? "said" : "noted"} at ${clock(note.time)}${note.mediaId ? ` in ${ctx.repos.projects.getMedia(note.mediaId)?.name ?? "a raw file"}` : ""}: ${quote(note.text, 120)}${task ? ` (sent to ${agentName(task.agent)})` : ""}`,
+      summary: `${authorName(author)} ${input.voiceTranscript ? "said" : "noted"} at ${clock(note.time)}${note.mediaId ? ` in ${ctx.repos.projects.getMedia(note.mediaId)?.name ?? "a raw file"}` : ""}: ${quote(note.text, 120)}${task ? ` (sent to ${agentName(task.agent)})` : ""}`,
       data: { noteId: note.id, taskId: task?.id, threadId: task?.context.threadId },
     });
     return { note, task };

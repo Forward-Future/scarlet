@@ -113,6 +113,7 @@ type Placed = {
   ask?: string;
   restated?: boolean;
   markerId?: string;
+  reviewMoment?: true;
   clipId?: string;
   placedClip?: PlacedClip;
 };
@@ -121,11 +122,11 @@ type MarkerFields = { time?: unknown; end?: unknown; text?: unknown; kind?: unkn
 const AUDIO_KEYS = new Set(["volume", "audioFadeIn", "audioFadeOut"]);
 type EffectFields = { type?: unknown; enabled?: unknown; params?: unknown };
 const cleansVoice = (effects: unknown) => Array.isArray(effects) && (effects as EffectFields[]).some(e => e?.type === "voiceCleanup" && e.enabled !== false);
-const FRAMING_KEYS = new Set(["transform", "keyframes", "mask"]);
+const FRAMING_KEYS = new Set(["transform", "keyframes", "mask", "sphericalCamera"]);
 const scaledUp = (scale: unknown) => typeof scale === "number" && scale > 1.001;
 /** Scaling the picture up is a zoom; moving, cropping, rotating, masking or shrinking it (an inset) is a reframe. */
 function framingFacet(patch: Record<string, unknown>, key: string): "zoom" | "reframe" {
-  if (key === "mask") return "reframe";
+  if (key === "mask" || key === "sphericalCamera") return "reframe";
   if (key === "transform") return scaledUp((patch.transform as { scale?: unknown } | undefined)?.scale) ? "zoom" : "reframe";
   const keyframes = Array.isArray(patch.keyframes) ? patch.keyframes as { transform?: { scale?: unknown } }[] : [];
   return keyframes.some(k => scaledUp(k.transform?.scale)) ? "zoom" : "reframe";
@@ -692,6 +693,7 @@ function opFacets(change: Change, { before, after, media }: Clocks, fallbackPlac
         const to = at !== undefined && rawEnd !== undefined && rawEnd > time! ? Math.max(at, now(rawEnd)) : at;
         return [{ facet: "marker", range: at !== undefined ? { start: at, end: to! } : undefined,
           ...(markerId && { markerId }),
+          ...(kind === "agent" && { reviewMoment: true as const }),
           ...(kind === "todo" && text?.trim() && { ask: text.trim(), restated: typeof patch?.text === "string" }) }];
       }
       case "removeMarker":
@@ -704,7 +706,7 @@ function opFacets(change: Change, { before, after, media }: Clocks, fallbackPlac
 
 type MediaClip = Extract<Clip, { kind: "media" }>;
 
-const sameJson = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+const sameJson = (a: unknown, b: unknown) => equal(a ?? null, b ?? null);
 
 function normTransform(t: MediaClip["transform"] | undefined) {
   return {
@@ -815,14 +817,15 @@ function wholeSaveFacets(before: Timeline, after: Timeline, media: Clocks["media
           const trChanged = !sameJson(afterTr, beforeTr);
           const kfsChanged = !sameJson(clip.keyframes ?? [], match.keyframes ?? []);
           const maskChanged = !sameJson(clip.mask ?? null, match.mask ?? null);
+          const cameraChanged = !sameJson(clip.sphericalCamera, match.sphericalCamera);
           const nonFramingChanged = clip.mediaId !== match.mediaId
             || (clip.opacity ?? 1) !== (match.opacity ?? 1)
             || (clip.blendMode ?? "normal") !== (match.blendMode ?? "normal")
             || !sameJson(clip.effects ?? [], match.effects ?? []);
-          if (!nonFramingChanged && !trChanged && !kfsChanged && !maskChanged) continue;
+          if (!nonFramingChanged && !trChanged && !kfsChanged && !maskChanged && !cameraChanged) continue;
           const over = laid(clip);
           const isBrollStill = over === "broll" && mediaById.get(clip.mediaId)?.kind === "image";
-          if (!nonFramingChanged && over !== "graphic" && !(isBrollStill && kfsChanged && !trChanged && !maskChanged)) {
+          if (!nonFramingChanged && over !== "graphic" && !(isBrollStill && kfsChanged && !trChanged && !maskChanged && !cameraChanged)) {
             const kfZoom = kfsChanged && (clip.keyframes ?? []).some(k => scaledUp(k.transform?.scale));
             const trZoom = trChanged && scaledUp(afterTr.scale) && Math.abs(afterTr.scale - beforeTr.scale) > 0.001;
             placed.push({ facet: kfZoom || trZoom ? "zoom" : "reframe", range: span, clipId: clip.id });
@@ -840,7 +843,8 @@ function wholeSaveFacets(before: Timeline, after: Timeline, media: Clocks["media
         const trChanged = !sameJson(afterTr, beforeTr);
         const kfsChanged = !sameJson(clip.keyframes ?? [], match?.keyframes ?? []);
         const maskChanged = !sameJson(clip.mask ?? null, match?.mask ?? null);
-        if (trChanged || kfsChanged || maskChanged) {
+        const cameraChanged = !sameJson(clip.sphericalCamera, match?.sphericalCamera);
+        if (trChanged || kfsChanged || maskChanged || cameraChanged) {
           const kfZoom = kfsChanged && (clip.keyframes ?? []).some(k => scaledUp(k.transform?.scale));
           const trZoom = trChanged && scaledUp(afterTr.scale) && Math.abs(afterTr.scale - beforeTr.scale) > 0.001;
           placed.push({ facet: kfZoom || trZoom ? "zoom" : "reframe", range: span, clipId: clip.id });
@@ -976,11 +980,13 @@ export function classifyEdits(change: Change, ranges: TimeRange[], clocks: Clock
   kinds: EditKind[]; markers: boolean[]; asks: (string | undefined)[]; restated: boolean[];
   /** The edit has no step of its own and none the change couldn't place: Scarlet named it and changed nothing there. */
   nothing: boolean[];
+  reviewMoments?: Set<number>;
   framing?: Map<number, FramingChange[]>;
   /** The edits with a step of their own besides placing the main picture or leaving a marker. */
   acted?: Set<number>;
 } {
   const found = placeEdits(change, ranges, clocks, rippleJoins);
+  const reviewMoments = new Set(found.flatMap(({ verdict, here }, i) => verdict === "marker" && here.every(f => f.reviewMoment) ? [i] : []));
   const acted = new Set(found.flatMap(({ here }, spot) => here.some(({ facet }) => facet !== "picture" && facet !== "marker") ? [spot] : []));
   const framing = new Map<number, FramingChange[]>();
   if (clocks.before && clocks.after && found.some(f => f.verdict === "zoom" || f.verdict === "reframe")) {
@@ -992,7 +998,8 @@ export function classifyEdits(change: Change, ranges: TimeRange[], clocks: Clock
         const prior = before(id)?.clip, clip = after(id)?.clip;
         // Animated framing and masks can survive as separate parts of the edit.
         if (prior?.kind !== "media" || clip?.kind !== "media" || clip.mediaId !== prior.mediaId
-            || !equal(prior.keyframes, clip.keyframes) || !equal(prior.mask, clip.mask)) return;
+            || !equal(prior.keyframes, clip.keyframes) || !equal(prior.mask, clip.mask)
+            || !equal(prior.sphericalCamera, clip.sphericalCamera)) return;
         const was = normTransform(prior.transform), made = normTransform(clip.transform);
         const fields = (Object.keys(made) as (keyof typeof made)[]).filter(key => !equal(was[key], made[key]));
         if (fields.length) changes.push({ clip, fields });
@@ -1016,6 +1023,7 @@ export function classifyEdits(change: Change, ranges: TimeRange[], clocks: Clock
     nothing: found.map(f => !!f.nothing),
     ...(framing.size && { framing }),
     ...(acted.size && { acted }),
+    ...(reviewMoments.size && { reviewMoments }),
   };
 }
 
@@ -1074,10 +1082,10 @@ function placeEdits(change: Change, ranges: TimeRange[], clocks: Clocks = {},
     }
     return { verdict: decide(here.map(f => f.facet), clocks, all), here };
   };
-  // An all-To-do save names one row per marker in operation order. Matching by time alone
+  // A save of to-dos or requested moments names one row per marker in operation order. Matching by time alone
   // would give two rows at the same instant both instructions and both marker IDs.
   if (ranges.length > 1 && change.ops?.length === ranges.length && facets.length === ranges.length &&
-    facets.every((f, i) => change.ops![i]?.op === "addMarker" && f.facet === "marker" && f.markerId && f.ask &&
+    facets.every((f, i) => change.ops![i]?.op === "addMarker" && f.facet === "marker" && f.markerId && (f.ask || f.reviewMoment) &&
       f.range?.start === ranges[i]!.start && f.range.end === ranges[i]!.end)) {
     return facets.map(f => verdict([f]));
   }
@@ -1140,19 +1148,6 @@ function placeEdits(change: Change, ranges: TimeRange[], clocks: Clocks = {},
     });
   }
   return found;
-}
-
-/** Marker IDs added, updated, or removed by a change's ops. */
-export function touchedMarkerIds(change: Change): string[] {
-  const ids = new Set<string>();
-  for (const op of (change.ops ?? []) as Op[]) {
-    if (op.op === "addMarker" && op.marker && typeof op.marker === "object" && typeof (op.marker as { id?: unknown }).id === "string") {
-      ids.add((op.marker as { id: string }).id);
-    } else if ((op.op === "updateMarker" || op.op === "removeMarker") && typeof op.markerId === "string") {
-      ids.add(op.markerId);
-    }
-  }
-  return [...ids];
 }
 
 /** Whether the video had moved by the time a save went in. Its steps are timed on the version it was made on. */

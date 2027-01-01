@@ -1,9 +1,10 @@
 import { skillNavigation } from "./settingsEditorNavigation";
+import { EditorLoadState } from "./SettingsEditorShell";
 import { trackSave } from "../lib/pendingSaves";
 import { clearSentDraft, useMessageDraft } from "../lib/localChoice";
 import { WindowActions } from "../components/shell/WorkspaceNavigation";
 import { PreferenceSelect } from "../components/ui/PreferenceSelect";
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useBlocker, useNavigate, useParams } from "react-router-dom";
 import { conflictPlace, expectedQuestionOf, ScarletApiError, skillSummary, textChanges, withOtherWording, type Skill, type SkillVersion, type Task } from "@scarlet/shared";
 import { AgentChip, useAgentAvailability } from "../components/agent/AgentChip";
@@ -14,14 +15,14 @@ import { clockTime, dayName, nameFieldWidth } from "../lib/format";
 import { useDeviceList } from "../lib/linkedDevices";
 import { isActiveTask } from "../lib/taskRun";
 import { diffLines } from "../lib/textDiff";
-import { useBeforeUnloadGuard, useEscapeToLeave } from "../lib/uiHooks";
+import { focusFromEscape, useBeforeUnloadGuard, useEscapeToLeave } from "../lib/uiHooks";
 import { useAuthStore } from "../stores/auth";
 import { composeSkill, slugify, splitFrontmatter, type SplitSkill } from "../lib/frontmatter";
 import { useSkillsStore } from "../stores/skills";
-import { ConfirmDialog, ErrorState, Icon, InlineError, Loading, Modal, Spinner, Toggle } from "../components/ui/primitives";
+import { ConfirmDialog, Icon, InlineError, Modal, Spinner, Toggle } from "../components/ui/primitives";
 import { SyncStatus } from "../components/ui/SyncStatus";
 import { Said } from "../components/review/RunBundle";
-import { SkillCommandInput } from "../components/agent/SkillCommandInput";
+import { SettingsPrompt } from "./SettingsPrompt";
 import { MarkedKeywords, SkillInstructions } from "../components/agent/SkillInstructions";
 import { normalizeSkillLines, revealSkillMatch, useSkillFind } from "../components/agent/SkillFind";
 import { draftSummary, pageOf, readDraft, readKept, writeDraft, type Draft, type SavedSkill } from "./skills/skillDrafts";
@@ -82,9 +83,8 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
   const setEdit = (task: Task) => setEdits(all => all.some(t => t.id === task.id) ? all.map(t => t.id === task.id ? task : t) : [...all, task]);
   const thread = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
-  const askId = useId();
   const messageKey = `scarlet.skillMessage.v1/${skillId ?? "new"}`;
-  const [ask, setAsk] = useMessageDraft(messageKey);
+  const [ask] = useMessageDraft(messageKey);
   const [sending, setSending] = useState(false);
   const [askErr, setAskErr] = useState<string | null>(null);
   const { effective, unavailableReason } = useAgentAvailability();
@@ -167,18 +167,9 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
   const saveButton = useRef<HTMLButtonElement>(null);
   const sendButton = useRef<HTMLButtonElement>(null);
   const typed = !!ask.trim();
-  // The outline is for a focus the key put there, and focus set by script isn't always :focus-visible: the button is
-  // marked until focus leaves it. A click on it shows no outline.
-  const land = (button: HTMLButtonElement | null) => {
-    if (!button) return;
-    button.dataset.escFocus = "";
-    button.addEventListener("blur", () => { delete button.dataset.escFocus; }, { once: true });
-    button.focus();
-    if (document.activeElement !== button) delete button.dataset.escFocus;
-  };
   useEscapeToLeave(() => {
-    if (unsaved) land(saveButton.current);
-    else if (typed) land(sendButton.current);
+    if (unsaved) focusFromEscape(saveButton.current);
+    else if (typed) focusFromEscape(sendButton.current);
     else navigate("/settings/skills");
   }, 'dialog[open], [role="menu"], [data-shortcut-overlay]');
 
@@ -456,14 +447,9 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
     {onReturnToEdit ? "← Back to edit" : "← Skills"}
   </button>;
   // A skill that can't be read, or is still being read, has the way back, and Retry reads it again without reloading the window.
-  if (!isNew && loadError) return <div className="flex-1 min-h-0 flex flex-col">
-    <div className="skill-editor-toolbar" data-tauri-drag-region={drag}>{back}</div>
-    <ErrorState title="Couldn’t load skill" body={loadError} onRetry={() => setLoadAttempt(n => n + 1)} />
-  </div>;
-  if (!isNew && !loaded) return <div className="flex-1 min-h-0 flex flex-col">
-    <div className="skill-editor-toolbar" data-tauri-drag-region={drag}>{back}</div>
-    <Loading label="Loading skill…" />
-  </div>;
+  if (!isNew && (loadError || !loaded)) {
+    return <EditorLoadState back={back} drag={drag} error={loadError} errorTitle="Couldn’t load skill" loadingLabel="Loading skill…" onRetry={() => setLoadAttempt(n => n + 1)} />;
+  }
 
   const mark = <T,>(set: (v: T) => void) => (v: T) => {
     set(v);
@@ -535,19 +521,10 @@ export function SkillEditorPage({ onReturnToEdit }: { onReturnToEdit?: () => voi
             <div className="composer-dock">
               <InlineError>{askErr}</InlineError>
               <div className="composer-input">
-                <div className="composer-box">
-                  <div className="composer-row">
-                    <SkillCommandInput inputRef={box} value={ask} skills={[]} plain id={askId} disabled={boxOff}
-                      ariaLabel={question ? "Answer Scarlet" : "Tell Scarlet what to change in this skill"}
-                      placeholder={question ? "Answer Scarlet…" : "Tell Scarlet what to change…"}
-                      onChange={text => { setAsk(text); setAskErr(null); }} onSubmit={() => void send()} />
-                    {sending && <Spinner className="size-3.5 shrink-0" />}
-                    {typed && <button ref={sendButton} type="button" className="btn-primary composer-send shrink-0" aria-label="Send" title="Send"
-                      disabled={sending || (working && !question)} onClick={() => void send()}>
-                      <Icon name="arrow" size={15} />
-                    </button>}
-                  </div>
-                </div>
+                <SettingsPrompt key={messageKey} draftKey={messageKey} inputRef={box} sendButton={sendButton}
+                  label="Tell Scarlet what to change in this skill" placeholder="Tell Scarlet what to change…"
+                  edit={edit} disabled={boxOff} busy={sending} canSend={typed}
+                  clearError={() => setAskErr(null)} onSend={send} />
               </div>
             </div>
           </aside>

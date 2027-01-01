@@ -1,6 +1,6 @@
 import { audibleMediaClips, motionAt, timelineWords, wordsByMidpoint } from "@scarlet/mcp";
 import { SCENE_SHEET_SECONDS, type PictureReview, type ReviewMove, cutAnchorOn, cutText, selectedRange, selectionPlacements, taskDialogueOperation, wellFormed, type Task } from "@scarlet/shared";
-import { clipEnd, clipRange, intervalCandidates, mergeRanges, sameJson, Transform, type Change, type MediaClip, type Project, type Timeline, TimelineOp, type TimeRange } from "@scarlet/timeline";
+import { clipEnd, clipRange, intervalCandidates, mergeRanges, sameJson, timelineDuration, Transform, type Change, type MediaClip, type Project, type Timeline, TimelineOp, type TimeRange } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import type { WatchReviewCheckContext } from "@scarlet/mcp/prompt";
 import { recordingSplices } from "./recordingSplices.js";
@@ -127,16 +127,9 @@ export function hasPictureReview(project: Project, head: Timeline, task: Task, c
   return !!supportingPictures(project, head, task, changes, baseCameraIds(project, head), read);
 }
 
-/** A marked pass can leave a whole passage on camera. The three-second handles around
- * individual inserts miss this part of the request, both at review and when routing repairs. */
-export function markedPictureScope(project: Project, head: Timeline, task: Task, changes: Change[],
-  read: (version: string) => Timeline | undefined, duration: number) {
-  if (!(task.context.markedRange ?? selectedRange(task.context))) return;
-  const ids = baseCameraIds(project, head);
-  const info = supportingPictures(project, head, task, changes, ids, read);
-  if (!info && !task.context.reviewRepair) return;
-  // Even a misplaced insert or a selection that no longer maps cannot grant a repair outside the mark.
-  return requested(head, task, read, [{ start: 0, end: duration }]);
+/** Project the editor’s selection onto the version being inspected, including dialogue-only edits. */
+export function reviewScope(head: Timeline, task: Task, read: (version: string) => Timeline | undefined) {
+  return requested(head, task, read, [{ start: 0, end: timelineDuration(head) }]);
 }
 
 function reviewWords(ctx: Ctx, project: Project, head: Timeline, range: TimeRange) {

@@ -206,41 +206,47 @@ export function layoutMarks(marks: TimelineDot[], from: number, span: number, wi
   // either end pushes crowded neighbours aside rather than letting the clamped pill land on top of the one beside it.
   // Near 0:00, leave a small margin clear of the playhead stem so a dot or pill at the start never sits on top of it.
   const startInset = 4;
+  const minLeft = (half: number) => Math.min(width - half, half + startInset);
+  const spread = (
+    xs: number[],
+    widths: readonly number[],
+    space: boolean,
+    keepInside: (i: number) => boolean,
+    capRightOnFinal = false,
+  ) => {
+    const forward = (capRight: boolean) => {
+      for (let i = 0; i < xs.length; i++) {
+        const half = widths[i]! / 2;
+        const left = minLeft(half);
+        if (keepInside(i) && xs[i]! < left) xs[i] = left;
+        if (i > 0 && space) {
+          const clear = widths[i - 1]! / 2 + half + MARK_GAP;
+          if (xs[i]! < xs[i - 1]! + clear) xs[i] = capRight ? Math.min(width - half, xs[i - 1]! + clear) : xs[i - 1]! + clear;
+        }
+      }
+    };
+    forward(false);
+    for (let i = xs.length - 1; i >= 0; i--) {
+      const half = widths[i]! / 2;
+      if (keepInside(i) && xs[i]! > width - half) xs[i] = width - half;
+      if (i < xs.length - 1 && space) {
+        const clear = half + widths[i + 1]! / 2 + MARK_GAP;
+        if (xs[i]! > xs[i + 1]! - clear) xs[i] = xs[i + 1]! - clear;
+      }
+    }
+    forward(capRightOnFinal);
+  };
   const placeRow = (row: ReturnType<typeof marker>[]) => {
     if (width <= 0) return row.map(({ layout }) => layout);
     const natural = row.map(({ layout }) => (mid(layout) - from) / span * width);
     const xs = row.map(({ layout }, i) => natural[i]! + (shift.get(layout) ?? 0));
-    const minLeft = (half: number) => Math.min(width - half, half + startInset);
     const keepInside = (i: number) => {
       const m = row[i]!.layout;
       const half = m.width / 2;
       return m.times.length > 1 || m.dots.length > 1 || shift.has(m) || xs[i] !== natural[i]
         || natural[i]! < minLeft(half) || natural[i]! > width - half;
     };
-    for (let i = 0; i < row.length; i++) {
-      const half = row[i]!.layout.width / 2;
-      if (keepInside(i) && xs[i]! < minLeft(half)) xs[i] = minLeft(half);
-      if (i > 0 && groupSpan >= span) {
-        const clear = row[i - 1]!.layout.width / 2 + half + MARK_GAP;
-        if (xs[i]! < xs[i - 1]! + clear) xs[i] = xs[i - 1]! + clear;
-      }
-    }
-    for (let i = row.length - 1; i >= 0; i--) {
-      const half = row[i]!.layout.width / 2;
-      if (keepInside(i) && xs[i]! > width - half) xs[i] = width - half;
-      if (i < row.length - 1 && groupSpan >= span) {
-        const clear = half + row[i + 1]!.layout.width / 2 + MARK_GAP;
-        if (xs[i]! > xs[i + 1]! - clear) xs[i] = xs[i + 1]! - clear;
-      }
-    }
-    for (let i = 0; i < row.length; i++) {
-      const half = row[i]!.layout.width / 2;
-      if (keepInside(i) && xs[i]! < minLeft(half)) xs[i] = minLeft(half);
-      if (i > 0 && groupSpan >= span) {
-        const clear = row[i - 1]!.layout.width / 2 + half + MARK_GAP;
-        if (xs[i]! < xs[i - 1]! + clear) xs[i] = xs[i - 1]! + clear;
-      }
-    }
+    spread(xs, row.map(({ layout }) => layout.width), groupSpan >= span, keepInside);
     return row.map(({ layout }, i) => ({ ...layout, at: xs[i]! / width * 100 }));
   };
   const placed = [...circles.values()].flatMap(placeRow).sort((a, b) => a.at - b.at);
@@ -287,32 +293,7 @@ export function layoutMarks(marks: TimelineDot[], from: number, span: number, wi
       placed.sort((x, y) => x.at - y.at);
     }
     const xs = placed.map(m => m.at / 100 * width);
-    for (let i = 0; i < placed.length; i++) {
-      const half = placed[i]!.width / 2;
-      const minX = Math.min(width - half, half + startInset);
-      if (xs[i]! < minX) xs[i] = minX;
-      if (i > 0) {
-        const clear = placed[i - 1]!.width / 2 + half + MARK_GAP;
-        if (xs[i]! < xs[i - 1]! + clear) xs[i] = xs[i - 1]! + clear;
-      }
-    }
-    for (let i = placed.length - 1; i >= 0; i--) {
-      const half = placed[i]!.width / 2;
-      if (xs[i]! > width - half) xs[i] = width - half;
-      if (i < placed.length - 1) {
-        const clear = half + placed[i + 1]!.width / 2 + MARK_GAP;
-        if (xs[i]! > xs[i + 1]! - clear) xs[i] = xs[i + 1]! - clear;
-      }
-    }
-    for (let i = 0; i < placed.length; i++) {
-      const half = placed[i]!.width / 2;
-      const minX = Math.min(width - half, half + startInset);
-      if (xs[i]! < minX) xs[i] = minX;
-      if (i > 0) {
-        const clear = placed[i - 1]!.width / 2 + half + MARK_GAP;
-        if (xs[i]! < xs[i - 1]! + clear) xs[i] = Math.min(width - half, xs[i - 1]! + clear);
-      }
-    }
+    spread(xs, placed.map(m => m.width), true, () => true, true);
     return placed.map((m, i) => ({ ...m, at: xs[i]! / width * 100 }));
   }
   return placed;

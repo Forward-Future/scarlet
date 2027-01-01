@@ -6,7 +6,7 @@ import { basename, dirname, extname, isAbsolute, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { fileInDirectory, heardAudio, heardAudioKey, isLinkedMedia, mediaFilePath, MissingFilterError, renameWithRetry, resolveMediaFileAsync } from "@scarlet/render";
 import { decodeImportFilename, importLinkFilename, type LibraryMediaFile, type User } from "@scarlet/shared";
-import { clock, hasInitialTimeline, newId, previewPixelHeight, ProjectSettings, videoFormat, type MediaAsset, type MediaKind, type Project } from "@scarlet/timeline";
+import { bestVideoFormat, clock, hasInitialTimeline, newId, previewPixelHeight, ProjectSettings, videoFormat, type MediaAsset, type MediaKind, type Project } from "@scarlet/timeline";
 import { engineIsAlive, type Ctx } from "../context.js";
 import { now } from "../db.js";
 import { readMissingColors } from "./mediaColor.js";
@@ -16,13 +16,15 @@ import { clip, humanDuration, logId } from "../logText.js";
 import type { ProbeResult } from "../render/adapter.js";
 import type { MediaWithStatus } from "../repo/projects.js";
 import { importTranscriptionPolicy } from "../transcribe/index.js";
-import { errorMessage, sameStamp } from "../util.js";
+import { errorMessage, mapPer, sameStamp } from "../util.js";
 import { actorFor, logActivity, quote } from "./activity.js";
 import { audioLane } from "./audioWork.js";
 import { hearsSameTrack, publishMediaSelection, remakeTrackPreview } from "./audioTrackChange.js";
 import { assertDiskSpace, IMPORT_RESERVE_BYTES } from "./diskSpace.js";
 import { editorFirst } from "./editorFirst.js";
 import { awaitingVideoFormat, chosenAt } from "./filesOnTheWay.js";
+import { reconsiderImports } from "./importedFootage.js";
+import { PROJECT_EDIT_KINDS } from "./tasks.js";
 import { fingerprintInTurn } from "./fingerprintQueue.js";
 import { downloadGoogleDrive, type ResolvedGoogleDriveFile } from "./googleDrive.js";
 import { downloadImport } from "./importUrl.js";
@@ -48,16 +50,7 @@ const URL_IMPORT_TIMEOUT_MS = 6 * 60 * 60 * 1000;
 const URL_IMPORT_RETRY_MS = [1_000, 3_000, 8_000];
 const URL_IMPORT_MAX_ATTEMPTS = URL_IMPORT_RETRY_MS.length + 1;
 
-const activeImports = new WeakMap<Ctx, Map<string, Promise<MediaWithStatus>>>();
-
-export function activeImportMap(ctx: Ctx): Map<string, Promise<MediaWithStatus>> {
-  let map = activeImports.get(ctx);
-  if (!map) {
-    map = new Map();
-    activeImports.set(ctx, map);
-  }
-  return map;
-}
+export const activeImportMap = mapPer<Ctx, string, Promise<MediaWithStatus>>();
 
 type DownloadRevision = { etag: string; total?: number };
 
@@ -542,6 +535,17 @@ export async function ingestMedia(
   const mediaDir = ctx.paths.media(project.id);
   let hash = source.type === "upload" || source.type === "path" ? source.hash : undefined;
   let onBytesRead: ((bytes: number) => void) | undefined;
+  const startChecking = (importId: string | undefined, total: number) => {
+    if (!importId || total <= 0) return;
+    let lastReport = -Infinity;
+    onBytesRead = (bytes) => {
+      const time = performance.now();
+      if (time - lastReport < 250 && bytes < total) return;
+      lastReport = time;
+      ctx.bus.publish({ type: "media.import.checking", projectId: project.id, importId, fraction: Math.min(1, bytes / total) });
+    };
+    onBytesRead(0);
+  };
   let linked = false;
   let linkedPath: string | undefined;
 
@@ -721,17 +725,7 @@ export async function ingestMedia(
       signal,
       remaining => assertDiskSpace(mediaDir, remaining + IMPORT_RESERVE_BYTES, "copy this recording", ctx.options.env),
     ));
-    const { importId } = source;
-    if (importId && size > 0) {
-      let lastReport = -Infinity;
-      onBytesRead = (bytes) => {
-        const time = performance.now();
-        if (time - lastReport < 250 && bytes < size) return;
-        lastReport = time;
-        ctx.bus.publish({ type: "media.import.checking", projectId: project.id, importId, fraction: Math.min(1, bytes / size) });
-      };
-      onBytesRead(0);
-    }
+    startChecking(source.importId, size);
   } else if (source.type === "path") {
     const info = await stat(source.path).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
@@ -768,17 +762,7 @@ export async function ingestMedia(
         log: line => ctx.log(`[ingest] file import ${tag}: ${line}`),
       }));
     }
-    const { importId } = source;
-    if (importId && info.size > 0) {
-      let lastReport = -Infinity;
-      onBytesRead = (bytes) => {
-        const time = performance.now();
-        if (time - lastReport < 250 && bytes < info.size) return;
-        lastReport = time;
-        ctx.bus.publish({ type: "media.import.checking", projectId: project.id, importId, fraction: Math.min(1, bytes / info.size) });
-      };
-      onBytesRead(0);
-    }
+    startChecking(source.importId, info.size);
   }
 
   const ext = safeExt(name);
@@ -856,6 +840,7 @@ export async function ingestMedia(
       hasAlpha: probe.hasAlpha,
       color: probe.color,
       still: probe.still,
+      ...(kind === "video" && probe.projection && { projection: probe.projection }),
       provenance: opts.by,
       source: opts.source,
       uploadedBy: opts.uploadedBy,
@@ -894,17 +879,32 @@ export async function ingestMedia(
       const saved = asset.importId && ctx.repos.projects.importedMedia(project.id, asset.importId);
       if (saved) return saved;
       const format = !opts.deferFormat && videoFormat(asset);
+      const activeEdit = ctx.repos.tasks.count(
+        `project_id = ? AND kind IN ${PROJECT_EDIT_KINDS} AND state IN ('claimed','running')`,
+        [project.id],
+      ) > 0;
       // Reading a new timeline can initialize its empty head before the first video has finished importing.
-      const match = format && !ctx.repos.projects.formatSet(project.id) && hasInitialTimeline(current) &&
-        !awaitingVideoFormat(ctx, project.id) &&
+      // Leave an auto-matched non-standard shape (such as a laptop screen recording dropped first) open to a
+      // standard published shape (16:9, 9:16, 1:1, 4:5) arriving before editing starts, while keeping the
+      // first standard shape fixed so adding e.g. 16:9 B-roll does not flip a 9:16 project.
+      const canMatch = !!format && hasInitialTimeline(current) && !awaitingVideoFormat(ctx, project.id);
+      const initialMatch = canMatch && !ctx.repos.projects.formatSet(project.id) &&
         JSON.stringify(current.settings) === JSON.stringify(ProjectSettings.parse({}));
+      const upgradeMatch = canMatch && !activeEdit && ctx.repos.projects.formatMatched(project.id) &&
+        current.settings.aspect === "custom" && format.aspect !== "custom";
       // Allocate the take number under this same write lock, even when two engines finish together.
       if (opts.versionedTake) asset.name = nextTakeName(ctx, project.id, asset.name);
       const media = ctx.repos.projects.putMedia(project.id, asset, "ingesting");
       recordMediaAdded(ctx, asset);
-      if (match) {
-        const updated = ctx.repos.projects.update(project.id, { settings: format });
-        ctx.bus.publish({ type: "project.updated", projectId: project.id, project: updated });
+      if (initialMatch || upgradeMatch) {
+        const nextFormat = upgradeMatch ? bestVideoFormat(ctx.repos.projects.listMedia(project.id)) : format;
+        if (nextFormat) {
+          const keepOpen = !activeEdit && nextFormat.aspect === "custom";
+          const updated = ctx.repos.projects.update(project.id, { settings: nextFormat }, keepOpen);
+          if (JSON.stringify(updated.settings) !== JSON.stringify(current.settings)) {
+            ctx.bus.publish({ type: "project.updated", projectId: project.id, project: updated });
+          }
+        }
       }
       return media;
     }, "immediate")();
@@ -1046,6 +1046,10 @@ export async function relinkMedia(
       }
       throw conflict("media_relinked", "The file’s location changed while Scarlet was checking it. Open Media to see its current location.");
     }
+    const projection = probe.projection ?? (hash && hash === current.hash ? current.projection : undefined);
+    if (current.projection && projection !== current.projection) {
+      throw badRequest("different_file", "That file has a different picture projection. Choose the original 360° file.");
+    }
     // A second Locate can also start after the first saved the path but before it finished reading the file.
     if (deferHash && current.status === "ingesting" && current.path === resolved && current.storage === "linked") {
       const owner = ctx.db.prepare("SELECT ingest_pid FROM media WHERE id = ?").get(mediaId) as { ingest_pid: number | null };
@@ -1081,6 +1085,7 @@ export async function relinkMedia(
       hasAlpha: probe.hasAlpha,
       color: probe.color,
       still: probe.still,
+      projection,
       audioTrack,
     };
     const saved = ctx.repos.projects.putMedia(projectId, updatedAsset, deferHash ? "ingesting" : "ready");
@@ -1222,7 +1227,9 @@ async function ingestInBackground(ctx: Ctx, projectId: string, asset: MediaAsset
     if (asset.kind === "video" || (asset.kind === "graphic" && asset.duration && asset.fps)) {
       prepareSourceProxies(ctx, [asset.id], initial && asset.kind === "video" ? "import" : false);
     }
-    logActivity(ctx, { projectId, actor: { type: "scarlet", name: "Scarlet" }, type: "media.added", summary: `${quote(asset.name)} was added${asset.duration ? ` (${Math.round(asset.duration)} s)` : ""}`, data: { mediaId: asset.id } });
+    const editorImport = initial && asset.provenance?.by === "human" && !asset.provenance.taskId;
+    logActivity(ctx, { projectId, actor: { type: "scarlet", name: "Scarlet" }, type: "media.added", summary: `${quote(asset.name)} was added${asset.duration ? ` (${Math.round(asset.duration)} s)` : ""}`, data: { mediaId: asset.id, ...(editorImport && { editorImport }) } });
+    if (editorImport) reconsiderImports(ctx, projectId, asset);
     if (asset.transcriptId) return;
   } catch (e) {
     if (signal.aborted) {

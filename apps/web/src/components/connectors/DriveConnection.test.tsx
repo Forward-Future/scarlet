@@ -151,6 +151,7 @@ it("lets only Settings opt the local account into linked access and asks before 
   expect(drive.disconnect).toHaveBeenCalledOnce();
   expect(sharing()).toBeNull();
   expect(el.textContent).not.toContain(connected.account);
+  expect(el.textContent).toContain("Not connected");
   expect(button("Connect Google Drive")).toBeDefined();
   expect(vi.mocked(connectors).mock.calls.every(([device]) => device == null)).toBe(true);
 });

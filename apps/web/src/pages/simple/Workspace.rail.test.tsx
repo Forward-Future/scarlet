@@ -2,7 +2,8 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it as vitestIt, onTestFinished, vi } from "vitest";
+import { partedIt } from "../../../../../test/parts";
 import { ADD_MESSAGE, CREATED_MIX_OFFER, fullRenderContext, REVISED_CHECK, ScarletApiError, Task } from "@scarlet/shared";
 import { applyOps, makeMediaClip, makeTrack, timelineDuration } from "@scarlet/timeline";
 import { ProjectDeskContext } from "../../components/shell/ProjectDeskContext";
@@ -16,6 +17,8 @@ import { recordUndo, undoLast, useUndoStore } from "../../lib/undo";
 import { captureProjectPlace } from "../../lib/updatePlace";
 import { startSelectionRelease } from "../../lib/selection";
 import { startFocusRing } from "../../lib/focusRing";
+/** A full run spreads this file's tests over Workspace.rail.part*.test.tsx. */
+const it = partedIt(vitestIt);
 import { PageCovered } from "../../lib/pageVisibility";
 import { player } from "../../lib/player";
 import { setMicWarmMs } from "../../lib/recorder";
@@ -29,11 +32,27 @@ import { SimpleWorkspace } from "../SimpleWorkspace";
 import { WORKING_HIGHLIGHT_MS } from "./Workspace";
 import { LINGER_FADE_MS, LINGER_MS } from "../../lib/reviewTabs";
 import { openOptions } from "../../../test/selectOption";
+import { makeProjectData, type MockDb, type ProjectStoreState, readyProjectState, stubMatchMedia, stubMedia, stubWorkspaceApi } from "./simpleWorkspace.testkit";
 
-function stubMedia() {
-  Object.defineProperty(HTMLMediaElement.prototype, "pause", { configurable: true, value: vi.fn() });
-  Object.defineProperty(HTMLMediaElement.prototype, "play", { configurable: true, value: vi.fn(() => Promise.resolve()) });
-  Object.defineProperty(HTMLMediaElement.prototype, "load", { configurable: true, value: vi.fn() });
+function stubMediaRecorder(text: string) {
+  class TestRecorder {
+    static isTypeSupported() { return true; }
+    state = "inactive";
+    mimeType = "audio/webm";
+    onstop?: () => void;
+    ondataavailable?: (event: { data: Blob }) => void;
+    start() { this.state = "recording"; }
+    stop() {
+      this.state = "inactive";
+      this.ondataavailable?.({ data: new Blob(["voice"]) });
+      this.onstop?.();
+    }
+  }
+  setMicWarmMs(0);
+  vi.stubGlobal("MediaRecorder", TestRecorder);
+  Object.defineProperty(navigator, "mediaDevices", { configurable: true,
+    value: { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) } });
+  vi.spyOn(api, "speechToText").mockResolvedValue({ text });
 }
 
 describe("the workspace and its column of edits", () => {
@@ -54,6 +73,7 @@ describe("the workspace and its column of edits", () => {
   });
 
   afterEach(async () => {
+    window.getSelection()?.removeAllRanges();
     await act(async () => root.unmount());
     container.remove();
     localStorage.clear();
@@ -62,6 +82,36 @@ describe("the workspace and its column of edits", () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
+
+  function approvedThreadFixture() {
+    const db = buildDb();
+    const project = db.projects.find(p => p.id === PRJ)!;
+    const change = db.changes.find(c => c.id === "chg_approved_2") ?? db.changes[0]!;
+    const ownerThreadId = buildThreads({ changes: [change], tasks: [], notes: [] })[0]!.id;
+    return { db, project, change, ownerThreadId };
+  }
+
+  function stubWorkspace(
+    db: MockDb,
+    current: ProjectData,
+    options: { store?: Partial<ProjectStoreState>; hosts?: boolean; matchMedia?: boolean; emptyThreadEdits?: boolean } = {},
+  ) {
+    useUiStore.setState(oldUi, true);
+    if (options.hosts) useHostsStore.setState({ hosts: db.hosts });
+    if (options.matchMedia) stubMatchMedia();
+    useProjectStore.setState(readyProjectState(current, options.store));
+    stubWorkspaceApi(db, options.emptyThreadEdits ? { emptyThreadEdits: current.project.head! } : undefined);
+  }
+
+  async function mountWorkingRows(db: MockDb, tasks: Task[]) {
+    stubWorkspace(db, makeProjectData(db, { tasks }), { hosts: true, emptyThreadEdits: true });
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    await act(async () => {});
+    const workingToggle = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")]
+      .find(b => b.textContent?.startsWith("Working"))!;
+    if (workingToggle.getAttribute("aria-expanded") !== "true") await act(async () => workingToggle.click());
+    return [...container.querySelectorAll<HTMLLIElement>('.review-sec-body[aria-label="Working"] ol > li')];
+  }
 
   function setupReview() {
     const db = buildDb();
@@ -79,30 +129,11 @@ describe("the workspace and its column of edits", () => {
       changeIds: [],
       createdAt: "2026-11-24T10:00:00.000Z",
     });
-    const data: ProjectData = {
-      id: PRJ,
-      project,
-      timeline: db.timelines[project.head!]!,
-      media: project.media,
-      changes: db.changes,
-      notes: db.notes,
-      renders: db.renders,
+    const data = makeProjectData(db, {
       tasks: [...db.tasks.filter(t => t.state !== "waiting_for_user" && t.state !== "running"), asking],
-      taskEvents: db.taskEvents,
-      versions: db.versions[PRJ]!,
-      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
-    };
-    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
-    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
-    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
-    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
-    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
-    vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
-    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
-    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
-    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
-    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
-    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
+    });
+    useProjectStore.setState(readyProjectState(data));
+    stubWorkspaceApi(db);
     vi.spyOn(api, "threadEdits").mockResolvedValue({
       version: project.head!,
       edits: [
@@ -592,14 +623,6 @@ describe("the workspace and its column of edits", () => {
     expect(list.querySelector("button.is-on")).toBeTruthy();
     if (!panel.hidden) await act(async () => container.querySelector<HTMLButtonElement>(".simple-header .conversation-back")!.click());
     expect(dots()).toHaveLength(0);
-  });
-
-  it("opens edits and conversations in one column by default", async () => {
-    setupReview();
-    useUiStore.setState(initialUi, true);
-    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
-    expect(container.querySelector("#simple-chat")?.getAttribute("aria-label")).toBe("Edits and conversations");
-    expect(container.querySelector("#simple-chat .conversation-row")).toBeTruthy();
   });
 
   it("counts a pending cut once and keeps its conversation and any separate proposal accessible", async () => {
@@ -1556,29 +1579,12 @@ describe("the workspace and its column of edits", () => {
 
     describe("a message being spoken in a conversation", () => {
       beforeEach(() => {
-        class TestRecorder {
-          static isTypeSupported() { return true; }
-          state = "inactive";
-          mimeType = "audio/webm";
-          onstop?: () => void;
-          ondataavailable?: (event: { data: Blob }) => void;
-          start() { this.state = "recording"; }
-          stop() {
-            this.state = "inactive";
-            this.ondataavailable?.({ data: new Blob(["voice"]) });
-            this.onstop?.();
-          }
-        }
-        setMicWarmMs(0);
-        vi.stubGlobal("MediaRecorder", TestRecorder);
-        Object.defineProperty(navigator, "mediaDevices", { configurable: true,
-          value: { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) } });
-        vi.spyOn(api, "speechToText").mockResolvedValue({ text: "Use the wide shot here." });
+        stubMediaRecorder("Use the wide shot here.");
       });
       afterEach(() => { Reflect.deleteProperty(navigator, "mediaDevices"); });
       const speak = async () => {
         await click(row);
-        await click(panel + ' [aria-label="Talk to Scarlet"]');
+        await click(panel + ' [aria-label="Dictate"]');
         expect(useUiStore.getState().speaking).toBe(true);
       };
       /** The recording went on, and its words land in the box of the conversation it was made in. */
@@ -1634,7 +1640,7 @@ describe("the workspace and its column of edits", () => {
 
       it("doesn't keep the mix from changing when it is spoken in the box for new edits, which stays", async () => {
         await mixes();
-        await click('[aria-label="Talk to Scarlet"]');
+        await click('[aria-label="Dictate"]');
         await click(".version-pill");
         await click('.version-row-select[aria-checked="false"]');
         expect(useProjectStore.getState().current!.project.branch).toBe("Shorts");
@@ -1826,6 +1832,28 @@ describe("the workspace and its column of edits", () => {
       expect(done().getAttribute("aria-expanded")).toBe("false");
       expect(result()).toBeNull();
     });
+  });
+
+  it("opens a requested moment for playback and leaves it in Needs review until Done", async () => {
+    const { data } = setupReview();
+    const change = data.changes.find(c => c.id === "chg_approved_2")!;
+    const edit = { changeId: change.id, spot: 0, label: "The wrap", range: { start: 11, end: 13 },
+      previous: [], marker: true as const, onlyCheck: true as const, check: "The wrap" };
+    vi.mocked(api.threadEdits).mockImplementation(async (_project, id) => ({
+      version: data.project.head!, edits: id === change.id ? [edit] : [],
+    }));
+    const keep = vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
+    useProjectStore.setState({ current: { ...data, changes: [change], tasks: [], notes: [] } });
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    const row = container.querySelector<HTMLButtonElement>(".review-rail-list button.simple-edit")!;
+    expect(row.textContent).toContain("The wrap");
+    await act(async () => row.click());
+    const card = container.querySelector(".edit-card.is-reply")!;
+    expect(card.textContent).toContain("0:11");
+    expect(card.textContent).not.toMatch(/To do|Add|Reject|Keep/);
+    expect(keep).not.toHaveBeenCalled();
+    await act(async () => card.querySelector<HTMLButtonElement>('[data-log-control="mark-done"]')!.click());
+    expect(keep).toHaveBeenCalledTimes(1);
   });
 
   it("steps through applied and kept edits in video order in Done without offering Keep or Unkeep on safe edits", async () => {
@@ -2050,6 +2078,36 @@ describe("the workspace and its column of edits", () => {
       expect(createTask).toHaveBeenCalledWith(PRJ, expect.objectContaining({
         instruction: "Make the captions larger", context: expect.objectContaining({ threadId: first.id, editIndex: 1 }),
       }));
+    } finally {
+      useHostsStore.setState(oldHosts, true);
+    }
+  });
+
+  it("says what an edit with no note of its own did at the top of its conversation", async () => {
+    const { db, data } = setupReview();
+    const oldHosts = useHostsStore.getState();
+    const change = data.changes.find(c => c.id === "chg_approved_2")!;
+    const first = Task.parse({ id: "opening", projectId: PRJ, kind: "edit", agent: "claude",
+      instruction: "Polish the opening", createdBy: { type: "human", name: "Editor" }, state: "done",
+      changeIds: [change.id], summary: "Made two edits.", createdAt: "2026-11-24T10:00:00.000Z" });
+    vi.mocked(api.threadEdits).mockResolvedValue({ version: data.project.head!, edits: [
+      { changeId: change.id, spot: 0, label: "Slow push", range: { start: 0, end: 2 }, previous: [], kind: "zoom" },
+      { changeId: change.id, spot: 1, label: "Trimmed the pause", range: { start: 4, end: 4 }, previous: [], kind: "cut",
+        beforeCut: { version: "ver_0", removed: { start: 4, end: 7 } } },
+    ] });
+    try {
+      useHostsStore.setState({ hosts: db.hosts });
+      useProjectStore.setState({ current: { ...data, tasks: [first], changes: [{ ...change, ops: [] }], notes: [] } });
+      await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+      const done = [...container.querySelectorAll<HTMLButtonElement>("button.review-sec")].find(b => b.textContent?.includes("Done"))!;
+      await act(async () => done.click());
+      const said = async (row: number) => {
+        await act(async () => container.querySelectorAll<HTMLButtonElement>(".review-rail .edit-conversation button")[row]!.click());
+        return container.querySelector("#conversation-panel .simple-msg.from-scarlet")?.textContent;
+      };
+      expect(await said(0)).toContain("Zoom · 2.0 s");
+      await act(async () => container.querySelector<HTMLButtonElement>(".simple-header .conversation-back")!.click());
+      expect(await said(1)).toContain("Cut 0:04 – 0:07 · 3.0 s");
     } finally {
       useHostsStore.setState(oldHosts, true);
     }
@@ -2762,28 +2820,11 @@ describe("the workspace and its column of edits", () => {
       });
 
     it("goes on recording an answer in a conversation when its question goes, and puts the words in the box", async ({ onTestFinished }) => {
-      class TestRecorder {
-        static isTypeSupported() { return true; }
-        state = "inactive";
-        mimeType = "audio/webm";
-        onstop?: () => void;
-        ondataavailable?: (event: { data: Blob }) => void;
-        start() { this.state = "recording"; }
-        stop() {
-          this.state = "inactive";
-          this.ondataavailable?.({ data: new Blob(["voice"]) });
-          this.onstop?.();
-        }
-      }
-      setMicWarmMs(0);
-      vi.stubGlobal("MediaRecorder", TestRecorder);
-      Object.defineProperty(navigator, "mediaDevices", { configurable: true,
-        value: { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) } });
+      stubMediaRecorder("White, with a thin outline.");
       onTestFinished(() => { Reflect.deleteProperty(navigator, "mediaDevices"); });
-      vi.spyOn(api, "speechToText").mockResolvedValue({ text: "White, with a thin outline." });
       await open(asks());
       await openChat();
-      await press(shown('[aria-label="Talk to Scarlet"]')[0]);
+      await press(shown('[aria-label="Dictate"]')[0]);
       expect(useUiStore.getState().speaking).toBe(true);
       await change("asks", answeredElsewhere);
       expect(useUiStore.getState().speaking).toBe(true);
@@ -3050,49 +3091,6 @@ describe("the workspace and its column of edits", () => {
     expect(useUiStore.getState().agentDraft).toBe("Can you give an example?");
   });
 
-  it("renders the unified edits and conversations column beside the player", async () => {
-    setupReview();
-    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
-    await act(async () => {});
-
-    expect(container.querySelector("[data-workspace]")).not.toBeNull();
-    expect(container.querySelector("#simple-review-rail")).not.toBeNull();
-    expect(container.querySelector(".simple-header .review-sec")).toBeNull();
-    const heading = container.querySelector(".review-rail > h2.review-sec");
-    expect(heading?.textContent).toMatch(/^Needs review[1-9]/);
-    expect(heading?.nextElementSibling).toBe(container.querySelector(".review-rail-scroll"));
-    expect(container.querySelector(".review-filter-bar")).toBeNull();
-    expect(container.querySelector(".review-tier-sep, .review-low-body, .review-head-keep")).toBeNull();
-
-    // Opening the waiting question conversation shows its question and choices over the composer.
-    const askRow = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-list .conversation-row")]
-      .find(b => b.textContent?.includes("Needs your answer"))!;
-    expect(askRow).toBeTruthy();
-    await act(async () => askRow.click());
-    expect(container.querySelector("#conversation-panel .composer-ask-text")?.textContent).toBe("How tight should I cut the intro?");
-    expect([...container.querySelectorAll("#conversation-panel .composer-ask-choice")].map(b => b.textContent)).toEqual(["Keep the setup", "Jump straight in"]);
-    await act(async () => container.querySelector<HTMLButtonElement>(".simple-header .conversation-back")!.click());
-
-    // Working and Done banners stay visible at the foot (Working above Done), separated by a divider line, and every edit row leads with its time.
-    const footSections = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")];
-    expect(footSections.map(b => b.querySelector("span")?.textContent)).toEqual(["Working", "Done"]);
-    expect(footSections[0]!.matches("[data-workspace] .review-sec-body + .review-sec")).toBe(false);
-    expect(footSections[1]!.matches("[data-workspace] .review-sec-body + .review-sec")).toBe(true);
-    const { readFileSync } = await import("node:fs");
-    const workspaceCss = readFileSync(`${import.meta.dirname}/simpleWorkspace.css`, "utf8");
-    expect(workspaceCss).toMatch(/\[data-workspace\]\s+\.review-sec-body\s*\+\s*\.review-sec\s*\{[^}]*border-top:\s*1px solid var\(--color-seam\)/);
-    // Keep the timestamp aligned with the reply arrow when the edit needs review.
-    expect(workspaceCss).toMatch(/\[data-workspace\]\s+\.composer-aim-row\s+\.simple-pass-time\.is-need\s*\{[^}]*margin:\s*0\b/);
-    expect(container.querySelector("#simple-chat .simple-need-link")).toBeNull();
-    expect(container.querySelector(".review-rail-list .edit-badge")).toBeNull();
-    expect(container.querySelector(".review-rail-list .review-poster-time")?.textContent).toMatch(/^\d+:\d\d$/);
-    // Clicking a message bubble never turns it violet, and no pinned overlay sits above the composer.
-    const bubble = container.querySelector<HTMLElement>("#simple-chat .unit-msg");
-    if (bubble) await act(async () => bubble.click());
-    expect(container.querySelector("#simple-chat .unit-msg.is-marked")).toBeNull();
-    expect(container.querySelector(".simple-pin")).toBeNull();
-  });
-
   it("leads from “Answer Scarlet first” under a queued request to Scarlet’s question while the message box is on an open edit", async () => {
     // An editor was stuck here on 2026-11-29: Scarlet had asked overnight, an edit was open, so the message box talked
     // to the edit and the question was nowhere in view. Every message they sent queued behind it.
@@ -3105,22 +3103,12 @@ describe("the workspace and its column of edits", () => {
       question: "Keep the upbeat bed or the calm one?", questionChoices: ["Upbeat", "Calm"],
       createdAt: "2026-11-24T10:00:00.000Z", startedAt: "2026-11-24T10:00:01.000Z" });
     const queued = Task.parse({ ...request, id: "task_behind", instruction: "Also fix the lighting", state: "queued", createdAt: "2026-11-24T10:02:00.000Z" });
-    const data: ProjectData = {
-      id: PRJ, project, timeline: db.timelines[project.head!]!, media: project.media, changes: [change], notes: [], renders: db.renders,
-      tasks: [...db.tasks.filter(t => t.state === "done" && t.changeIds.includes(change.id)), asking, queued], taskEvents: db.taskEvents, versions: db.versions[PRJ]!,
-      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
-    };
-    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
-    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
-    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
-    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
-    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
-    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
-    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
-    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
-    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
-    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
-    vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
+    const data = makeProjectData(db, {
+      changes: [change], notes: [],
+      tasks: [...db.tasks.filter(t => t.state === "done" && t.changeIds.includes(change.id)), asking, queued],
+    });
+    useProjectStore.setState(readyProjectState(data));
+    stubWorkspaceApi(db);
     vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, threadId) => ({ version: project.head!,
       edits: threadId === ownerThreadId ? [{ changeId: change.id, spot: 0, label: "Cut the false start", range: { start: 0, end: 2 }, previous: [], check: "Check the join." }] : [] }));
 
@@ -3206,28 +3194,10 @@ describe("the workspace and its column of edits", () => {
       fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
     };
     const cancelSpy = vi.fn().mockResolvedValue(undefined);
-    useUiStore.setState(oldUi, true);
-    useProjectStore.setState({
-      current: data,
-      status: "ready",
-      load: vi.fn(),
-      refreshHead: vi.fn(),
-      loadTaskEvents: vi.fn().mockResolvedValue(undefined),
-      cancelTask: cancelSpy,
-      stopEditing: vi.fn().mockResolvedValue(undefined),
-      resumeEditing: vi.fn().mockResolvedValue(undefined),
+    stubWorkspace(db, data, {
+      store: { cancelTask: cancelSpy, stopEditing: vi.fn().mockResolvedValue(undefined), resumeEditing: vi.fn().mockResolvedValue(undefined) },
     });
-    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
-    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
-    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
-    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
-    vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
     vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
-    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
-    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
-    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
-    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
-    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
     vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, threadId) => ({
       version: project.head!,
       edits: threadId === ownerThreadId ? [
@@ -3297,36 +3267,9 @@ describe("the workspace and its column of edits", () => {
   });
 
   it("keeps the Working banner above the Done banner even when no edits are working", async () => {
-    const db = buildDb();
-    const project = db.projects.find(p => p.id === PRJ)!;
-    const change = db.changes.find(c => c.id === "chg_approved_2") ?? db.changes[0]!;
-    const ownerThreadId = buildThreads({ changes: [change], tasks: [], notes: [] })[0]!.id;
-    const data: ProjectData = {
-      id: PRJ,
-      project,
-      timeline: db.timelines[project.head!]!,
-      media: project.media,
-      changes: [change],
-      notes: [],
-      renders: db.renders,
-      tasks: [],
-      taskEvents: db.taskEvents,
-      versions: db.versions[PRJ]!,
-      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
-    };
-    useUiStore.setState(oldUi, true);
-    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
-    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
-    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
-    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
-    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
-    vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
+    const { db, project, change, ownerThreadId } = approvedThreadFixture();
+    stubWorkspace(db, makeProjectData(db, { changes: [change], notes: [], tasks: [] }));
     vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
-    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
-    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
-    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
-    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
-    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
     vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, threadId) => ({
       version: project.head!,
       edits: threadId === ownerThreadId ? [
@@ -3382,31 +3325,7 @@ describe("the workspace and its column of edits", () => {
     const project = db.projects.find(p => p.id === PRJ)!;
     const longLabel = 'Left a To do where you said "Alex, can you throw that on screen right here?"';
     const change = db.changes.find(c => c.state === "approved")!;
-    const data: ProjectData = {
-      id: PRJ,
-      project,
-      timeline: db.timelines[project.head!]!,
-      media: project.media,
-      changes: [change],
-      notes: [],
-      renders: db.renders,
-      tasks: [],
-      taskEvents: db.taskEvents,
-      versions: db.versions[PRJ]!,
-      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
-    };
-    useUiStore.setState(oldUi, true);
-    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
-    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
-    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
-    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
-    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
-    vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
-    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
-    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
-    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
-    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
-    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
+    stubWorkspace(db, makeProjectData(db, { changes: [change], notes: [], tasks: [] }));
     vi.spyOn(api, "threadEdits").mockResolvedValue({
       version: project.head!,
       edits: [
@@ -3470,138 +3389,6 @@ describe("the workspace and its column of edits", () => {
     }
   });
 
-  it("always shows full text in the editor's bubbles and Scarlet's replies without collapsing", async () => {
-    const db = buildDb(true);
-    const project = db.projects.find(p => p.id === PRJ)!;
-    const now = new Date().toISOString();
-    const baseTask = db.tasks.find(t => t.id === "task_chat_direct")!;
-    const answeredTask = {
-      ...baseTask,
-      id: "task_answered",
-      state: "running" as const,
-      createdAt: now,
-      startedAt: now,
-      finishedAt: undefined,
-      summary: null,
-      changeIds: [],
-      question: null,
-      instruction: "Always make sure the b-roll suggestions cover a large portion of the part that I am talking about, even when it wraps past two lines.",
-      context: { version: project.head! },
-    };
-    const queuedTask = {
-      ...baseTask,
-      id: "task_queued",
-      state: "queued" as const,
-      createdAt: now,
-      startedAt: undefined,
-      finishedAt: undefined,
-      summary: null,
-      changeIds: [],
-      question: null,
-      instruction: "Also add subtle punch-ins whenever a key stat appears on screen and tighten any dead air around those transitions.",
-      context: { version: project.head! },
-    };
-    const inlineReplyTask = {
-      ...baseTask,
-      id: "task_inline_reply",
-      state: "done" as const,
-      createdAt: now,
-      startedAt: now,
-      finishedAt: now,
-      summary: "Checked the whole timeline and confirmed all levels sit right around -14 LUFS with no clipped peaks or awkward pauses left to fix.",
-      changeIds: [],
-      question: null,
-      instruction: "Double-check the audio levels before export.",
-      context: { version: project.head! },
-    };
-    const data: ProjectData = {
-      id: PRJ,
-      project,
-      timeline: db.timelines[project.head!]!,
-      media: project.media,
-      changes: db.changes,
-      notes: db.notes,
-      renders: db.renders,
-      tasks: [...db.tasks.filter(t => t.state !== "waiting_for_user"), inlineReplyTask, answeredTask, queuedTask],
-      taskEvents: {
-        ...db.taskEvents,
-        task_answered: [
-          { id: "ev_q", taskId: "task_answered", at: now, type: "question", text: "How much coverage?" },
-          { id: "ev_a", taskId: "task_answered", at: now, type: "answer", text: "Cover at least two thirds of each spoken passage so the visual stays anchored to the story." },
-        ],
-      },
-      versions: db.versions[PRJ]!,
-      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
-    };
-    useUiStore.setState(oldUi, true);
-    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
-    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
-    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
-    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
-    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
-    vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
-    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
-    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
-    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
-    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
-    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
-    vi.spyOn(api, "threadEdits").mockResolvedValue({ version: project.head!, edits: [] });
-
-    const { readFileSync } = await import("node:fs");
-    const css = [
-      readFileSync(`${import.meta.dirname}/../../simple.css`, "utf8"),
-      readFileSync(`${import.meta.dirname}/simpleWorkspace.css`, "utf8"),
-    ].join("\n").replace(/\/\*[\s\S]*?\*\//g, "");
-    const foldsAt = (el: Element) => {
-      let best: { lines: number | undefined; weight: number } | undefined;
-      for (const [, selectors, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-        const match = /-webkit-line-clamp:\s*(\d+|unset|none)/.exec(body!);
-        if (!match) continue;
-        const lines = /^\d+$/.test(match[1]!) ? Number(match[1]) : undefined;
-        for (const selector of selectors!.split(",").map(part => part.trim())) {
-          let matches = false;
-          try { matches = el.matches(selector); } catch { /* Ignore selectors happy-dom cannot match. */ }
-          const weight = (selector.match(/[.#[:]/g) ?? []).length;
-          if (matches && (!best || weight >= best.weight)) best = { lines, weight };
-        }
-      }
-      return best?.lines;
-    };
-
-    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
-    await act(async () => {});
-
-    // Both Scarlet reply shapes in the chat (.req-said:not(.req-lead) > .req-say.said and .simple-msg.from-scarlet .said)
-    // show in full without clamping (2026-12-01), while Scarlet's opening lead sentence (.req-lead) still folds at 3 lines.
-    const scarletClosing = container.querySelector<HTMLElement>(".simple-msg.from-scarlet .said")!;
-    const scarletReq = container.querySelector<HTMLElement>(".req-said:not(.req-lead) > .req-say.said:not(.is-yours)")!;
-    const scarletLead = container.querySelector<HTMLElement>(".req-lead .req-say.said")!;
-    expect(scarletClosing).not.toBeNull();
-    expect(scarletReq).not.toBeNull();
-    expect(scarletLead).not.toBeNull();
-    expect([foldsAt(scarletClosing), foldsAt(scarletReq), foldsAt(scarletLead)]).toEqual([undefined, undefined, 3]);
-    expect([scarletClosing.getAttribute("aria-expanded"), scarletReq.getAttribute("aria-expanded")]).toEqual([null, null]);
-
-    // Every editor text bubble shape shows its full text without clamping (finished, live, loose, answer, and queued).
-    const requestBubbles = [...container.querySelectorAll<HTMLElement>(".unit-msg .unit-bubble > p")];
-    expect(requestBubbles.length).toBeGreaterThan(0);
-    for (const bubble of requestBubbles) expect(foldsAt(bubble)).toBeUndefined();
-    const looseBubble = container.querySelector<HTMLElement>(".simple-turn > .simple-msg.from-you p")!;
-    expect(looseBubble).not.toBeNull();
-    expect(foldsAt(looseBubble)).toBeUndefined();
-    const answerBubble = container.querySelector<HTMLElement>(".req-say.is-yours")!;
-    expect(answerBubble).not.toBeNull();
-    expect(foldsAt(answerBubble)).toBeUndefined();
-    const workingToggle = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")].find(b => b.textContent?.startsWith("Working"))!;
-    if (workingToggle.getAttribute("aria-expanded") !== "true") await act(async () => workingToggle.click());
-    const queuedRow = [...container.querySelectorAll<HTMLButtonElement>('.review-sec-body[aria-label="Working"] button.simple-edit')]
-      .find(b => b.textContent?.includes("subtle punch-ins"))!;
-    await act(async () => queuedRow.click());
-    const queueBubble = container.querySelector<HTMLElement>("#conversation-panel .queue-bubble")!;
-    expect(queueBubble).not.toBeNull();
-    expect(foldsAt(queueBubble)).toBeUndefined();
-  });
-
   it("anchors finished token usage stats to the message bubble instead of the top-left corner", async () => {
     const db = buildDb(true);
     const project = db.projects.find(p => p.id === PRJ)!;
@@ -3634,19 +3421,7 @@ describe("the workspace and its column of edits", () => {
       versions: db.versions[PRJ]!,
       fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
     };
-    useUiStore.setState({ ...oldUi }, true);
-    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
-    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
-    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
-    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
-    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
-    vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
-    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
-    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
-    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
-    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
-    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
-    vi.spyOn(api, "threadEdits").mockResolvedValue({ version: project.head!, edits: [] });
+    stubWorkspace(db, data, { emptyThreadEdits: true });
 
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     await act(async () => {});
@@ -3754,33 +3529,17 @@ describe("the workspace and its column of edits", () => {
     const threads = buildThreads({ changes, tasks, notes: [] });
     const addThread = threads.find(t => t.changes.some(c => c.id === addChange.id))!;
     const moveThread = threads.find(t => t.changes.some(c => c.id === moveChange.id))!;
-    const data: ProjectData = {
-      id: PRJ,
-      project,
+    const data = makeProjectData(db, {
       timeline: baseTimeline,
       media: [...project.media, { id: "gfx_opus", name: "Opus", path: "/opus.mov", kind: "graphic", duration: 5 } as never],
       changes,
       notes: [],
-      renders: db.renders,
       tasks,
       taskEvents: {},
-      versions: db.versions[PRJ]!,
-      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
-    };
-    useUiStore.setState(oldUi, true);
-    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
-    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
-    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
-    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
-    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
-    vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
+    });
+    stubWorkspace(db, data);
     const keepSpy = vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
     const unkeepSpy = vi.spyOn(api, "unkeepEdits").mockResolvedValue(undefined as never);
-    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
-    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
-    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
-    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
-    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
     vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, threadId) => ({
       version: project.head!,
       edits: threadId === addThread.id ? [
@@ -3884,21 +3643,7 @@ describe("the workspace and its column of edits", () => {
       useProjectStore.setState({ current: data });
       return nextVer;
     });
-    useUiStore.setState(oldUi, true);
-    useProjectStore.setState({
-      current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined),
-      rejectEdits: rejectEdits as never, createTask: vi.fn(),
-    });
-    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
-    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
-    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
-    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
-    vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
-    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
-    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
-    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
-    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
-    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
+    stubWorkspace(db, data, { store: { rejectEdits: rejectEdits as never, createTask: vi.fn() } });
     vi.spyOn(api, "timeline").mockImplementation(async (_id, version = "head") => ({ timeline: { ...baseTimeline, version } }));
     vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, threadId) => ({
       version: data.project.head!,
@@ -3979,31 +3724,14 @@ describe("the workspace and its column of edits", () => {
   it("keeps the middle edits column visible on a newly opened project with no edits yet", async () => {
     const db = buildDb();
     const project = db.projects.find(p => p.id === PRJ)!;
-    const data: ProjectData = {
-      id: PRJ,
-      project,
-      timeline: db.timelines[project.head!]!,
-      media: project.media,
+    stubWorkspace(db, makeProjectData(db, {
       changes: [],
       notes: [],
       renders: [],
       tasks: [],
       taskEvents: {},
-      versions: db.versions[PRJ]!,
       fullRenderKeys: { context: fullRenderContext(project), preview: "empty-preview", delivery: "empty-delivery" },
-    };
-    useUiStore.setState(oldUi, true);
-    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
-    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
-    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
-    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
-    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
-    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
-    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
-    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
-    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
-    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
-    vi.spyOn(api, "threadEdits").mockResolvedValue({ version: project.head!, edits: [] });
+    }), { emptyThreadEdits: true });
 
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     await act(async () => {});
@@ -4024,29 +3752,8 @@ describe("the workspace and its column of edits", () => {
   it("never flashes stale saved edits while threadEdits loads on project open", async () => {
     const db = buildDb();
     const project = db.projects.find(p => p.id === PRJ)!;
-    const data: ProjectData = {
-      id: PRJ,
-      project,
-      timeline: db.timelines[project.head!]!,
-      media: project.media,
-      changes: db.changes,
-      notes: db.notes,
-      renders: db.renders,
-      tasks: db.tasks.filter(t => t.state !== "waiting_for_user"),
-      taskEvents: db.taskEvents,
-      versions: db.versions[PRJ]!,
-      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
-    };
-    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
-    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
-    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
-    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
-    vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
-    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
-    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
-    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
-    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
-    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
+    const data = makeProjectData(db, { tasks: db.tasks.filter(t => t.state !== "waiting_for_user") });
+    stubWorkspaceApi(db);
 
     const pending: Array<() => void> = [];
     vi.spyOn(api, "threadEdits").mockImplementation(() => new Promise(resolve => {
@@ -4064,121 +3771,11 @@ describe("the workspace and its column of edits", () => {
     expect(container.querySelectorAll(".review-rail-list button.simple-edit, .review-rail-list ol > li > button")).toHaveLength(0);
   });
 
-  it("keeps Working and Done headers pinned outside their scrollable bodies", async () => {
-    const db = buildDb();
-    const project = db.projects.find(p => p.id === PRJ)!;
-    const change = db.changes.find(c => c.id === "chg_approved_2") ?? db.changes[0]!;
-    const ownerThreadId = buildThreads({ changes: [change], tasks: [], notes: [] })[0]!.id;
-    const workingTask = Task.parse({
-      id: "task_working_sticky",
-      projectId: PRJ,
-      kind: "edit",
-      agent: "claude",
-      instruction: "Polish caption timing",
-      state: "running",
-      createdBy: { type: "human", name: "Editor" },
-      changeIds: [],
-      context: { changeId: change.id, editIndex: 0, threadId: ownerThreadId },
-      createdAt: "2026-11-26T10:00:00.000Z",
-    });
-    const data: ProjectData = {
-      id: PRJ,
-      project,
-      timeline: db.timelines[project.head!]!,
-      media: project.media,
-      changes: [change],
-      notes: [],
-      renders: db.renders,
-      tasks: [workingTask],
-      taskEvents: db.taskEvents,
-      versions: db.versions[PRJ]!,
-      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
-    };
-    useUiStore.setState(oldUi, true);
-    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
-    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
-    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
-    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
-    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
-    vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
-    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
-    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
-    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
-    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
-    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
-    vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, threadId) => ({
-      version: project.head!,
-      edits: threadId === ownerThreadId ? [
-        { changeId: change.id, spot: 0, label: "Polish caption timing", range: { start: 1, end: 3 }, previous: [] },
-        { changeId: change.id, spot: 1, label: "Rejected outro clip", range: { start: 5, end: 8 }, previous: [], rejected: true as const },
-      ] : [],
-    }));
-
-    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
-    await act(async () => {});
-
-    const foot = container.querySelector<HTMLElement>(".review-rail-foot")!;
-    const [workingHead, doneHead] = [...foot.querySelectorAll<HTMLButtonElement>(":scope > .review-sec")];
-    const [workingBody, doneBody] = [...foot.querySelectorAll<HTMLElement>(":scope > .review-sec-body")];
-    expect(workingHead?.textContent).toBe("Working1");
-    expect(doneHead?.textContent).toBe("Done1");
-    expect(workingHead?.nextElementSibling).toBe(workingBody);
-    expect(doneHead?.nextElementSibling).toBe(doneBody);
-    expect(workingBody?.hidden).toBe(false);
-    expect(doneBody?.hidden).toBe(true);
-
-    // Expanding Done opens both bodies inside the non-scrolling flex column foot.
-    await act(async () => doneHead!.click());
-    await act(async () => {});
-    expect(workingBody?.hidden).toBe(false);
-    expect(doneBody?.hidden).toBe(false);
-
-    // CSS keeps the footer non-scrolling, pins both headers (flex: none), and scrolls each section body independently.
-    const { readFileSync } = await import("node:fs");
-    const workspaceCss = readFileSync(`${import.meta.dirname}/simpleWorkspace.css`, "utf8");
-    const footRule = /\[data-workspace\]\s+\.review-rail-foot\s*\{([^}]*)\}/.exec(workspaceCss)?.[1] ?? "";
-    expect(footRule).toMatch(/display:\s*flex/);
-    expect(footRule).toMatch(/flex-direction:\s*column/);
-    expect(footRule).toMatch(/overflow:\s*hidden/);
-    expect(footRule).not.toMatch(/overflow-y:\s*auto/);
-    const secRule = /\[data-workspace\]\s+\.review-sec\s*\{([^}]*)\}/.exec(workspaceCss)?.[1] ?? "";
-    expect(secRule).toMatch(/flex:\s*none/);
-    const bodyRule = /\[data-workspace\]\s+\.review-sec-body\s*\{([^}]*)\}/.exec(workspaceCss)?.[1] ?? "";
-    expect(bodyRule).toMatch(/overflow-y:\s*auto/);
-    expect(bodyRule).toMatch(/min-height:\s*0/);
-  });
-
   it("shows a check mark over a kept Needs review edit before moving it to Done and shows live working statuses in Working", async () => {
-    const db = buildDb();
-    const project = db.projects.find(p => p.id === PRJ)!;
-    const change = db.changes.find(c => c.id === "chg_approved_2") ?? db.changes[0]!;
-    const ownerThreadId = buildThreads({ changes: [change], tasks: [], notes: [] })[0]!.id;
-    let data: ProjectData = {
-      id: PRJ,
-      project: { ...project, editingPaused: false },
-      timeline: db.timelines[project.head!]!,
-      media: project.media,
-      changes: [change],
-      notes: [],
-      renders: db.renders,
-      tasks: [],
-      taskEvents: db.taskEvents,
-      versions: db.versions[PRJ]!,
-      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
-    };
-    useUiStore.setState(oldUi, true);
-    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
-    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
-    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
-    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
-    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
-    vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
+    const { db, project, change, ownerThreadId } = approvedThreadFixture();
+    let data = makeProjectData(db, { project: { ...project, editingPaused: false }, changes: [change], notes: [], tasks: [] });
+    stubWorkspace(db, data);
     vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
-    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
-    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
-    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
-    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
-    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
     vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, threadId) => ({
       version: project.head!,
       edits: threadId === ownerThreadId ? [
@@ -4306,7 +3903,7 @@ describe("the workspace and its column of edits", () => {
     setupReview();
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     const { execFileSync } = await import("node:child_process");
-    const { join } = await import("node:path");
+    const { measureLayoutBinary } = await import("../../../test/measureLayout");
     const styles = await Promise.all([
       import("../../index.css?inline"), import("../../workspace.css?inline"), import("../../simple.css?inline"),
       import("./conversations.css?inline"), import("./simpleWorkspace.css?inline"),
@@ -4334,30 +3931,11 @@ describe("the workspace and its column of edits", () => {
         };
       });
     })()`;
-    const output = execFileSync("xcrun", ["swift", join(import.meta.dirname, "../../../test/measureLayout.swift")], {
+    const output = execFileSync(measureLayoutBinary(), [], {
       input: JSON.stringify({ html, measure }), encoding: "utf8", timeout: 60_000,
     });
     expect(JSON.parse(output)).toEqual(Array(3).fill({ scrolled: true, edgeResizes: false, seamResizes: true }));
   }, 65_000);
-
-  it("aligns version numbers into one vertical column across rows in the edits lists", async () => {
-    const { readFileSync } = await import("node:fs");
-    const simpleCss = readFileSync(`${import.meta.dirname}/../../simple.css`, "utf8");
-    const workspaceCss = readFileSync(`${import.meta.dirname}/simpleWorkspace.css`, "utf8");
-    // Shared subgrid tracks keep the right-hand tag column uniform across rows (e.g. B-roll, Overlay, Edit, Graphic).
-    expect(simpleCss).toMatch(/\.simple-pass-list\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*46px minmax\(0,\s*1fr\) auto;/);
-    expect(simpleCss).toMatch(/\.simple-pass-list\s*>\s*li\s*>\s*button\s*\{[^}]*grid-template-columns:\s*subgrid;/);
-    expect(simpleCss).toMatch(/\.simple-pass-value\s*\{[^}]*justify-self:\s*end;/);
-    expect(simpleCss).toMatch(/\.simple-pass-check\s*\{[^}]*justify-self:\s*end;/);
-    // Title text expands to fill the title track so every row's v2/v3 lands on the same vertical line.
-    expect(simpleCss).toMatch(/\.simple-pass-label:has\(>\s*\.edit-version\)\s*>\s*:is\(\.simple-pass-words,\s*\.simple-edit-words\)\s*\{\s*flex:\s*1 1 auto;\s*\}/);
-    expect(workspaceCss).toMatch(/\[data-workspace\]\s+\.review-rail-list\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*46px minmax\(0,\s*1fr\) auto;/);
-    expect(workspaceCss).toMatch(/\[data-workspace\]\s+\.review-rail-list\s+\.simple-pass-list\.simple-edits\s*\{[^}]*grid-template-columns:\s*subgrid;/);
-    expect(workspaceCss).toMatch(/\[data-workspace\]\s+\.review-rail\s+\.simple-pass-label:has\(>\s*\.edit-version\):not\(:has\(>\s*\.simple-pass-more\)\)\s*>\s*:is\(\.simple-edit-words,\s*\.simple-pass-words\)\s*\{\s*flex:\s*1 1 auto;\s*\}/);
-    // Version numbers use a subtler tone than trailing kind tags so titles and tags lead visually.
-    expect(simpleCss).toMatch(/\.edit-version\s*\{[^}]*color:\s*var\(--color-dim\);[^}]*opacity:\s*\.65;/);
-    expect(simpleCss).toMatch(/\.edit-version\.is-new\s*\{[^}]*color:\s*var\(--color-muted\);[^}]*opacity:\s*1;/);
-  });
 
   it("treats a continuous multi-clip B-roll section across requests as one line item, highlights the full section, and keeps all shots together", async () => {
     const db = buildDb();
@@ -4385,32 +3963,15 @@ describe("the workspace and its column of edits", () => {
     const task2 = Task.parse({ id: "task_wf_2", projectId: PRJ, kind: "edit", agent: "claude", instruction: "Add more aviation shots", state: "done", createdBy: { type: "human", name: "Editor" }, changeIds: [chg2.id], createdAt: "2026-11-26T10:05:00.000Z" });
     const threads = buildThreads({ changes: [chg1, chg2], tasks: [task1, task2], notes: [] });
     const [t1, t2] = threads;
-    const data: ProjectData = {
-      id: PRJ,
-      project,
+    stubWorkspace(db, makeProjectData(db, {
       timeline: baseTimeline,
       media: [...project.media, ...brollMedia],
       changes: [chg1, chg2],
       notes: [],
-      renders: db.renders,
       tasks: [task1, task2],
       taskEvents: {},
-      versions: db.versions[PRJ]!,
-      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
-    };
-    useUiStore.setState(oldUi, true);
-    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
-    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
-    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
-    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
-    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
-    vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
+    }));
     const keepSpy = vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
-    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
-    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
-    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
-    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
-    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
     vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, threadId) => ({
       version: project.head!,
       edits: threadId === t1!.id
@@ -4553,31 +4114,10 @@ describe("the workspace and its column of edits", () => {
       context: { changeId: ownerChange.id, editIndex: 0, threadId: ownerThreadId, message: "Lower the music bed slightly under the intro" },
       createdAt: ago(1),
     });
-    const data: ProjectData = {
-      id: PRJ,
-      project,
-      timeline: db.timelines[project.head!]!,
-      media: project.media,
+    stubWorkspace(db, makeProjectData(db, {
       changes: [...db.changes, laterChange],
-      notes: db.notes,
-      renders: db.renders,
       tasks: [...db.tasks.filter(t => t.state !== "waiting_for_user" && t.state !== "running"), laterWholeTask, doneRevTask, workingRevTask, queuedRevTask],
-      taskEvents: db.taskEvents,
-      versions: db.versions[PRJ]!,
-      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
-    };
-    useUiStore.setState(oldUi, true);
-    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
-    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
-    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
-    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
-    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
-    vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
-    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
-    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
-    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
-    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
-    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
+    }));
     vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, threadId) => ({
       version: project.head!,
       edits: threadId === ownerThreadId ? [
@@ -4748,31 +4288,10 @@ describe("the workspace and its column of edits", () => {
       createdAt: ago(1),
     });
 
-    const data: ProjectData = {
-      id: PRJ,
-      project,
-      timeline: db.timelines[project.head!]!,
-      media: project.media,
+    stubWorkspace(db, makeProjectData(db, {
       changes: [...db.changes, addBrollChange, addSecondBrollChange, doneRevBroll2Change],
-      notes: db.notes,
-      renders: db.renders,
       tasks: [...db.tasks.filter(t => t.state !== "waiting_for_user" && t.state !== "running"), addBrollTask, addSecondBrollTask, doneRevBroll2Task, queuedRevBroll1Task],
-      taskEvents: db.taskEvents,
-      versions: db.versions[PRJ]!,
-      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
-    };
-    useUiStore.setState(oldUi, true);
-    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
-    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
-    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
-    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
-    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
-    vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
-    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
-    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
-    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
-    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
-    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
+    }));
     vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, threadId) => ({
       version: project.head!,
       edits: threadId === ownerThreadId ? [
@@ -4816,33 +4335,11 @@ describe("the workspace and its column of edits", () => {
 
   it("puts a whole-video request's Stop on its working line in the chat, as a revision bubble's is", async () => {
     const db = buildDb();
-    const project = db.projects.find(p => p.id === PRJ)!;
-    const data: ProjectData = {
-      id: PRJ,
-      project,
-      timeline: db.timelines[project.head!]!,
-      media: project.media,
-      changes: db.changes,
-      notes: db.notes,
-      renders: db.renders,
-      tasks: db.tasks.filter(t => t.state !== "waiting_for_user"),
-      taskEvents: db.taskEvents,
-      versions: db.versions[PRJ]!,
-      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
-    };
     const cancelTask = vi.fn().mockResolvedValue(undefined);
-    useUiStore.setState(oldUi, true);
-    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined), cancelTask });
-    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
-    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
-    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
-    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
-    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
-    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
-    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
-    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
-    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
-    vi.spyOn(api, "threadEdits").mockResolvedValue({ version: project.head!, edits: [] });
+    stubWorkspace(db, makeProjectData(db, { tasks: db.tasks.filter(t => t.state !== "waiting_for_user") }), {
+      store: { cancelTask },
+      emptyThreadEdits: true,
+    });
 
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     await act(async () => {});
@@ -4886,25 +4383,9 @@ describe("the workspace and its column of edits", () => {
     keepEdits(PRJ, ownerThreadId, [editOne, editTwo], currentHead);
 
     const oldHosts = useHostsStore.getState();
-    vi.spyOn(window, "matchMedia").mockImplementation(query => ({
-      matches: false, media: query, onchange: null,
-      addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn(),
-    } as unknown as MediaQueryList));
-    useHostsStore.setState({ hosts: db.hosts });
-    useUiStore.setState(oldUi, true);
     const createTask = vi.fn().mockImplementation(async () => undefined);
-    useProjectStore.setState({ current: currentData, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined), createTask });
-    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
-    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
-    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
-    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
-    vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
+    stubWorkspace(db, currentData, { hosts: true, matchMedia: true, store: { createTask } });
     vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
-    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
-    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
-    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
-    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
-    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
     vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, threadId) => ({
       version: currentHead,
       edits: threadId === ownerThreadId ? (liveEdits as never) : [],
@@ -5027,39 +4508,13 @@ describe("the workspace and its column of edits", () => {
   });
 
   it("keeps Working collapsed and bumps its count subtly when revisions move into Working", async () => {
-    const db = buildDb();
-    const project = db.projects.find(p => p.id === PRJ)!;
-    const change = db.changes.find(c => c.id === "chg_approved_2") ?? db.changes[0]!;
-    const ownerThreadId = buildThreads({ changes: [change], tasks: [], notes: [] })[0]!.id;
-    let currentData: ProjectData = {
-      id: PRJ,
-      project,
-      timeline: db.timelines[project.head!]!,
-      media: project.media,
-      changes: [change],
-      notes: [],
-      renders: db.renders,
-      tasks: [],
-      taskEvents: db.taskEvents,
-      versions: db.versions[PRJ]!,
-      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
-    };
+    const { db, project, change, ownerThreadId } = approvedThreadFixture();
+    let currentData = makeProjectData(db, { changes: [change], notes: [], tasks: [] });
     const keptWrap = { changeId: change.id, spot: 3, label: "Kept wrap", range: { start: 9, end: 11 }, previous: [] };
     const { keepEdits } = await import("../../lib/keptEdits");
     keepEdits(PRJ, ownerThreadId, [keptWrap], project.head!);
-    useUiStore.setState(oldUi, true);
-    useProjectStore.setState({ current: currentData, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
-    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
-    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
-    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
-    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
-    vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
+    stubWorkspace(db, currentData);
     vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
-    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
-    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
-    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
-    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
-    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
     vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, threadId) => ({
       version: currentData.project.head!,
       edits: threadId === ownerThreadId ? [
@@ -5170,39 +4625,12 @@ describe("the workspace and its column of edits", () => {
   });
 
   it("keeps Done folded after finishing Needs review via Keep, Revise, or ArrowDown", async () => {
-    const db = buildDb();
-    const project = db.projects.find(p => p.id === PRJ)!;
-    const change = db.changes.find(c => c.id === "chg_approved_2") ?? db.changes[0]!;
-    const ownerThreadId = buildThreads({ changes: [change], tasks: [], notes: [] })[0]!.id;
-    let currentData: ProjectData = {
-      id: PRJ,
-      project,
-      timeline: db.timelines[project.head!]!,
-      media: project.media,
-      changes: [change],
-      notes: [],
-      renders: db.renders,
-      tasks: [],
-      taskEvents: db.taskEvents,
-      versions: db.versions[PRJ]!,
-      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
-    };
+    const { db, change, ownerThreadId } = approvedThreadFixture();
+    let currentData = makeProjectData(db, { changes: [change], notes: [], tasks: [] });
     const prevHosts = useHostsStore.getState();
-    useHostsStore.setState({ hosts: db.hosts });
-    useUiStore.setState(oldUi, true);
-    useProjectStore.setState({ current: currentData, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
-    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
-    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
-    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
-    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
-    vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
+    stubWorkspace(db, currentData, { hosts: true });
     vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
     vi.spyOn(api, "unkeepEdits").mockResolvedValue(undefined);
-    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
-    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
-    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
-    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
-    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
     vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, threadId) => ({
       version: currentData.project.head!,
       edits: threadId === ownerThreadId ? [
@@ -5342,19 +4770,7 @@ describe("the workspace and its column of edits", () => {
       fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
     };
     const prevHosts = useHostsStore.getState();
-    useUiStore.setState(oldUi, true);
-    useHostsStore.setState({ hosts: db.hosts });
-    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined), cancelTask });
-    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
-    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
-    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
-    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
-    vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
-    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
-    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
-    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
-    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
-    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
+    stubWorkspace(db, data, { hosts: true, store: { cancelTask } });
     vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, id) => ({
       version: project.head!,
       edits: id === threadId ? [
@@ -5490,31 +4906,8 @@ describe("the workspace and its column of edits", () => {
     }
     const changes = [singleChange, multiChange];
     const tasks = [singleTask, multiTask, qaTask];
-    const data: ProjectData = {
-      id: PRJ,
-      project,
-      timeline: baseTimeline,
-      media: project.media,
-      changes,
-      notes: [],
-      renders: db.renders,
-      tasks,
-      taskEvents: {},
-      versions: db.versions[PRJ]!,
-      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
-    };
-    useUiStore.setState(oldUi, true);
-    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
-    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
-    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
-    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
-    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
-    vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
-    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
-    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
-    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
-    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
-    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
+    const data = makeProjectData(db, { timeline: baseTimeline, changes, notes: [], tasks, taskEvents: {} });
+    stubWorkspace(db, data);
     vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, id) => ({
       version: project.head!,
       edits: [...(id === singleChange.threadId ? [
@@ -5615,26 +5008,11 @@ describe("the workspace and its column of edits", () => {
       summary: "Press Open Export to render the video and save it where you choose.",
       createdAt: "2026-12-01T10:00:00.000Z", finishedAt: "2026-12-01T10:00:08.000Z",
     });
-    const data: ProjectData = {
-      id: PRJ, project, timeline: structuredClone(db.timelines[project.head!]!), media: project.media, changes: [], notes: [],
-      renders: db.renders, tasks: [renderTask],
+    stubWorkspace(db, makeProjectData(db, {
+      timeline: structuredClone(db.timelines[project.head!]!), changes: [], notes: [], tasks: [renderTask],
       taskEvents: { task_render: [{ id: "ev_offer", taskId: "task_render", at: "2026-12-01T10:00:05.000Z", type: "log",
         text: "Export renders the video and saves it where you choose.", data: { kind: "editor_progress", offer: "export" } }] },
-      versions: db.versions[PRJ]!,
-      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
-    };
-    useUiStore.setState(oldUi, true);
-    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
-    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
-    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
-    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
-    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
-    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
-    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
-    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
-    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
-    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
-    vi.spyOn(api, "threadEdits").mockResolvedValue({ version: project.head!, edits: [] });
+    }), { emptyThreadEdits: true });
 
     await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
     await act(async () => {});
@@ -5766,26 +5144,7 @@ describe("the workspace and its column of edits", () => {
       useProjectStore.setState({ current: data });
       return { note: { id: "note_spot_1", projectId: PRJ, version: project.head!, time: 7, end: 9, clipIds: [], text: "0:07 – 0:09 cut this", author: { type: "human" as const, name: "Editor" }, state: "in_progress" as const, createdAt: "2026-12-01T10:01:00.000Z", updatedAt: "2026-12-01T10:01:00.000Z" }, task: createdSpotTask };
     });
-    useUiStore.setState(oldUi, true);
-    useHostsStore.setState({ hosts: db.hosts });
-    useProjectStore.setState({
-      current: data,
-      status: "ready",
-      load: vi.fn(),
-      refreshHead: vi.fn(),
-      loadTaskEvents: vi.fn().mockResolvedValue(undefined),
-      createNote: createNote as never,
-    });
-    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
-    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
-    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
-    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
-    vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
-    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
-    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
-    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
-    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
-    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
+    stubWorkspace(db, data, { hosts: true, store: { createNote: createNote as never } });
     vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, threadId) => ({
       version: project.head!,
       edits: threadId === ownerThreadId ? [
@@ -5885,6 +5244,34 @@ describe("the workspace and its column of edits", () => {
     }
   });
 
+  it("shows scoped double-checks for timestamped edits and revisions in Working with Skip without marking the edit Revising", async () => {
+    const { data } = setupReview();
+    const version = data.project.head!;
+    const approved = data.changes.find(c => c.id === "chg_approved_2")!;
+    const parent = Task.parse({ id: "tsk_spot", projectId: PRJ, kind: "note", agent: "claude", state: "done",
+      instruction: "Zoom in at 0:04", createdBy: { type: "human", name: "Editor" },
+      context: { time: 4, version }, changeIds: ["chg_spot"] });
+    const spotCheck = Task.parse({ id: "tsk_spot_check", projectId: PRJ, kind: "edit", agent: "claude", state: "running",
+      instruction: "Double-check the edit just made", createdBy: { type: "human", name: "Editor" },
+      context: { finalReview: true, message: "Final check", checksTaskId: parent.id, threadId: parent.id, time: 4, version } });
+    const revCheck = Task.parse({ id: "tsk_rev_check", projectId: PRJ, kind: "edit", agent: "claude", state: "running",
+      instruction: "Double-check the edit just made", createdBy: { type: "human", name: "Editor" },
+      context: { finalReview: true, message: "Final check", checksTaskId: approved.taskId!, threadId: approved.threadId ?? approved.id,
+        changeId: approved.id, editIndex: 0, time: 2, version } });
+    const baseTasks = data.tasks.filter(t => t.id === approved.taskId || t.id === approved.threadId);
+    useProjectStore.setState({ current: { ...data, tasks: [...baseTasks, parent, spotCheck, revCheck], changes: [approved], notes: [] } });
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    const working = container.querySelector('.review-sec-body[aria-label="Working"]')!;
+    const checkRows = [...working.querySelectorAll<HTMLLIElement>("li.is-optional-check")];
+    expect(checkRows).toHaveLength(2);
+    for (const row of checkRows) {
+      expect(row.querySelector(".simple-edit-words")?.firstChild?.textContent).toBe("Double-checking your edit");
+      expect(row.querySelector(".review-work-step")?.textContent).toBe("Ready to watch now");
+      expect(row.querySelector('button[data-log-control="skip-final-check"]')?.textContent).toBe("Skip");
+    }
+    expect(working.textContent).not.toContain("Revising…");
+  });
+
   it("explains a wait for final review on the status and clears the hint when work starts", async () => {
     const { data } = setupReview();
     const version = data.project.head!;
@@ -5923,34 +5310,13 @@ describe("the workspace and its column of edits", () => {
       state: "queued", context: { branch: "main", version: project.head! }, createdAt: "2026-12-01T10:03:00.000Z" });
     const typo = Task.parse({ ...base, id: "task_typo", kind: "note", instruction: "0:17 the graphic says parallel computering",
       state: "queued", context: { branch: "main", time: 17, version: project.head! }, createdAt: new Date().toISOString() });
-    const data: ProjectData = {
-      id: PRJ, project, timeline: db.timelines[project.head!]!, media: project.media, changes: db.changes, notes: db.notes, renders: db.renders,
-      tasks: [...db.tasks.filter(t => t.state !== "waiting_for_user" && t.state !== "running" && t.state !== "queued"), wipes, highlight, near, captions, typo],
-      taskEvents: db.taskEvents, versions: db.versions[PRJ]!,
-      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
-    };
     const prevHosts = useHostsStore.getState();
-    useUiStore.setState(oldUi, true);
-    useHostsStore.setState({ hosts: db.hosts });
-    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
-    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
-    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
-    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
-    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
-    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
-    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
-    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
-    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
-    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
-    vi.spyOn(api, "threadEdits").mockResolvedValue({ version: project.head!, edits: [] });
     try {
-      await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
-      await act(async () => {});
       // In Working, a row names what it starts after, and its tip says why.
-      const workingToggle = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")]
-        .find(b => b.textContent?.startsWith("Working"))!;
-      if (workingToggle.getAttribute("aria-expanded") !== "true") await act(async () => workingToggle.click());
-      const rows = [...container.querySelectorAll<HTMLLIElement>('.review-sec-body[aria-label="Working"] ol > li')];
+      const rows = await mountWorkingRows(db, [
+        ...db.tasks.filter(t => t.state !== "waiting_for_user" && t.state !== "running" && t.state !== "queued"),
+        wipes, highlight, near, captions, typo,
+      ]);
       const word = (text: string) => rows.find(li => li.textContent?.includes(text))?.querySelector(".review-work-step")?.textContent;
       expect(word("Make that bigger")).toBe("After 0:07");
       expect(word("Add captions")).toBe("After the current edit");
@@ -5999,33 +5365,10 @@ describe("the workspace and its column of edits", () => {
       state: "queued", context: { branch: "main", version: project.head! }, createdAt: "2026-12-01T10:01:00.000Z" });
     const last = Task.parse({ ...base, id: "task_last", kind: "edit", instruction: "Brighten the whole video",
       state: "queued", context: { branch: "main", version: project.head! }, createdAt: "2026-12-01T10:02:00.000Z" });
-    const data: ProjectData = {
-      id: PRJ, project, timeline: db.timelines[project.head!]!, media: project.media, changes: db.changes, notes: db.notes, renders: db.renders,
-      tasks: [...db.tasks.filter(t => t.state === "done"), asking, next, last], taskEvents: db.taskEvents, versions: db.versions[PRJ]!,
-      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
-    };
     const prevHosts = useHostsStore.getState();
-    useUiStore.setState(oldUi, true);
-    useHostsStore.setState({ hosts: db.hosts });
-    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
-    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
-    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
-    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
-    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
-    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
-    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
-    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
-    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
-    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
-    vi.spyOn(api, "threadEdits").mockResolvedValue({ version: project.head!, edits: [] });
     try {
-      await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
-      await act(async () => {});
       // In Working, the next one says it waits for the answer, and nothing says Scarlet is working on either.
-      const workingToggle = [...container.querySelectorAll<HTMLButtonElement>(".review-rail-foot .review-sec")]
-        .find(b => b.textContent?.startsWith("Working"))!;
-      if (workingToggle.getAttribute("aria-expanded") !== "true") await act(async () => workingToggle.click());
-      const rows = [...container.querySelectorAll<HTMLLIElement>('.review-sec-body[aria-label="Working"] ol > li')];
+      const rows = await mountWorkingRows(db, [...db.tasks.filter(t => t.state === "done"), asking, next, last]);
       const row = (text: string) => rows.find(li => li.textContent?.includes(text));
       expect(row("Add captions")?.querySelector(".review-work-step")?.textContent).toBe("Answer Scarlet first");
       expect(row("Brighten the whole video")?.querySelector(".review-work-step")?.textContent).toBe("After “Add captions”");
@@ -6122,24 +5465,7 @@ describe("the workspace and its column of edits", () => {
       return createdWholeTask;
     });
     const saveChoices = vi.spyOn(api, "saveCutChoices").mockResolvedValue({ change: passChange } as never);
-    useUiStore.setState(oldUi, true);
-    useHostsStore.setState({ hosts: db.hosts });
-    useProjectStore.setState({
-      current: data,
-      status: "ready",
-      load: vi.fn(),
-      refreshHead: vi.fn(),
-      loadTaskEvents: vi.fn().mockResolvedValue(undefined),
-      createTask: createTask as never,
-    });
-    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
-    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
-    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
-    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
-    vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
-    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
-    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
-    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
+    stubWorkspace(db, data, { hosts: true, store: { createTask: createTask as never } });
     vi.spyOn(api, "cutReview").mockResolvedValue({
       review: {
         original: db.timelines[project.head!]!,
@@ -6147,7 +5473,6 @@ describe("the workspace and its column of edits", () => {
         cuts: [{ removed: { start: 2, end: 4 } }, { removed: { start: 8, end: 10 } }],
       } as never,
     });
-    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
     vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, threadId) => ({
       version: project.head!,
       edits: threadId === ownerThreadId ? [
@@ -6336,33 +5661,16 @@ describe("the workspace and its column of edits", () => {
       createdAt: "2026-12-01T10:03:00.000Z",
       startedAt: "2026-12-01T10:03:01.000Z",
     });
-    const data: ProjectData = {
-      id: PRJ,
-      project,
+    const data = makeProjectData(db, {
       timeline: longTimeline,
-      media: project.media,
       changes: [editChange],
       notes: [],
-      renders: db.renders,
       tasks: [editThreadTask, ask1, ask2],
       taskEvents: {},
-      versions: db.versions[PRJ]!,
-      fullRenderKeys: { context: fullRenderContext(project), preview: db.renders.find(r => r.kind === "full")!.key, delivery: "current-delivery" },
-    };
+    });
     const previewSpy = vi.spyOn(player, "previewRange").mockImplementation(() => () => {});
     const pauseSpy = vi.spyOn(player, "pause");
-    useUiStore.setState(oldUi, true);
-    useProjectStore.setState({ current: data, status: "ready", load: vi.fn(), refreshHead: vi.fn(), loadTaskEvents: vi.fn().mockResolvedValue(undefined) });
-    vi.spyOn(api, "renders").mockResolvedValue({ renders: [] });
-    vi.spyOn(api, "preparePlayback").mockResolvedValue(undefined);
-    vi.spyOn(api, "cutPlaybackFile").mockRejectedValue(new Error("Still streaming"));
-    vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
-    vi.spyOn(api, "recordEditReview").mockResolvedValue(undefined);
-    vi.spyOn(api, "settings").mockResolvedValue({ settings: db.settings, transcriptionAvailable: true });
-    vi.spyOn(api, "skills").mockResolvedValue({ skills: [] });
-    vi.spyOn(api, "waveform").mockImplementation(async (mediaId, from, to) => ({ mediaId, from, to, peaks: [0.2, 0.8] }));
-    vi.spyOn(api, "cutReview").mockResolvedValue({ review: null });
-    vi.spyOn(api, "retakes").mockResolvedValue({ groups: [] } as never);
+    stubWorkspace(db, data);
     vi.spyOn(api, "threadEdits").mockImplementation(async (_projectId, id) => ({
       version: project.head!,
       edits: id === editThreadTask.id ? [
@@ -6778,6 +6086,120 @@ describe("the workspace and its column of edits", () => {
     await act(async () => card()!.querySelector<HTMLButtonElement>('[data-log-control="mark-done"]')!.click());
     expect(card()).toBeNull();
     expect([...container.querySelectorAll(".review-sec .review-sec-num")].map(el => el.textContent)).toEqual(["0", "0", "2"]);
+  });
+
+  describe("a reply about a moment of the video", () => {
+    const reply = (id: string, time: number, version: string, over: Partial<Task> = {}) => Task.parse({
+      id, projectId: PRJ, kind: "edit", agent: "claude", instruction: `Is ${id} too long?`, createdBy: { type: "human", name: "Editor" },
+      context: { time, version }, state: "done", summary: `The ${id} is fine.`,
+      createdAt: "2026-12-20T10:00:00.000Z", finishedAt: "2026-12-20T10:02:00.000Z", ...over,
+    });
+    const item = (id: string) => container.querySelector<HTMLElement>(`[data-conversation-key="${id}"]`)!;
+    const row = (id: string) => item(id).querySelector<HTMLButtonElement>(".conversation-row")!;
+    const card = () => container.querySelector<HTMLElement>(".edit-card.is-reply");
+    const click = (button: HTMLElement) => act(async () => { button.click(); });
+    const key = (name: string, over: KeyboardEventInit = {}) => act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true, ...over }));
+    });
+    const counts = () => [...container.querySelectorAll(".review-sec .review-sec-num")].map(el => el.textContent);
+
+    /** The project as it is once an edit took the first two seconds and 6 to 7 s out of the version the replies were asked on. */
+    async function open(tasks: Task[], cut = true) {
+      vi.spyOn(previews, "useCutFrame").mockImplementation(src => src);
+      const { data } = setupReview();
+      const asset = data.media.find(m => m.kind === "video")!;
+      const kept = (version: string, ...stretches: [number, number][]) => {
+        let at = 0;
+        const clips = stretches.map(([sourceIn, sourceOut]) => {
+          const clip = makeMediaClip(asset.id, sourceIn, sourceOut, at);
+          at += sourceOut - sourceIn;
+          return clip;
+        });
+        return { ...data.timeline!, version, tracks: [{ ...makeTrack("video", "Video"), clips }] };
+      };
+      const asked = kept("asked", [0, 10]), now = kept("now", [2, 6], [7, 10]);
+      const read = vi.spyOn(api, "timeline").mockImplementation(async (_project, version) => {
+        if (version !== "asked") throw new Error("Not asked for");
+        return { timeline: asked };
+      });
+      const timeline = cut ? now : asked;
+      useProjectStore.setState({ current: { ...data, project: { ...data.project, head: timeline.version }, timeline, tasks, changes: [], notes: [] } });
+      const seek = vi.spyOn(player, "seek").mockImplementation(() => {});
+      vi.spyOn(player, "pause").mockImplementation(() => {});
+      await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+      for (let i = 0; i < 4; i++) await act(async () => {});
+      return { read, seek };
+    }
+
+    it("is timed on the video as it runs now, and has no time once that footage is gone", async () => {
+      const { seek } = await open([reply("opening", 5, "asked"), reply("pause", 6.5, "asked"), reply("ending", 5, "now")]);
+      // The opening's footage plays two seconds sooner, and nothing says 0:05 for it.
+      expect(row("opening").textContent).toContain("0:03 · New reply");
+      expect(item("opening").querySelector(".review-poster img")?.getAttribute("src")).toContain("/versions/now/frame?frame=90&");
+      await click(row("opening"));
+      expect(seek).toHaveBeenCalledExactlyOnceWith(3, true);
+      expect(card()?.querySelector(".edit-card-time")?.textContent).toBe("0:03");
+      // The pause is no longer in the video.
+      seek.mockClear();
+      expect(row("pause").querySelector(".review-poster-time")).toBeNull();
+      expect(item("pause").querySelector(".review-poster img")).toBeNull();
+      await click(row("pause"));
+      expect(card()?.textContent).toContain("The pause is fine.");
+      expect(card()?.querySelector(".edit-card-time")).toBeNull();
+      expect(seek).not.toHaveBeenCalled();
+      // One asked on the video as it runs now keeps its own time.
+      expect(row("ending").textContent).toContain("0:05 · New reply");
+      await click(row("ending"));
+      expect(seek).toHaveBeenCalledExactlyOnceWith(5, true);
+    });
+
+    it("reads the version of one in Done only once Done is open", async () => {
+      const task = reply("opening", 5, "asked");
+      localStorage.setItem("scarlet.conversations." + JSON.stringify([PRJ, "main", null]), JSON.stringify({
+        opening: { answer: JSON.stringify([task.id, task.finishedAt]), done: true },
+      }));
+      const { read } = await open([task]);
+      expect(counts()).toEqual(["0", "0", "1"]);
+      expect(read).not.toHaveBeenCalled();
+      await click(container.querySelector<HTMLElement>(".review-rail-foot .review-sec:last-of-type")!);
+      for (let i = 0; i < 4; i++) await act(async () => {});
+      expect(row("opening").textContent).toContain("0:03 · Replied");
+    });
+
+    it("goes back to Needs review with its card open when ⌘Z takes back its Done, before the step ahead of it", async () => {
+      const clear = () => useUndoStore.setState({ steps: [], notice: undefined, error: undefined, undoing: undefined });
+      clear();
+      onTestFinished(clear);
+      await open([reply("opening", 5, "asked"), reply("ending", 6, "asked", { createdAt: "2026-12-20T09:00:00.000Z", finishedAt: "2026-12-20T09:01:00.000Z" })], false);
+      recordUndo({ kind: "keep", word: "Keep", projectId: PRJ, threadId: "earlier", refs: [], edit: { changeId: "earlier", spot: 0 } });
+      await click(row("opening"));
+      await key("d");
+      expect(card()?.textContent).toContain("The ending is fine.");
+      expect(counts()).toEqual(["1", "0", "1"]);
+
+      await key("z", { metaKey: true });
+      expect(counts()).toEqual(["2", "0", "0"]);
+      expect(card()?.textContent).toContain("The opening is fine.");
+      expect(card()?.querySelector('[data-log-control="mark-done"]')).not.toBeNull();
+      expect(useUndoStore.getState().steps.map(step => step.kind)).toEqual(["keep"]);
+      expect(useUndoStore.getState().notice).toMatchObject({ phase: "done", word: "done" });
+    });
+
+    it("puts the cursor in the message box when Reply is pressed with its conversation already open", async () => {
+      await open([reply("opening", 5, "asked")], false);
+      await click(row("opening"));
+      await key("r");
+      const panel = container.querySelector<HTMLElement>("#conversation-panel")!;
+      const box = () => panel.querySelector<HTMLTextAreaElement>(".composer-input textarea")!;
+      expect(panel.hidden).toBe(false);
+      for (const press of [() => key("r"), () => click(card()!.querySelector<HTMLElement>('[data-log-control="revise-edit"]')!)]) {
+        await act(async () => box().blur());
+        expect(document.activeElement).not.toBe(box());
+        await press();
+        expect(panel.hidden).toBe(false);
+        expect(document.activeElement).toBe(box());
+      }
+    });
   });
 
   it("keeps timestamps clickable across sent bubbles, replies, answered questions, quotes, and the follow-up box", async () => {

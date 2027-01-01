@@ -129,6 +129,8 @@ export class AgentHost {
   private wsTimer: NodeJS.Timeout | null = null;
   private loopPromise: Promise<void> | null = null;
   private quotaRefreshPromise: Promise<void> | null = null;
+  private refreshAgentsPromise: Promise<void> | null = null;
+  private refreshAgentsQueued = false;
   private claudeConfirmation?: Promise<SubscriptionQuota | undefined>;
   private quotaQueued: { agents: Set<AgentId> | null; promise: Promise<void> } | null = null;
   private lastQuotaAt = new Map<AgentId, number>();
@@ -326,6 +328,38 @@ export class AgentHost {
   }
 
   // -- registration & heartbeat ---------------------------------------------
+
+  /** Re-detect installed CLIs and push the updated list to the engine (and linked peers). Coalesces overlapping calls. */
+  async refreshAgents(): Promise<void> {
+    if (this.stopped) return;
+    if (this.refreshAgentsPromise) {
+      this.refreshAgentsQueued = true;
+      return this.refreshAgentsPromise;
+    }
+    const run = (async () => {
+      try {
+        const previous = new Map(this.agents.map((a) => [a.id, a]));
+        const fresh = await this.detectAgents();
+        if (this.stopped) return;
+        this.agents = fresh.map((agent) => {
+          const old = previous.get(agent.id);
+          return old?.quota && isQuotaEligible(agent) && old.version === agent.version ? { ...agent, quota: old.quota } : agent;
+        });
+        await this.heartbeat();
+        this.wake();
+      } catch (err) {
+        this.log(`could not refresh assistants: ${errMsg(err)}`);
+      }
+    })().finally(() => {
+      if (this.refreshAgentsPromise === run) this.refreshAgentsPromise = null;
+      if (this.refreshAgentsQueued && !this.stopped) {
+        this.refreshAgentsQueued = false;
+        void this.refreshAgents();
+      }
+    });
+    this.refreshAgentsPromise = run;
+    return run;
+  }
 
   private async detectAgents(): Promise<AgentAvailability[]> {
     const started = performance.now();
@@ -556,6 +590,10 @@ export class AgentHost {
         const ev = JSON.parse(data.toString()) as { type?: string; task?: Task; force?: boolean };
         if (ev.type === "host.quota_refresh") {
           void this.refreshQuotas({ force: Boolean(ev.force) });
+          return;
+        }
+        if (ev.type === "host.refresh_agents") {
+          void this.refreshAgents();
           return;
         }
         if (ev.type !== "task.updated" || !ev.task) return;
@@ -855,6 +893,7 @@ export class AgentHost {
           return; // Confirm delivery with the engine when the runner stops.
         }
         if (ev.type === "result") return; // summary goes in complete()
+        if (ev.type === "error") lastError = ev.text;
         void events.post({ type: ev.type, text: ev.text, data: ev.data });
       },
     });
@@ -869,6 +908,7 @@ export class AgentHost {
       + `${seen.tool} tool call${seen.tool === 1 ? "" : "s"}, ${seen.error} error${seen.error === 1 ? "" : "s"}${r.usage ? `, ${r.usage.inputTokens + r.usage.outputTokens} tokens` : ""}`);
 
     const runStarted = performance.now();
+    let lastError: string | undefined;
     let result = await run(prepared);
     ended(result, runStarted);
     // One report per claim replaces the last, so a failed resume's tokens go with the fresh run's.
@@ -884,6 +924,7 @@ export class AgentHost {
         }
         setActiveCwd(fresh.cwd);
         const freshStarted = performance.now();
+        lastError = undefined;
         result = await run(fresh, usage);
         ended(result, freshStarted);
       } catch (err) {
@@ -934,7 +975,8 @@ export class AgentHost {
     else if (authFailed) await this.markAgentSignedOut(task.agent);
     const error = confirmedQuota ? "Claude couldn’t finish this request. Try again." : plainAuthError(task.agent, rawError) ?? rawError;
     const summary = confirmedQuota && result.summary === rawError ? undefined : result.summary || undefined;
-    await events.post({ type: "error", text: error });
+    // Runners such as Gemini emit their fatal error via onEvent before returning; avoid posting it twice.
+    if (lastError !== error) await events.post({ type: "error", text: error });
     return complete("failed", summary, error, !!result.timedOut, sessionId);
   }
 
@@ -1029,6 +1071,7 @@ export class AgentHost {
         SCARLET_PROJECT: task.projectId,
         SCARLET_TASK: task.id,
         SCARLET_TASK_STARTED_AT: task.startedAt,
+        SCARLET_IMAGE_GENERATION: task.kind === "image_generate" ? "1" : undefined,
         SCARLET_AGENT: task.agent,
         SCARLET_MODEL: task.model ?? this.config.models?.[task.agent],
         SCARLET_WORKDIR: artifacts,
@@ -1061,7 +1104,7 @@ function withQuota(agent: AgentAvailability, quota: SubscriptionQuota): AgentAva
  */
 export function claimableAgents(agents: AgentAvailability[]): AgentAvailability[] {
   return agents.filter(a => a.installed && (isExtraProvider(a.id) || a.id === "opencode"
-    ? a.loggedIn === true && (a.models?.length ?? 0) > 0
+    ? a.loggedIn === true && ((a.models?.length ?? 0) > 0 || Object.values(a.modelOptions ?? {}).some(o => o.outputModalities?.includes("image")))
     : a.loggedIn !== false && (CLI_AGENTS as string[]).includes(a.id)));
 }
 

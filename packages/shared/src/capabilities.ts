@@ -202,18 +202,19 @@ function validResultChars(value: unknown): value is number {
  * models that don't. `agy` (`agent: "gemini"`) offers Claude and GPT models alongside Gemini; only Gemini models hear
  * WAV files opened there (2026-11-23: `agy` + `claude-opus-5-5` received `source_audio` WAVs it couldn't hear).
  */
-const AUDIO_FILE_MODELS: Record<string, RegExp> = { gemini: /(?:^|\/)gemini\b/i };
+const AUDIO_FILE_MODELS: Record<string, RegExp> = { gemini: /(?:^|\/)(?:gemini|agy-cobalt)\b/i };
 
 /**
  * Models that watch a video file opened through their harness's file viewer, picture and sound together. Checked
  * through `agy acp` on 2026-11-29: Gemini 4 Neon, Carbon and Argon and Gemini Pro Orchestrator (and its Neon) said the
  * spoken sentence and the on-screen word of a test clip; Claude Opus 5.5 there was refused the file ("video/mp4 is not
  * supported by the current model"); Gemini 3.8 Flash and Gemini 4 Hydrogen got the frames without the sound and read
- * the spoken sentence as text on screen, which it never was, so they aren't counted.
+ * the spoken sentence as text on screen, which it never was, so they aren't counted. Checked on 2026-12-24: Gemini
+ * Cobalt (`agy-cobalt-medium`) passed both the spoken-sentence audio check and the spoken + on-screen MP4 check.
  */
 const VIDEO_FILE_MODELS: Record<string, RegExp> = {
   // The same models at another thinking effort (`gemini-4-neon-medium`, as `pnpm hear` runs it) watch the same way.
-  gemini: /^(?:models\/)?gemini-(?:4-(?:neon|carbon|argon)|pro-orchestrator(?:-neon)?)(?:-(?:minimal|low|medium|high|xhigh|max))?$/i,
+  gemini: /^(?:models\/)?(?:gemini-(?:4-(?:neon|carbon|argon)|pro-orchestrator(?:-neon)?)|agy-cobalt)(?:-(?:minimal|low|medium|high|xhigh|max))?$/i,
 };
 
 /** Deliver reported audio inline unless the client uses files for sound. */
@@ -285,7 +286,8 @@ type SignedInAgent = {
   loggedIn?: boolean;
   model?: string;
   models?: string[];
-  modelOptions?: Record<string, { inputModalities?: string[] }>;
+  modelLabels?: Record<string, string>;
+  modelOptions?: Record<string, Pick<ModelOptions, "inputModalities" | "outputModalities" | "imageGeneration">>;
 };
 
 function inputsFor(a: SignedInAgent, model: string | undefined) {
@@ -414,6 +416,7 @@ export function chooseWatcher(agents: ReadonlyArray<SignedInAgent>, setting: Med
 /** These generators run inside the provider. Their names aren't session model IDs. */
 export const IMAGE_GENERATORS = [
   { agent: "gemini", label: "Nano Banana" },
+  { agent: "codex", label: "GPT Image" },
 ] as const;
 
 export function imageGeneratorForAgent(agent: string | undefined) {
@@ -469,24 +472,44 @@ export type ImageGenerateResult =
   | { state: "failed"; error: string; by: Listener }
   | { state: "unavailable"; reason: string };
 
-/** A generator appears once, even across several chat models or signed-in computers. */
-export function imageGenerationModels(agents: readonly SignedInAgent[]): Listener[] {
-  return IMAGE_GENERATORS.filter(g => agents.some(a => a.id === g.agent && a.installed && a.loggedIn !== false));
+/** A built-in generator can have several session models. Never infer generation from image input. */
+function generatorSessions(a: SignedInAgent) {
+  const models = [...new Set([a.model, ...(a.models ?? [])].filter((m): m is string => !!m))];
+  return (models.length ? models : [undefined]).filter(m =>
+    a.modelOptions?.[m ?? ""]?.imageGeneration ?? (a.id === "gemini"));
 }
 
-/** The session calls the built-in generator. Honor older settings that explicitly picked a session model. */
+export function imageGenerationModels(agents: readonly SignedInAgent[]): Listener[] {
+  const usable = agents.filter(a => a.installed && a.loggedIn !== false);
+  const choices: Listener[] = IMAGE_GENERATORS.filter(g => usable.some(a => a.id === g.agent && generatorSessions(a).length));
+  const seen = new Set<string>();
+  for (const a of usable) {
+    if (!["openrouter", "custom", "lmstudio"].includes(a.id)) continue;
+    for (const [model, options] of Object.entries(a.modelOptions ?? {})) {
+      if (!options.outputModalities?.includes("image") || seen.has(a.id + ":" + model)) continue;
+      seen.add(a.id + ":" + model);
+      choices.push({ agent: a.id, model, label: a.modelLabels?.[model] ?? model });
+    }
+  }
+  return choices;
+}
+
+/** Direct API models require an explicit pick. Older settings may pin the session behind a built-in. */
 export function chooseImageGenerator(agents: readonly SignedInAgent[], setting: MediaModelSetting = "auto"): Listener | undefined {
   const key = mediaModelKey(setting);
   if (key === "off") return undefined;
-  const generators = imageGenerationModels(agents);
-  const generator = key === "auto" ? generators[0] : generators.find(g => key.startsWith(g.agent + ":"));
-  if (!generator) return undefined;
+  const choices = imageGenerationModels(agents);
+  const generator = choices.find(g => !g.model && (key === "auto" || key.startsWith(g.agent + ":")));
+  if (!generator) return selectedHelper(choices, setting);
   const pinned = key === "auto" || key === listenerKey(generator) ? undefined : key.slice(generator.agent.length + 1);
-  const host = agents.find(a => a.id === generator.agent && a.installed && a.loggedIn !== false &&
-    (pinned === undefined || a.model === pinned || a.models?.includes(pinned)));
-  if (!host) return undefined;
-  const runner = pinned ?? host.model ?? host.models?.[0];
-  return withTuning(runner ? { ...generator, model: runner } : generator, setting);
+  for (const a of agents) {
+    if (a.id !== generator.agent || !a.installed || a.loggedIn === false) continue;
+    const sessions = generatorSessions(a);
+    if (!sessions.length || (pinned !== undefined && !sessions.includes(pinned))) continue;
+    const model = pinned ?? sessions[0];
+    return withTuning(model ? { ...generator, model } : generator, setting);
+  }
+  return undefined;
 }
 
 export function agentCapabilities(agent: string | undefined, override?: Partial<AgentCapabilities> | string, model?: string, inputs?: readonly string[]): AgentCapabilities {

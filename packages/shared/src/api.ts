@@ -149,6 +149,7 @@ import {
   ChangeState,
   DEFAULT_PREVIEW_HEIGHT,
   Id,
+  ChatModel,
   LocalTranscriptionModel,
   MediaFolderPath,
   Project,
@@ -703,6 +704,7 @@ export interface ElevenLabsTranscriptionSetup {
 }
 
 export const ServerSettings = z.object({
+  defaultProjectModel: ChatModel.optional(),
   telemetryEnabled: z.boolean().default(true),
   /** The engine used for transcription. "none" is only for builds where transcription is unavailable. */
   transcription: z.object({

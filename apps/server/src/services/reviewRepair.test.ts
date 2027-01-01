@@ -10,7 +10,7 @@ import type { Ctx } from "../context.js";
 import { proposeChange, submitDialogueCuts } from "./changes.js";
 import { adjustAppliedCut, recordHistoryEdit, rejectEdits } from "./cutHistory.js";
 import { guardReviewRepair, type Repairs } from "./reviewRepair.js";
-import { completeTask, createTask, saveTask } from "./tasks.js";
+import { completeTask, createTask } from "./tasks.js";
 import { resolveTimeline, storeVersion } from "./timeline.js";
 
 /** A project of its own on a real engine, both gone again after. */
@@ -670,7 +670,7 @@ it("reads what the editor decided far from its passages once, however often a re
   expect(() => reads(fixed, cut(9, 10))).toThrow(/the editor’s own change at 9\.50 s/);
 });
 
-it.each(["the final review", "the spoken directions"])("looks again at a picture it repaired when %s finished first", order => onEngine((ctx, projectId) => {
+it("finishing an edit with recorded directions and graphics starts no follow-up work", () => onEngine((ctx, projectId) => {
   const user = localUser(ctx), named = (kind: Task["kind"]) => ctx.repos.tasks.select("kind = ?", [kind], "rowid");
   const done = (task: Task, summary: string) => completeTask(ctx, ctx.repos.tasks.get(task.id)!, { state: "done", summary });
   const save = (task: Task, ops: TimelineOp[], start: number, end: number) => proposeChange(ctx, user, projectId, { taskId: task.id, intent: "requested", skipRender: true,
@@ -684,17 +684,9 @@ it.each(["the final review", "the spoken directions"])("looks again at a picture
     cuts: [{ start: 10, end: 14, review: false, kind: "coaching", reason: "A note to the editor." }] });
   save(task, [{ op: "addTrack", track: { id: "over", kind: "video", name: "Graphics", muted: false, hidden: false, clips: [makeMediaClip("chart", 0, 5, 18, { id: "prices", volume: 0 })] } }], 18, 23);
   done(task, "Done");
-  const [review] = named("watch_review_check"), [directions] = named("instruction_check");
-  const answers = [() => done(review!, JSON.stringify([{ start: 18, end: 23, check: "The chart shows last year’s prices.", picture: "It shows last year’s prices as the speaker gives this year’s." }])),
-    () => done(directions!, JSON.stringify([{ id: 1, status: "repair", todo: "Show the demos." }]))];
-  for (const answer of order === "the final review" ? answers : answers.reverse()) answer();
-  const [repair, ...more] = named("edit").filter(t => t.context.reviewRepair);
-  expect(more).toEqual([]);
-  expect(repair!.context.reviewRepair!.findings).toHaveLength(2);
-  const run = saveTask(ctx, { ...repair!, state: "running" });
-  save(run, [{ op: "updateClip", clipId: "prices", patch: { transform: { scale: 0.8 } } }], 18, 23);
-  done(run, "Fixed the chart.");
-  expect(named("watch_review_check").filter(t => t.context.checksTaskId === run.id)).toHaveLength(1);
+  expect(named("watch_review_check")).toEqual([]);
+  expect(named("instruction_check")).toEqual([]);
+  expect(named("edit")).toHaveLength(1);
 }));
 
 it("lets go of a Keep once a later request changed what was kept, or when it spans most of the video", () => {

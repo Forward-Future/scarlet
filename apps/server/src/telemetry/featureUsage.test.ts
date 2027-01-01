@@ -30,6 +30,7 @@ it.each([
   ["POST", "/projects/p1/narration/generate", "narration.generate"],
   ["PUT", "/projects/p1/media/m1/relink", "media.relink"],
   ["POST", "/speech", "speech.dictate"],
+  ["POST", "/speech/local/final", "speech.dictate"],
   ["PATCH", "/settings", "settings.update"],
   ["POST", "/skills", "skill.create"],
   ["POST", "/skills/from-change", "skill.from_change"],
@@ -78,6 +79,7 @@ it.each([
 
 it.each([
   ["GET", "/projects"],
+  ["POST", "/speech/local/preview"],
   ["GET", "/projects/p1"],
   ["GET", "/settings"],
   ["GET", "/projects/p1/watched-folders"],
@@ -140,7 +142,7 @@ it("names each feature once, as area.action", () => {
  * permission choices, and requests with an event of their own (tasks, renders, edit reviews).
  */
 const NOT_FEATURES = new Set([
-  "POST /hosts/register", "POST /hosts/:x/heartbeat", "POST /hosts/:x/claim", "POST /hosts/quota/refresh",
+  "POST /hosts/register", "POST /hosts/:x/heartbeat", "POST /hosts/:x/claim", "POST /hosts/quota/refresh", "POST /hosts/refresh",
   "POST /projects/:x/tasks", "POST /tasks/:x/complete", "POST /projects/:x/renders", "DELETE /renders/:x/owners/:x",
   "POST /projects/:x/renders/priority",
   // A headless script gets a streaming response before its file is saved. Do not count it as an editor action.
@@ -154,11 +156,11 @@ const NOT_FEATURES = new Set([
   // Looking up voice and dictionary options only reads the catalog.
   "POST /narration/options", "POST /projects/:x/narration/options",
   "POST /media/expand-paths", "POST /kits/inspect", "POST /projects/:x/media/import-frame", "POST /projects/:x/media/:x/prepare",
-  "POST /speech/warm",
+  "POST /speech/warm", "POST /speech/local/preview",
   // Keep speech transcription account actions on this computer.
   "POST /settings/elevenlabs/connect", "POST /settings/elevenlabs/disconnect",
   "POST /projects/:x/versions/:x/cut-playback-file", "POST /projects/:x/versions/:x/prepare-playback",
-  "POST /projects/:x/hand-off", "POST /projects/:x/tasks/:x/learnings", "POST /projects/:x/tasks/:x/learning-question",
+  "POST /projects/:x/hand-off", "POST /projects/:x/independent-review", "POST /projects/:x/tasks/:x/learnings", "POST /projects/:x/tasks/:x/learning-question",
   "POST /projects/:x/tasks/:x/style-guide-edit",
   "POST /projects/:x/tasks/:x/style-guide-preview-backdrop",
   "POST /projects/:x/tasks/:x/learn-draft", "POST /projects/:x/tasks/:x/learn-watch", "POST /projects/:x/tasks/:x/learn-listen",
@@ -175,7 +177,7 @@ const NOT_FEATURES = new Set([
   "POST /projects/:x/media/:x/show-area/ask", "POST /projects/:x/media/from-style-sound", "POST /projects/:x/media/from-style-media",
   "POST /projects/:x/graphics", "POST /projects/:x/graphics/preview",
   "PUT /projects/:x/style-guide", "DELETE /projects/:x/style-guide", "POST /projects/:x/web-captures",
-  "POST /projects/:x/web-images/search", "POST /projects/:x/web-images/download", "POST /projects/:x/web-sounds",
+  "POST /projects/:x/web-search", "POST /projects/:x/web-images/search", "POST /projects/:x/web-images/download", "POST /projects/:x/web-sounds",
   "POST /projects/:x/web-videos/search", "POST /projects/:x/web-videos", "POST /style-guides/:x/assets/:x/read", "POST /style-guides/:x/preview",
   "POST /learn/:x/preview",
   "POST /settings/youtube/cancel", "POST /changes/:x/cut-review", "POST /projects/:x/changes/:x/cut-review",
@@ -189,7 +191,7 @@ const NOT_FEATURES = new Set([
   "POST /receive", "PUT /receive/:x/:x", "DELETE /receive/:x/:x",
   "POST /install-server",
   // Updating your other computers: each app reporting its ready update, and asking the others to restart into theirs.
-  "PUT /app-update", "POST /updates/check", "POST /updates/restart",
+  "PUT /app-update", "POST /updates/check", "POST /updates/restart", "POST /provider-updates/start",
 ]);
 
 it("classifies every request that changes something", () => {

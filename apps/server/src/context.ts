@@ -186,6 +186,8 @@ export interface ServerOptions {
   prepareSourceProxies?: boolean;
   /** Read new footage's pictures before a request asks (the desktop engine). It fetches the models it needs. */
   readPicturesAhead?: boolean;
+  /** Scan spoken recordings' dialogue pages ahead of any pass (defaults to enabled; set false to skip speculative scans). */
+  scanDialogueAhead?: boolean;
   /** Run desktop database maintenance, including startup backups and background checkpoints. */
   backgroundCheckpoints?: boolean;
   /** Look up prices for models the shipped price list doesn't have. */
@@ -428,7 +430,7 @@ export function createContext(options: ServerOptions): Omit<Ctx, "renders"> {
     const recent = db.prepare(`SELECT task_id, project_id FROM task_usage GROUP BY task_id ORDER BY max(at) DESC LIMIT 200`)
       .all() as { task_id: string; project_id: string }[];
     for (const r of recent) {
-      const usage = repos.usage.taskTotals(r.task_id);
+      const usage = repos.usage.taskTotals(r.task_id, { projectId: r.project_id });
       if (usage.estimatedApiCostUsd != null) ctx.bus.publish({ type: "task.usage", projectId: r.project_id, taskId: r.task_id, usage });
     }
   };

@@ -55,6 +55,19 @@ export function checkoutVersion(ctx: Ctx, user: User, projectId: string, target:
   }, "immediate")();
 }
 
+/** Shared timeline reader and call-scoped change memo for a single read-only `planRevert`. */
+function historyReaders(ctx: Ctx, project: Pick<Project, "id" | "head">) {
+  const saved = sharedVersions(ctx.repos.versions, project.id);
+  const changes = new Map<string, ReturnType<typeof ctx.repos.changes.get>>();
+  return {
+    read: (id: string) => saved(id) ?? resolveTimeline(ctx, project, id),
+    changeOf: (id: string) => {
+      if (!changes.has(id)) changes.set(id, ctx.repos.changes.get(id));
+      return changes.get(id)!;
+    },
+  };
+}
+
 export function recordHistoryEdit(ctx: Ctx, user: User, projectId: string, target: string,
   action: "revert" | "restore", expectedHead: string, branch: string, opts: { allowBackgroundBranch?: boolean; branchId?: string } = {}) {
   return ctx.db.transaction(() => {
@@ -65,9 +78,9 @@ export function recordHistoryEdit(ctx: Ctx, user: User, projectId: string, targe
     if (!selected) throw notFound("version");
     let result = selected.timeline;
     if (action === "revert") {
+      const { read, changeOf } = historyReaders(ctx, project);
       try {
-        result = planRevert(ctx.repos.versions.links(projectId), head, target, project.settings.fps,
-          id => resolveTimeline(ctx, project, id), id => ctx.repos.changes.get(id));
+        result = planRevert(ctx.repos.versions.links(projectId), head, target, project.settings.fps, read, changeOf);
       } catch (e) {
         if (e instanceof HistoryConflict) throw conflict("revert_conflict", e.message);
         throw e;
@@ -313,7 +326,8 @@ function withoutSaves(ctx: Ctx, project: Pick<Project, "id" | "head" | "settings
     links.push({ version: pending, parent: from, revertsVersion: version, changeId: null, pending: true });
     from = pending;
   });
-  return planRevert(links, from, versions.at(-1)!, project.settings.fps, id => resolveTimeline(ctx, project, id), id => ctx.repos.changes.get(id));
+  const { read, changeOf } = historyReaders(ctx, project);
+  return planRevert(links, from, versions.at(-1)!, project.settings.fps, read, changeOf);
 }
 
 /**
@@ -733,8 +747,8 @@ export function rejectEdits(ctx: Ctx, user: User, projectId: string, threadId: s
       // it as one row at spot 0 while none of its spots stands apart (`collapsedSweep`): rejecting that row takes the
       // whole sweep out. Once the list shows its spots as rows of their own, spot 0 is only its own clip.
       if (!everyEdit && !activeUnlisted.length && named && named.length >= 3 && spots.size === 1 && spots.has(0)) {
-        const before = ctx.repos.versions.get(projectId, change.appliedOnto ?? change.fromVersion)?.timeline;
-        const after = ctx.repos.versions.get(projectId, version)?.timeline;
+        const before = read(change.appliedOnto ?? change.fromVersion);
+        const after = read(version);
         // The edits that replace one of its spots since. `json_each` has a `json` column of its own, so the table's is named.
         const replacing = ctx.repos.changes.select(`project_id = ? AND EXISTS (SELECT 1 FROM json_each(changes.json, '$.timelineEdits') AS e
           WHERE json_extract(e.value, '$.replaces.changeId') = ?)`, [projectId, change.id]);

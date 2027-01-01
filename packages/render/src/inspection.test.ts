@@ -25,7 +25,7 @@ it("selects the same original VFR frames and preserves their labels when reusing
   try {
     const file = join(dir, "anamorphic.mkv");
     await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30:d=2",
-      "-vf", "select='not(mod(n,3))+gte(t,1)',setsar=4/3", "-fps_mode", "vfr", "-c:v", "libx264", "-threads", "1", file]);
+      "-vf", "select='not(mod(n,3))+gte(t,1)',setsar=4/3", "-fps_mode", "vfr", "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", file]);
     // Before 6.1 FFmpeg can't keep the pictures with their own times, so after one attempt the recording is read twice.
     const [, major, minor] = /version\s+n?(\d+)\.(\d+)/i.exec(await exec.ffmpegVersion()) ?? [];
     const reads = Number(major) < 6 || Number(major) === 6 && Number(minor) < 1 ? 3 : 2;
@@ -74,7 +74,7 @@ it("can count a faint change that the default activity threshold leaves out", as
     // The whole picture brightens at 0.5 s by exactly the default threshold, which counts only larger steps.
     const file = join(dir, "faint.mp4");
     await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=c=0x606060:s=320x180:r=25:d=1",
-      "-vf", "format=yuv420p,geq=lum='p(X,Y)+20*gte(T,0.5)':cb='p(X,Y)':cr='p(X,Y)'", "-c:v", "libx264", "-qp", "0", "-threads", "1", file]);
+      "-vf", "format=yuv420p,geq=lum='p(X,Y)+20*gte(T,0.5)':cb='p(X,Y)':cr='p(X,Y)'", "-c:v", "libx264", "-preset", "ultrafast", "-qp", "0", "-threads", "1", file]);
     const opts = { origin: 0, fps: 25, count: 6, mode: "activity" as const };
     await expect(pictureActivity(file, { start: 0, end: 1 }, { ...opts, maxFrames: 4 })).rejects.toThrow("Too many pictures");
     expect((await contactSheet(file, { start: 0, end: 1 }, opts)).changedFrames).toBe(0);
@@ -87,7 +87,7 @@ it("finds the same frames and motion when the original decodes on the GPU, or fa
   try {
     const file = join(dir, "moving.mp4");
     await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30:d=2",
-      "-c:v", "libx264", "-pix_fmt", "yuv420p", "-threads", "1", file]);
+      "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-threads", "1", file]);
     for (const mode of ["uniform", "activity", "scene"] as const) {
       const opts = { origin: 0, fps: 30, count: 6, mode, sourceWidth: 1280 };
       const range = { start: .2, end: 1.7 };
@@ -110,7 +110,7 @@ it("says why a frame, a sheet and a motion measure were decoded on the CPU when 
   try {
     const file = join(dir, "moving.mp4");
     await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=2",
-      "-c:v", "libx264", "-pix_fmt", "yuv420p", "-threads", "1", file]);
+      "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-threads", "1", file]);
     const reasons: string[] = [];
     const onFallback = (reason: string) => { reasons.push(reason); };
     const range = { start: .2, end: 1.7 };
@@ -142,7 +142,7 @@ it("reads a window twice when its pictures cannot be kept from the first read, a
   try {
     const file = join(dir, "moving.mp4");
     await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30:d=2",
-      "-c:v", "libx264", "-pix_fmt", "yuv420p", "-threads", "1", file]);
+      "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-threads", "1", file]);
     const reasons: string[] = [];
     const opts = { origin: 0, fps: 30, count: 6, mode: "scene" as const };
     const range = { start: .2, end: 1.7 };
@@ -162,7 +162,7 @@ it("goes straight to each evenly spaced frame of a long window, on the clock the
     // A screen recording that holds still from 60 s to 100 s: no frames between.
     const file = join(dir, "screen.mp4");
     await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=10:d=140",
-      "-vf", "select='lt(t,60.05)+gte(t,100)'", "-fps_mode", "vfr", "-c:v", "libx264", "-threads", "1", file]);
+      "-vf", "select='lt(t,60.05)+gte(t,100)'", "-fps_mode", "vfr", "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", file]);
     const opts = { origin: 5, fps: 10, count: 7, mode: "uniform" as const };
     // A window of up to two minutes is read through as before, and picks its frames by the same rule: the first shown
     // at or after each target. 0, 29.975, 59.95, 89.925 and 119.9 s: 89.925 shows the picture at 100 s.
@@ -193,7 +193,7 @@ it("reads what is on screen while a recording stands still, and at any moment of
       const file = join(dir, name), window = { start: 3, end: 7 }, sheet = { origin: 10, fps: 30, count: 4 };
       await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=red:s=320x180:r=30:d=9", "-f", "lavfi", "-i", "aevalsrc='if(between(t,6,6.05),0.8*sin(2*PI*1000*t),0)':s=48000:d=9",
         "-vf", `drawbox=color=blue:t=fill:enable='gte(t,5.999)',${pictures}`, "-fps_mode", "passthrough", "-force_key_frames", "6", "-g", "300", "-sc_threshold", "0",
-        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", file]);
+        "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", file]);
       const frames = async (range: { start: number; end: number }) => {
         const all: string[] = [];
         await screenFrames(file, range, { fps: 2, width: 32, height: 18 }, (_, rgb) => { all.push(seen(rgb)); });
@@ -269,7 +269,7 @@ it("reads a picture's time where other words run into it", async () => {
   try {
     const file = join(dir, "moving.mp4");
     await capture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=black:s=320x180:r=25:d=2", "-f", "lavfi", "-i", "anullsrc", "-vf",
-      "drawbox=x=100:y=60:w=60:h=60:color=white:t=fill:enable='between(n,20,22)',negate=enable='gte(n,35)'", "-c:v", "libx264", "-threads", "1", "-t", "2", file]);
+      "drawbox=x=100:y=60:w=60:h=60:color=white:t=fill:enable='between(n,20,22)',negate=enable='gte(n,35)'", "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", "-t", "2", file]);
     const range = { start: 0, end: 2 }, opts = { origin: 0, fps: 25, count: 6 };
     const read = () => Promise.all([contactSheet(file, range, { ...opts, mode: "activity" }), contactSheet(file, range, { ...opts, mode: "scene" }),
       reviewWindow(file, range, { ...opts, tempDir: dir })]);
@@ -311,7 +311,7 @@ it("reads a whole movie's frames, black and still pictures, including one that l
     const file = join(dir, "movie.mp4");
     await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=c=black:s=320x180:r=25:d=0.2", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=25:d=1",
       "-filter_complex", "[1:v]tpad=stop_mode=clone:stop_duration=1[moving];[0:v][moving]concat=n=2[v]",
-      "-map", "[v]", "-c:v", "libx264", "-qp", "0", "-pix_fmt", "yuv420p", file]);
+      "-map", "[v]", "-c:v", "libx264", "-preset", "ultrafast", "-qp", "0", "-pix_fmt", "yuv420p", file]);
     const { frames, black, frozen } = await movieFaults(file, 2.2);
     expect(frames).toBe(55);
     expect(black).toEqual([{ start: 0, end: expect.closeTo(0.2, 2) }]);
@@ -327,7 +327,7 @@ it("finds a black stretch, a frozen picture and a jump in level, on the clock th
     await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "color=c=black:s=320x180:r=25:d=1", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=25:d=1",
       "-f", "lavfi", "-i", "sine=frequency=440:duration=3", "-filter_complex",
       "[1:v]tpad=stop_mode=clone:stop_duration=1[moving];[0:v][moving]concat=n=2[v];[2:a]volume='if(lt(t,1),0,1)':eval=frame[a]",
-      "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-qp", "0", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le", "-f", "matroska", file]);
+      "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "ultrafast", "-qp", "0", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le", "-f", "matroska", file]);
     const events = await qualityEvents(file, { start: 0, end: 3 }, 100);
     const black = events.find(event => event.kind === "black")!;
     expect(black.start).toBeCloseTo(100, 1);
@@ -369,7 +369,7 @@ it("packs frames it is handed into one labelled sheet, three to a row", async ()
   const dir = await mkdtemp(join(tmpdir(), "scarlet-pack-"));
   try {
     const file = join(dir, "moving.mp4");
-    await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=1", "-c:v", "libx264", "-pix_fmt", "yuv420p", file]);
+    await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=1", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", file]);
     const times = [0.1, 0.3, 0.5, 0.7];
     const frames = await Promise.all(times.map(t => extractFrame(file, t, { width: 320 })));
     const four = await packSheet(frames, times, false);
@@ -397,7 +397,7 @@ it("grabs the same frame size when the original decodes on the GPU, or on the CP
   try {
     const file = join(dir, "moving.mp4");
     await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30:d=2",
-      "-c:v", "libx264", "-pix_fmt", "yuv420p", "-threads", "1", file]);
+      "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-threads", "1", file]);
     const cpu = await extractFrame(file, 1.2, { width: 320 });
     const gpu = await extractFrame(file, 1.2, { width: 320, decoder: "cuda" });
     expect(jpegSize(gpu)).toEqual(jpegSize(cpu));
@@ -419,7 +419,7 @@ it("keeps a file whose frames need turning on the CPU when the GPU is asked for,
   try {
     const upright = join(dir, "upright.mp4"), rotated = join(dir, "rotated.mp4"), flipped = join(dir, "flipped.mp4"), photo = join(dir, "photo.png");
     await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30:d=2",
-      "-c:v", "libx264", "-pix_fmt", "yuv420p", "-threads", "1", upright]);
+      "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-threads", "1", upright]);
     // A phone's portrait video: the same landscape stream, with a note to show it turned. Then one with a flip alone.
     await runCapture(resolveFfmpeg(), ["-v", "error", "-display_rotation", "90", "-i", upright, "-c", "copy", rotated]);
     await runCapture(resolveFfmpeg(), ["-v", "error", "-display_vflip", "-i", upright, "-c", "copy", flipped]);
@@ -454,7 +454,7 @@ it.skipIf(process.platform === "win32")("draws sheets without time labels and sa
   try {
     const file = join(dir, "clip.mp4");
     await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=25:d=2", "-f", "lavfi", "-i", "sine=d=2",
-      "-c:v", "libx264", "-threads", "1", "-c:a", "aac", file]);
+      "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", "-c:a", "aac", file]);
     const opts = { origin: 0, fps: 25, count: 4, mode: "uniform" as const };
     const labelled = await contactSheet(file, { start: 0, end: 2 }, opts);
     expect(labelled).not.toHaveProperty("note");
@@ -493,7 +493,7 @@ it("streams screenFrames with async callbacks and yields to the event loop durin
   try {
     const file = join(dir, "clip.mp4");
     await runCapture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=20:d=1",
-      "-c:v", "libx264", "-pix_fmt", "yuv420p", "-threads", "1", file]);
+      "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-threads", "1", file]);
     const indices: number[] = [];
     let timerFiredBeforeEnd = false;
     let done = false;
@@ -533,7 +533,7 @@ it("stops a stuck hardware sheet read and retries the same pictures once on the 
   const spy = vi.spyOn(exec, "runCapture");
   try {
     await capture(resolveFfmpeg(), ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=25:d=2",
-      "-c:v", "libx264", "-threads", "1", file]);
+      "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", file]);
     const opts = { origin: 0, fps: 25, count: 2, mode: "uniform" as const };
     const range = { start: 0, end: 1.6 };
     const expected = await contactSheet(file, range, opts);

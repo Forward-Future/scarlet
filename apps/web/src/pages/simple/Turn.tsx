@@ -37,7 +37,7 @@ import { RevisionRecovery } from "./RevisionRecovery";
 import { ReplyJumpPill } from "./ReplyJumpPill";
 import { fallbackRevisionTitle, revisionActionLabel, RevisionTargetHeader, type RevisionTargetInfo } from "./RevisionTargetHeader";
 import { PassSummary, ThreadResult } from "./PassSummary";
-import { useReviewRailReporter } from "./railStore";
+import { useReviewRailReporter, useRowWords } from "./railStore";
 import type { useConversations } from "./Conversations";
 import { callRowKey, isWorking, letGo, noop, PAUSED_HINT, tagOf, type ChatActions, type Nest, type PassList, type ReportReviewMarkers } from "./types";
 import { ReportLink } from "../../components/shell/ReportLink";
@@ -236,7 +236,7 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
   // The overview needs current positions even for requests that have scrolled out of view.
   const section = useRef<HTMLElement>(null);
   const inView = useNearView(section, ".simple-chat");
-  const { listed, rejected, keptCalls, located, projection, settled: listLoaded, opening, head } = useThreadEdits(projectId, thread, inView || !!passList[0]
+  const { listed, rejected, keptCalls, located, locating, projection, settled: listLoaded, opening, head } = useThreadEdits(projectId, thread, inView || !!passList[0]
     || !!rail || !!reportReviewMarkers);
   useLayoutEffect(() => opening ? rail?.beginOpeningList() : undefined, [opening, rail]);
   const { timeline: shownTimeline } = useShownCut();
@@ -245,7 +245,12 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
   const { reviewed, human } = useReviewState(projectId, thread);
   const revising = useRevising(thread);
   useEffect(() => {
-    if (!reportReviewMarkers || !located?.length) return;
+    if (!reportReviewMarkers) return;
+    if (locating) {
+      reportReviewMarkers(thread.id, { head, markers: [], locating: true });
+      return () => reportReviewMarkers(thread.id);
+    }
+    if (!located?.length) return;
     const { humanCallEditKeys } = decidedPassCalls(thread, located, rejected, keptCalls);
     const markers = located.map(edit => {
       const approved = human.has(reviewKey(edit)) || (!edit.recheck && !edit.reviewRef && humanCallEditKeys.has(editKey(edit)));
@@ -254,7 +259,7 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
     });
     reportReviewMarkers(thread.id, { head, markers });
     return () => reportReviewMarkers(thread.id);
-  }, [thread, head, located, rejected, keptCalls, human, reviewed, revising, reportReviewMarkers]);
+  }, [thread, head, located, locating, rejected, keptCalls, human, reviewed, revising, reportReviewMarkers]);
   // A thread with a dialogue pass sums it up on one line instead of listing every cut.
   const waitingPass = openPass(thread, allTasks);
   const pendingPass = !!waitingPass;
@@ -401,7 +406,11 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
   // the request that asked for it, still checking its joins, stays under that row rather than in a block of its own.
   const everyEdit = useMemo(() => rejected.length ? [...listed, ...rejected] : listed, [listed, rejected]);
   // Fallback saved edit list so revision bubbles still name their target edit before threadEdits resolves or after removal.
-  const savedEdits = useMemo(() => threadEditList(thread, media, projectChanges), [thread, media, projectChanges]);
+  // Worked out only for a bubble that needs it: it compares the request with every change in the project.
+  const savedEdits = useMemo(() => {
+    let list: ReturnType<typeof threadEditList> | undefined;
+    return () => list ??= threadEditList(thread, media, projectChanges);
+  }, [thread, media, projectChanges]);
   // The one cut or edit each request was about.
   const targets = new Map(runs.map(run => [run.root, run !== owner ? requestTarget(aimOf(run), finalOf(run), thread.changes, everyEdit, thread.tasks) : undefined] as const));
   // Card-triggered button clicks (Add on a to-do, Reject on an edit card) carry no typed words of the editor's.
@@ -542,7 +551,7 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
       : undefined;
     const aimed = target?.edit;
     const savedEdit = isRevision && !aimed && aimTask.context.changeId && aimTask.context.editIndex !== undefined
-      ? savedEdits.find(e => matchesEdit(e, { changeId: aimTask.context.changeId!, spot: aimTask.context.editIndex! }))
+      ? savedEdits().find(e => matchesEdit(e, { changeId: aimTask.context.changeId!, spot: aimTask.context.editIndex! }))
       : undefined;
     // The same edit can be open from the list on the request that made it. Then this card isn't the one that's open.
     const showingIt = aimed ? actions.showingFrom === run.root && !!actions.showing && matchesEdit(actions.showing, aimed)
@@ -867,6 +876,10 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
   // Keep the full thread for reporting the rail and its markers. Only narrow the messages in the panel.
   const visible = (run: Run) => run === owner || inConversation(run);
   const shared = conversationFocus?.originalIds.size ? conversationFocus : undefined;
+  // The edit's own note, or what its row says when it has none.
+  const note = shared?.edit && editNote(shared.edit);
+  const ownNote = note && note !== shared?.row.label ? note : undefined;
+  const rowWords = useRowWords(ownNote ? undefined : shared?.row);
   const nodes = entries.flatMap((item, i) => {
     if (item.kind === "change" && folded.has(item.change.id)) return [];
     const run = item.taskId ? runOf.get(item.taskId) : undefined;
@@ -889,10 +902,9 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
   for (const run of runs) if (!placed.has(run.root) && visible(run) && !settled(run) && !handledInRail(run)) nodes.push(unit(run));
   // Edits with no request behind them, such as an older change, still list in a card of their own.
   if (!owner && hasRows) nodes.push(<div key="edits" className="req">{editLists()}</div>);
-  const note = shared?.edit && editNote(shared.edit);
   return <section ref={section} className="simple-turn" data-log-label="Edit thread" aria-label={conversationFocus?.thread.title ?? thread.title} data-thread={thread.id}>
     {shared && <div className="simple-msg from-scarlet">
-      <Said full text={note && note !== shared.row.label ? note : shared.row.tipDetail || shared.row.tipMeta || shared.row.label} trail={<>
+      <Said full text={ownNote ?? rowWords ?? ""} trail={<>
         {shared.row.open && <ReplyJumpPill count={1} time={shared.row.displayAt} active={shared.row.on} onClick={shared.row.open} />}
         <button type="button" className="simple-link original-request" aria-expanded={shared.showOriginal} onClick={shared.toggleOriginal}>
           Original request<Icon name="chevron" size={12} />

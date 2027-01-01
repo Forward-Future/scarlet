@@ -231,16 +231,16 @@ describe("the skills Scarlet comes with", () => {
       // Bundled multi-cam workflow is enabled by default, discoverable unpinned, and loaded verbatim when pinned.
       const multicam = skills.find(s => s.name === "multi-cam")!;
       expect(multicam).toMatchObject({ name: "multi-cam", enabled: true, source: "bundled", bundledName: "multi-cam" });
-      expect(multicam.content).toContain("timeline_sync_multicam");
-      expect(multicam.content).toContain("multicam_analyze");
-      expect(multicam.content).toContain("timeline_switch_cameras");
+      expect(multicam.content).toMatch(/angle and microphone in sync/i);
+      expect(multicam.content).toMatch(/mute duplicate camera sound/i);
+      expect(multicam.content).toMatch(/active speaker.*through a thought/i);
       expect(assistantSkills([multicam], [], true)[0]?.content).toContain("Read this workflow");
       expect(assistantSkills([multicam], [multicam.id], true)).toEqual([multicam]);
       // Bundled sponsor-segue workflow is enabled by default, discoverable unpinned, and loaded verbatim when pinned.
       const sponsorSegue = skills.find(s => s.name === "sponsor-segue")!;
       expect(sponsorSegue).toMatchObject({ name: "sponsor-segue", enabled: true, source: "bundled", bundledName: "sponsor-segue" });
       expect(sponsorSegue.content).toContain("50%");
-      expect(sponsorSegue.content).toContain("timeline_propose");
+      expect(sponsorSegue.content).toMatch(/segue and ad play once, back to back/i);
       expect(assistantSkills([sponsorSegue], [], true)[0]?.content).toContain("Read this workflow");
       expect(assistantSkills([sponsorSegue], [sponsorSegue.id], true)).toEqual([sponsorSegue]);
     } finally {
@@ -260,7 +260,7 @@ describe("the skills Scarlet comes with", () => {
     expect(BUNDLED_SKILLS.filter(s => exampleSkill(s.content)).map(s => s.folder)).toEqual(["brian-edit-style", "matt-talking-head"]);
   });
 
-  it("chains all end-to-end guides the example talking-head style calls into its prompt, in full and in pass order, ahead of its own words", () => {
+  it("includes the talking-head example’s guides in full, in declaration order before its own preferences", () => {
     seedSkillList(app.ctx, BUNDLED_SKILLS);
     const library = app.ctx.repos.skills.select().map(skill => ({ ...skill, enabled: true }));
     const style = library.find(skill => skill.name === "matt-talking-head")!;
@@ -284,8 +284,19 @@ describe("the skills Scarlet comes with", () => {
       "matt-talking-head",
     ];
     expect(names).toEqual(expectedOrder);
+    expect(style.content).toContain("Always use real footage, photos, screenshots and original posts");
+    expect(style.content).toContain("only when I ask or when movement explains");
+    expect(style.content).toContain("found placement in Needs review");
+    expect(style.content).toContain("at reading size from the start");
+    expect(prompt.find(s => s.name === "b-roll")?.content).toContain("includes finding and placing it");
     // Every pass is injected in full, not as a pointer to open later. Captions are only for when they are asked for.
     expect(prompt.filter(skillLeftToRead).map(skill => skill.name)).toEqual(["add-captions"]);
+  });
+
+  // Showing work early is how Scarlet works with every editor, so its contract says it (packages/mcp/src/prompt.ts).
+  it("leaves when to save to Scarlet's contract", () => {
+    for (const { folder, content } of BUNDLED_SKILLS)
+      expect(content, folder).not.toMatch(/playable passage|see the look early|every \d+ (?:pages|cuts|minutes)|checkpoint|batch size/i);
   });
 
   it("brings the second example style the dialogue and sound guides it calls, and none of the guides it differs from", () => {
@@ -315,7 +326,7 @@ describe("the skills Scarlet comes with", () => {
     const handoff = taskPrompt(ctx, graphics);
     expect(handoff.instruction).toContain(`What the editor asked: "${instruction}"`);
     expect(handoff.instruction).toContain(brief);
-    expect(handoff.systemPrompt).toContain("do not count as the editor's approval");
+    expect(handoff.systemPrompt).toMatch(/brief .*cannot grant permission/i);
     const prompts = new Map([["graphics handoff", handoff.systemPrompt]]);
     for (const name of ["b-roll", "motion-graphics", "talking-head", "matt-talking-head", "find-sources"]) {
       const skill = ctx.repos.skills.select("name = ?", [name])[0]!;
@@ -327,8 +338,8 @@ describe("the skills Scarlet comes with", () => {
       expect(prompt, name).not.toMatch(/(?:text-only|callout cards?|stat card)[^.\n]*last resort|before falling back to a plain text or stat card/i);
       expect(prompt, name).toMatch(/real screenshot[^\n]*leave the footage/i);
       expect(prompt, name).toMatch(/never (?:make|use|add) [^\n]*\b(?:paraphrase|restate|repeat)s?\b/i);
-      expect(prompt, name).toContain("screen_text");
-      expect(prompt, name).toContain("web_capture");
+      expect(prompt, name).toMatch(/never fabricate/i);
+      expect(prompt, name).toMatch(/never invent counts/i);
     }
   });
 
@@ -352,7 +363,7 @@ describe("the skills Scarlet comes with", () => {
     expect(edit).toMatch(/preserve the framing chosen for each graphic/i);
     for (const name of ["talking-head", "b-roll", "motion-graphics"]) {
       const prompt = instructions(name);
-      expect(prompt, name).toContain("timeline_frame");
+      expect(prompt, name).toMatch(/on a phone|phone viewing/i);
       expect(prompt, name).not.toMatch(zoom);
       expect(prompt, name).not.toMatch(gap);
     }
@@ -362,20 +373,18 @@ describe("the skills Scarlet comes with", () => {
     seedSkillList(app.ctx, BUNDLED_SKILLS);
     const library = app.ctx.repos.skills.select().map(skill => ({ ...skill, enabled: true }));
     const matt = library.find(s => s.name === "matt-talking-head")!;
-    expect(matt.content).toMatch(/screenshot beside me, center me.*clearanceOption.*mic or shoulder/);
+    expect(matt.content).toMatch(/screenshot beside me, center me in the open space/i);
     for (const name of ["matt-talking-head", "b-roll", "motion-graphics"]) {
       const skill = library.find(s => s.name === name)!;
       const guides = assistantSkills(library, [skill.id], true);
       const instructions = guides.map(guide => guide.content).join("\n");
-      expect(instructions, name).toMatch(/visible card.*upper body.*shoulders.*hands.*mic/i);
-      expect(instructions, name).toContain("`keepClear`");
-      expect(instructions, name).toMatch(/timeline_frame.*(?:gesture|hold).*exit/i);
-      expect(instructions, name).toMatch(/smoothly.*(?:enters|comes in).*0:00/i);
+      expect(skill.content, name).toMatch(/visible card.*upper body.*shoulders.*hands.*mic/i);
+      expect(skill.content, name).toMatch(/smoothly.*(?:enters|comes in).*0:00/i);
       expect(instructions, name).not.toMatch(/only if needed to clear my face|already framed in (its column|that layout)|already in the target framing from frame 0/i);
     }
   });
 
-  it("installs starter full-video skills enabled by default and chains their guides in pass order", () => {
+  it("enables the full-video starters and includes their guides in declaration order", () => {
     seedSkillList(app.ctx, BUNDLED_SKILLS);
     const library = app.ctx.repos.skills.select();
     const cases: Array<{ name: string; operation: "first-cut" | undefined; order: string[]; asked?: string[] }> = [
@@ -406,14 +415,14 @@ describe("the skills Scarlet comes with", () => {
       {
         name: "vlog",
         operation: "first-cut",
-        order: ["dialogue-pass", "clean-up-audio", "even-levels", "music-under-speech", "split-edits", "b-roll", "punch-in", "motion-graphics", "color-match", "transitions", "sponsor-segue", "hook", "add-captions", "vlog"],
-        asked: ["hook", "add-captions"],
+        order: ["dialogue-pass", "clean-up-audio", "even-levels", "music-under-speech", "split-edits", "b-roll", "punch-in", "motion-graphics", "color-match", "transitions", "hook", "add-captions", "sponsor-segue", "vlog"],
+        asked: ["hook", "add-captions", "sponsor-segue"],
       },
       {
         name: "video-essay",
         operation: "first-cut",
-        order: ["dialogue-pass", "clean-up-audio", "even-levels", "music-under-speech", "split-edits", "b-roll", "motion-graphics", "punch-in", "color-match", "transitions", "sponsor-segue", "hook", "add-captions", "fit-length", "video-essay"],
-        asked: ["hook", "add-captions", "fit-length"],
+        order: ["dialogue-pass", "clean-up-audio", "even-levels", "music-under-speech", "split-edits", "b-roll", "motion-graphics", "punch-in", "color-match", "transitions", "hook", "add-captions", "sponsor-segue", "fit-length", "video-essay"],
+        asked: ["hook", "add-captions", "sponsor-segue", "fit-length"],
       },
       {
         name: "short",
@@ -429,8 +438,8 @@ describe("the skills Scarlet comes with", () => {
       {
         name: "commentary",
         operation: "first-cut",
-        order: ["dialogue-pass", "clean-up-audio", "even-levels", "music-under-speech", "frame-screen", "split-edits", "punch-in", "b-roll", "motion-graphics", "transitions", "color-match", "sponsor-segue", "add-captions", "hook", "commentary"],
-        asked: ["add-captions", "hook"],
+        order: ["dialogue-pass", "clean-up-audio", "even-levels", "music-under-speech", "frame-screen", "split-edits", "punch-in", "b-roll", "motion-graphics", "transitions", "color-match", "add-captions", "hook", "sponsor-segue", "commentary"],
+        asked: ["add-captions", "hook", "sponsor-segue"],
       },
     ];
     for (const { name, operation, order, asked = [] } of cases) {
@@ -456,6 +465,13 @@ describe("the skills Scarlet comes with", () => {
     }
   });
 
+  it("leaves the order of work, helper assignments and tool protocols out of bundled guidance", () => {
+    for (const { folder, content } of BUNDLED_SKILLS) {
+      expect(content, folder).not.toMatch(/chaining each pass in this order|work in this order|before you hand it back|before handing back/i);
+      expect(content, folder).not.toMatch(/when handing off|helper model|separate visual editor|reviewGroup|playback_confirm|cover what this needs/i);
+    }
+  });
+
   it("installs find-sources as an opt-in Picture and graphics skill without chaining it into default workflows", () => {
     seedSkillList(app.ctx, BUNDLED_SKILLS);
     const library = app.ctx.repos.skills.select();
@@ -464,7 +480,7 @@ describe("the skills Scarlet comes with", () => {
     expect(exampleSkill(findSources.content)).toBe(false);
     expect(findSources.content).toContain("category: Picture and graphics");
     expect(findSources.content).toMatch(/skip web searching/i);
-    expect(findSources.content).toContain("web_capture");
+    expect(findSources.content).toMatch(/author, publication, date, wording and context/i);
     expect(assistantSkills([findSources], [], true)[0]?.content).toContain("Read this workflow");
     const prompt = assistantSkills(library, [findSources.id], true);
     expect(prompt.map(skill => skill.name)).toEqual(["b-roll", "motion-graphics", "find-sources"]);
@@ -475,11 +491,13 @@ describe("the skills Scarlet comes with", () => {
       const basePrompt = assistantSkills(library.map(s => ({ ...s, enabled: true })), [base.id], true);
       expect(basePrompt.map(skill => skill.name), baseName).not.toContain("find-sources");
     }
-    // The guides still offer real photos and footage for subjects that call for them.
-    for (const name of ["b-roll", "motion-graphics", "matt-talking-head"]) {
-      const guide = library.find(skill => skill.name === name)!;
-      const instructions = assistantSkills(library.map(s => ({ ...s, enabled: true })), [guide.id], true).map(s => s.content).join("\n");
-      for (const tool of ["web_image", "web_video", "web_capture"]) expect(instructions, name).toContain(tool);
+    // A real visual for an unlinked subject remains an option even without a citation search.
+    const broll = library.find(skill => skill.name === "b-roll")!;
+    const motion = library.find(skill => skill.name === "motion-graphics")!;
+    const matt = library.find(skill => skill.name === "matt-talking-head")!;
+    for (const skill of [broll, motion, matt]) {
+      expect(skill.content, skill.name).toMatch(/unlinked subjects?.*photo(?:graph)?s?.*(?:clips|pages)/i);
+      expect(skill.content, skill.name).toMatch(/(?:source )?URLs?, licenses? and attribution/i);
     }
   });
 
@@ -526,7 +544,15 @@ describe("the skills Scarlet comes with", () => {
     expect(unreadGuides(ctx, pass).filter(guide => guide.before.some(work => work.startsWith("dialogue")))).toEqual([]);
     // One that shares a tool with it and is for other work besides stays listed.
     const graphics = createTask(ctx, { ...base, kind: "edit", instruction: "/motion-graphics", context: { skillIds: [named("motion-graphics").id] } });
-    expect(unread(graphics)).toContain("b-roll");
+    expect(unreadGuides(ctx, graphics).find(g => g.name === "b-roll")?.before).toEqual(["web_search", "web_video"]);
+    // A second pacing guide with one additional tool should only be offered for that tool.
+    const pace = named("my-pace");
+    updateSkill(ctx, editor, pace, { content: pace.content.replace("dialogue_apply_cuts", "dialogue_apply_cuts, timeline_join_audit") });
+    expect(unreadGuides(ctx, pass).find(g => g.name === "my-pace")?.before).toEqual(["timeline_join_audit"]);
+    // The short workflow already gives its own pace, but doesn't guide ordinary dialogue requests.
+    const short = createTask(ctx, { ...base, kind: "edit", instruction: "/short", context: { skillIds: [named("short").id] } });
+    expect(unreadGuides(ctx, short).flatMap(g => g.before)).not.toContain("dialogue_scan");
+    expect(unread(plain)).not.toContain("short");
     // House rules of the editor's own are in an open request's prompt already.
     expect(unread(plain)).not.toContain("my-titles");
     expect(unread(plain)).not.toContain("color-match");

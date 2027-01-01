@@ -6,6 +6,7 @@ import { accessToken, bearerToken, type AppEnv } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { linkedDevices, devices } from "../devices/links.js";
 import { fromLinkedComputer } from "../devices/origin.js";
+import { DeviceId } from "../devices/transport.js";
 import { forbidden } from "../errors.js";
 import { hostsWithOnline } from "../services/modelValidation.js";
 import { now } from "../db.js";
@@ -66,11 +67,14 @@ export function hostRoutes(ctx: Ctx) {
     }
     // An older host only reports its presence. Current hosts renew exactly the jobs they own.
     const running = body.running ? JSON.stringify(body.running) : null;
-    ctx.db.unsynced(() => ctx.db.prepare(`UPDATE tasks SET worker_seen_at = ? WHERE host_id = ? AND state IN ('claimed','running')
-      AND (? IS NULL OR id IN (SELECT value FROM json_each(?)))`)
-      .run(now(), host.id, running, running));
+    if (!body.running || body.running.length) {
+      ctx.db.unsynced(() => ctx.db.prepare(`UPDATE tasks SET worker_seen_at = ? WHERE host_id = ? AND state IN ('claimed','running')
+        AND (? IS NULL OR id IN (SELECT value FROM json_each(?)))`)
+        .run(now(), host.id, running, running));
+    }
     // A cancellation or timeout/superseded recovery may have happened while the host was disconnected, or in another engine.
-    const cancelled = body.running?.length ? ctx.db.prepare(`SELECT id FROM tasks WHERE state IN ('cancelled','failed','done')
+    // Unary `+` keeps NO_ANALYZE SQLite from scanning tasks_state across all finished tasks instead of seeking the primary key id.
+    const cancelled = body.running?.length ? ctx.db.prepare(`SELECT id FROM tasks WHERE +state IN ('cancelled','failed','done')
       AND id IN (SELECT value FROM json_each(?))`).all(running) as { id: string }[] : [];
     const remote = await linkedDevices(ctx)?.models.announce(requireHost(host.id), body.running);
     return c.json({ cancelled: cancelled.map(task => task.id).concat(remote ?? []) });
@@ -132,6 +136,18 @@ export function hostRoutes(ctx: Ctx) {
   r.post("/hosts/quota/refresh", async (c) => {
     const body = await jsonBody(c, z.object({ force: z.boolean().optional() }).optional());
     ctx.bus.publish({ type: "host.quota_refresh", force: Boolean(body?.force) });
+    return c.json({ ok: true });
+  });
+
+  r.post("/hosts/refresh", async (c) => {
+    if (!c.var.editor) throw forbidden("Only the local editor can refresh model lists.");
+    const body = await jsonBody(c, z.object({
+      local: z.boolean().optional(),
+      peers: z.boolean().optional(),
+      peerId: DeviceId.optional(),
+    }).optional());
+    if (body?.local !== false) ctx.bus.publish({ type: "host.refresh_agents" });
+    if (body?.peers) void linkedDevices(ctx)?.models.requestPeerRefresh(body.peerId);
     return c.json({ ok: true });
   });
 

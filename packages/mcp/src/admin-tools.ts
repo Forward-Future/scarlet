@@ -404,12 +404,13 @@ export function registerExportAndTaskTools(deps: ExportAndTaskToolsDeps) {
 
   // -- task events ----------------------------------------------------------
 
+  // A display label that does not fit should never cost the editor the update or its links.
   tool(
     "task_log",
     "Report progress to the editor. Optional edit references link exact phrases in the text to saved changes.",
     { text: z.string().min(1),
-      stage: ProgressStage.shape.stage.optional().describe("Short heading specific to this part of the editor’s request. Reuse it as work continues."),
-      stageResult: ProgressStage.shape.stageResult.describe("One plain sentence on what you have actually done in this stage so far. Replaces its last result."),
+      stage: ProgressStage.shape.stage.optional().catch(undefined).describe("Short heading specific to this part of the editor’s request. Reuse it as work continues."),
+      stageResult: ProgressStage.shape.stageResult.catch(undefined).describe("One plain sentence on what you have actually done in this stage so far. Replaces its last result."),
       excerpt: z.string().trim().min(1).max(280).optional()
         .describe("A short verbatim transcript quote for a linked dialogue edit, when it helps identify the passage"),
       activity: z.string().trim().optional().describe("Current one- or two-word action, letters only, e.g. Checking captions"), edits: z.array(z.object({
@@ -453,7 +454,23 @@ export function registerExportAndTaskTools(deps: ExportAndTaskToolsDeps) {
 
   // -- task models ------------------------------------------------------------
 
-  // The kinds of work the editor gave other models in Settings (Task models). A request hands each such piece to its model.
+  if (taskId && task && isProjectEditTask(task) && !task.context.evidenceOnly) tool(
+    "independent_review",
+    "Ask a read-only reviewer a question about the current saved edit. Give its exact version and question, or a reviewId to collect a pending answer. Returns observations and confirmed playback ranges. Does not change the edit or create review items.",
+    { version: z.string().min(1).optional(), question: z.string().trim().min(1).max(8000).optional(),
+      reviewId: z.string().min(1).optional(), wait: z.number().int().min(0).max(120).optional().describe("Seconds to wait. Zero returns immediately.") },
+    async ({ version, question, reviewId, wait }) => {
+      const ask = reviewId && !version && !question ? { taskId, reviewId }
+        : version && question && !reviewId ? { taskId, version, question } : undefined;
+      if (!ask) return errorText("Give version and question together, or reviewId alone.");
+      const result = await client.independentReview(projectId, ask, Math.min(wait ?? 60, waitLeft(10, 120)));
+      if (result.state === "failed") return errorText(result.error);
+      if (result.state === "stale") return errorText(`Reviewed ${result.version}, but the edit changed. Request a review on the current version if needed.`);
+      return json(result);
+    },
+  );
+
+  // Available specialists selected in Settings. The lead chooses when to delegate.
   const offers = taskModels ?? [];
   if (offers.length && task && taskId && isProjectEditTask(task)) {
     const nameOf = modelDisplayName;
@@ -465,10 +482,9 @@ export function registerExportAndTaskTools(deps: ExportAndTaskToolsDeps) {
       : "While one is still working, call again with its handoffId.";
     tool(
       "hand_off",
-      "Hand a piece of this request to the model the editor chose for that kind of work in Settings (listed in the prompt under Work the editor gives to other models). " +
-        `When part of the request is one of those kinds, don't do that part yourself: hand it off, by the kind's name, with a brief that says exactly what to make or change, where on the timeline (in seconds), and what it needs from the editor's words or from your own work so far. The model is given the editor's style and skills itself: say what each piece shows and where, and leave its look to the style rather than naming a layout of your own. That model works on this project with Scarlet's tools and saves its edits into this request, and you hear back what it saved and said. It can't ask the editor anything. A hand-off takes minutes, a long one most of an hour, and works beside you: several can run in parallel, and one can start as soon as what it builds on is saved. Pictures need the words in place and nothing more, so they can be made while you do the sound, the listening and the last small joins: what is laid over a line moves with it when you cut or shift something before it, and your saves and theirs merge. ${wait} Its edits change the timeline, so read it again before your next save. Do the rest of the request yourself. In your updates and closing words, speak of the handed-off work as yours and don't name the model: Scarlet already tells the editor where the work went, and each edit's card names the model that made it.`,
+      `Delegate a brief to a model assigned in Settings. Its edits join this request and can change the timeline. ${wait}`,
       { type: z.string().trim().min(1).max(40).optional().describe("The kind of work, by its name in Work the editor gives to other models"),
-        brief: z.string().trim().min(1).max(8000).optional().describe("What the model should make or change, where, and what it needs to know"),
+        brief: z.string().trim().min(1).max(8000).optional().describe("What the model should make or change, where, and what it needs to know that the project and the editor's request don't say (up to 8,000 characters). It reads both, with the editor's skills for this work. Give the goal and scope and leave the choices within the work to it. Its task folder is its own, so name project media or a URL, not a file in yours"),
         handoffId: z.string().min(1).optional().describe("A hand-off already under way, to wait for it") },
       async ({ type, brief, handoffId }) => {
         if (!handoffId && (!type || !brief)) return text("Give the kind of work and a brief, or the handoffId of a hand-off under way.");
@@ -487,7 +503,7 @@ export function registerExportAndTaskTools(deps: ExportAndTaskToolsDeps) {
             ? "Read the timeline again before your next save: these edits changed it. Apply the editor's check-in preference to `said`. Use `edit_flag` for an unresolved issue that still needs the editor and isn't already flagged."
             : undefined });
         if (result.state === "working") return text(`${by} is still working on it (handoffId ${result.handoffId}). Carry on with the rest of the request. ${wait}`);
-        return text(`${by} couldn't finish it (handoffId ${result.handoffId}): ${result.error} Do the rest of that part yourself, as fully as you asked for it: what it saved is in the video, and the graphics it drew are in the project's media.`);
+        return errorText(`${by} couldn't finish it (handoffId ${result.handoffId}): ${result.error}`);
       },
     );
   }
@@ -525,7 +541,11 @@ export function registerExportAndTaskTools(deps: ExportAndTaskToolsDeps) {
       const applicable = skills.filter((s: Skill) => s.enabled);
       if (skillId) {
         const skill = applicable.find(s => s.id === skillId) ?? calledSkill(skillId, applicable);
-        if (!skill) throw new Error("This skill is unavailable for this request. Use skills_list to find an available workflow.");
+        if (!skill) throw new Error(
+          !task || isProjectEditTask(task) || task.kind === "hand_off" || task.kind === "layout_check" || task.kind === "watch_review_check"
+            ? "This skill is unavailable for this request. Use skills_list to find an available workflow, or style_guide_get if you meant a style guide (@name)."
+            : "This skill is unavailable for this request. Use skills_list to find an available workflow.",
+        );
         // A run that writes a skill reads others as they are written.
         const working = !task || isProjectEditTask(task) || task.kind === "hand_off";
         const under = includeVersion || !working ? undefined : guidesUnder(skill, applicable);

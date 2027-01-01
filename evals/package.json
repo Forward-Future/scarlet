@@ -14,6 +14,7 @@
     "ledger": "../node_modules/.bin/tsx src/ledger.ts",
     "in-use": "../node_modules/.bin/tsx src/inUse.ts",
     "picture-scorecard": "../node_modules/.bin/tsx src/pictureScorecard.ts",
-    "talked-about": "../node_modules/.bin/tsx src/talkedAbout.ts"
+    "talked-about": "../node_modules/.bin/tsx src/talkedAbout.ts",
+    "agent-failures": "../node_modules/.bin/tsx agent-failures/run.ts"
   }
 }

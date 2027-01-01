@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { WsEvent } from "@scarlet/shared";
+import { LIBRARY_PROJECT_ID, type WsEvent } from "@scarlet/shared";
 import { MockClient } from "./MockClient";
 import { PRJ } from "./fixtures";
 
@@ -92,4 +92,30 @@ it("keeps a background mix's ID and its notes through a rename and rejects a rep
   await expect(api.reviseChange("chg_ready", { branch: "main", branchId: alternate.branchId, text: "Stale" })).rejects.toMatchObject(staleError);
   expect((await finish(api.reviseChange("chg_ready", { branch: "main", branchId: main.branchId, text: "Try again" }))).task?.context)
     .toMatchObject({ branch: "main", branchId: main.branchId });
+});
+
+it("starts skill, style, and Learn chat tasks without any projects", async () => {
+  const api = new MockClient(() => "mock");
+  const list = api.projects();
+  await vi.advanceTimersByTimeAsync(250);
+  for (const project of (await list).projects) {
+    const del = api.deleteProject(project.id);
+    await vi.advanceTimersByTimeAsync(250);
+    await del;
+  }
+  const skillReq = api.createSkill({ name: "solo-skill", content: "# Solo" });
+  const styleReq = api.createStyleGuide({ name: "solo-style" });
+  const learnReq = api.createLearnSession({ name: "solo-learn" });
+  await vi.advanceTimersByTimeAsync(300);
+  const { skill } = await skillReq;
+  const { styleGuide } = await styleReq;
+  const { learnSession } = await learnReq;
+
+  const skillEdit = api.editSkill(skill.id, { prompt: "Tighten." });
+  const styleEdit = api.editStyleGuide(styleGuide.id, { prompt: "Warm look." });
+  const learnRun = api.runLearn(learnSession.id, { prompt: "Draft pace." });
+  await vi.advanceTimersByTimeAsync(300);
+  expect((await skillEdit).task.projectId).toBe(LIBRARY_PROJECT_ID);
+  expect((await styleEdit).task.projectId).toBe(LIBRARY_PROJECT_ID);
+  expect((await learnRun).task.projectId).toBe(LIBRARY_PROJECT_ID);
 });
