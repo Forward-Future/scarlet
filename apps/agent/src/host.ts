@@ -21,6 +21,7 @@ import { isQuotaEligible, probeSubscriptionQuota } from "./quota.js";
 import { killStoppedNow, stopOrphans } from "./processTree.js";
 import { runAgent as defaultRunAgent } from "./runners/index.js";
 import { codexHomeDir } from "./runners/codex.js";
+import { settleCodexSignIn, settleCodexSignIns } from "./runners/codexSignIn.js";
 import { geminiDir } from "./runners/geminiAcp.js";
 import { addUsage } from "./runners/usage.js";
 import { errMsg, mcpEnv, nodeExecutable, resolveCli, resolveMcpCliPath } from "./runners/spawn.js";
@@ -172,6 +173,8 @@ export class AgentHost {
   async start(): Promise<void> {
     this.stopped = false;
     this.stopController = new AbortController();
+    // Before detection starts Codex on the user's sign-in, which may be waiting for a renewal a crash left behind.
+    settleCodexSignIns(join(this.opts.workRoot, "tasks-v2"), this.log);
     const [agents] = await Promise.all([
       this.detectAgents(),
       // An old folder's Claude sessions go with it, wherever Claude Code keeps its files.
@@ -212,6 +215,7 @@ export class AgentHost {
   /** Stop agent CLIs an earlier launch of a host on this folder left running when it crashed. */
   async stopOrphans(): Promise<void> {
     await stopOrphans(join(this.opts.workRoot, "agent-pids"), this.log).catch((err) => this.log(`could not stop agent CLIs an earlier launch left: ${errMsg(err)}`));
+    settleCodexSignIns(join(this.opts.workRoot, "tasks-v2"), this.log);
   }
 
   /**
@@ -747,6 +751,7 @@ export class AgentHost {
       await removeClaudeSessions(real, claudeConfigDir(this.env)).catch((err) => this.log(`could not remove Claude sessions: ${errMsg(err)}`));
     }
     if (agent === "codex") {
+      settleCodexSignIn(codexHomeDir(cwd), this.log);
       await rm(codexHomeDir(cwd), { recursive: true, force: true }).catch((err) => this.log(`could not remove the Codex home: ${errMsg(err)}`));
     }
     if (agent === "opencode") {

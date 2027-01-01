@@ -5,6 +5,7 @@
 mod command;
 mod events;
 mod quota;
+mod sign_in;
 #[cfg(test)]
 mod tests;
 
@@ -26,6 +27,8 @@ use command::{app_server_args_with_fallback, build_codex_command_with_fallback, 
 use command::build_codex_command;
 use events::{app_server_events, parse_codex_line};
 use quota::parse_codex_rate_limits_notification;
+pub use sign_in::{settle as settle_sign_in, settle_all as settle_sign_ins};
+use sign_in::CopiedSignIn;
 
 #[derive(Debug, Default, Clone)]
 pub struct CodexState {
@@ -70,10 +73,48 @@ pub fn codex_home_dir(run_dir: &Path) -> std::path::PathBuf {
     run_dir.with_file_name(format!("{name}.codex"))
 }
 
-/// Share a Codex auth/lock file into the run's isolated CODEX_HOME.
-/// Uses a symlink where supported; on standard Windows accounts (without symlink privilege / Developer Mode),
-/// falls back to an NTFS hard link so Codex still shares token refreshes and lock files without admin rights,
-/// and optionally copies for `codex exec` fallback when CODEX_HOME lives on a different drive.
+/// The run's Codex home, and the copied sign-in kept in step there while the run lasts.
+struct RunHome {
+    path: std::path::PathBuf,
+    _copy: Option<CopiedSignIn>,
+}
+
+/// Homes of users whose sign-in a test has refused to link, as a standard Windows account does.
+#[cfg(test)]
+static NO_LINKS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
+
+/// Share the user's Codex sign-in and its lock with the isolated CODEX_HOME through symbolic links. Standard Windows
+/// accounts (without symlink privilege / Developer Mode) can't make those, and Codex won't save a renewed sign-in to a
+/// hard-linked file, so there the run gets a copy kept in step with the user's.
+fn share_codex_auth(user_home: &Path, home: std::path::PathBuf, allow_copy: bool) -> std::io::Result<RunHome> {
+    #[cfg(test)]
+    let refused = NO_LINKS.lock().unwrap().iter().any(|h| h == user_home);
+    #[cfg(not(test))]
+    let refused = false;
+    let (auth, own) = (user_home.join("auth.json"), home.join("auth.json"));
+    if cfg!(windows) || refused {
+        sign_in::release(&home)?;
+        if std::fs::symlink_metadata(&own).is_ok() {
+            std::fs::remove_file(&own)?;
+        }
+        #[cfg(windows)]
+        let linked = !refused && std::os::windows::fs::symlink_file(&auth, &own).is_ok();
+        #[cfg(not(windows))]
+        let linked = false;
+        if !linked {
+            let copy = CopiedSignIn::start(user_home, &home)?;
+            return Ok(RunHome { path: home, _copy: Some(copy) });
+        }
+    } else {
+        sign_in::settle(&home);
+        link_codex_auth_file(&auth, &own, false, allow_copy)?;
+    }
+    link_codex_auth_file(&user_home.join("auth.lock"), &home.join("auth.lock"), true, allow_copy)?;
+    Ok(RunHome { path: home, _copy: None })
+}
+
+/// Link a Codex auth/lock file into the run's isolated CODEX_HOME. Where Windows linked the sign-in but refuses to
+/// link its lock, the lock falls back to an NTFS hard link, and optionally a copy for `codex exec`.
 pub(super) fn link_codex_auth_file(from: &Path, to: &Path, create_if_missing: bool, allow_copy: bool) -> std::io::Result<()> {
     if std::fs::symlink_metadata(to).is_ok() {
         std::fs::remove_file(to)?;
@@ -108,7 +149,7 @@ pub(super) fn link_codex_auth_file(from: &Path, to: &Path, create_if_missing: bo
 
 /// App Server reads user configuration from CODEX_HOME. Give it a private directory
 /// with the existing login and its write lock linked so Codex still owns token refreshes.
-fn isolated_codex_home(opts: &RunOptions) -> std::result::Result<std::path::PathBuf, &'static str> {
+fn isolated_codex_home(opts: &RunOptions) -> std::result::Result<RunHome, &'static str> {
     if has_api_key("codex", &opts.env) {
         return Err("api_key");
     }
@@ -131,17 +172,14 @@ fn isolated_codex_home(opts: &RunOptions) -> std::result::Result<std::path::Path
         if std::fs::symlink_metadata(home.join(config)).is_ok() { return Err("isolation_unavailable"); }
     }
     // Linked again on each run: the login may have moved since the last one.
-    for (from, name, create_if_missing) in [(auth, "auth.json", false), (codex_home.join("auth.lock"), "auth.lock", true)] {
-        link_codex_auth_file(&from, &home.join(name), create_if_missing, false).map_err(|_| "isolation_unavailable")?;
-    }
-    Ok(home)
+    share_codex_auth(&codex_home, home, false).map_err(|_| "isolation_unavailable")
 }
 
 /// `codex exec` reads the user's own `AGENTS.md` from their Codex home, even with `--ignore-user-config` and
 /// `--ignore-rules`, so their personal instructions for their own chats with Codex would reach the run. It gets the
 /// run's own home too, with the file-backed login linked, wherever its login is an API key or that file: a login kept
 /// anywhere else stays in the user's home, so the run still signs in.
-fn exec_codex_home(opts: &RunOptions) -> Option<std::path::PathBuf> {
+fn exec_codex_home(opts: &RunOptions) -> Option<RunHome> {
     let user_home = env_get(&opts.env, "CODEX_HOME").filter(|home| !home.is_empty()).map(std::path::PathBuf::from)
         .unwrap_or_else(|| home_dir().join(".codex"));
     let user_home = opts.cwd.join(user_home).canonicalize().ok();
@@ -149,12 +187,10 @@ fn exec_codex_home(opts: &RunOptions) -> Option<std::path::PathBuf> {
     if auth.is_none() && !has_api_key("codex", &opts.env) { return None; }
     let home = codex_home_dir(&opts.cwd);
     crate::config::private_directory(&home).ok()?;
-    if let (Some(user_home), Some(auth)) = (user_home, auth) {
-        for (from, name, create_if_missing) in [(auth, "auth.json", false), (user_home.join("auth.lock"), "auth.lock", true)] {
-            link_codex_auth_file(&from, &home.join(name), create_if_missing, true).ok()?;
-        }
+    if let (Some(user_home), Some(_)) = (user_home, auth) {
+        return share_codex_auth(&user_home, home, true).ok();
     }
-    Some(home)
+    Some(RunHome { path: home, _copy: None })
 }
 
 async fn try_app_server_once(opts: &RunOptions, bin: &str, home: &Path, mxc_fallback: bool) -> std::result::Result<Option<RunResult>, String> {
@@ -273,9 +309,13 @@ pub async fn run_codex(mut opts: RunOptions) -> RunResult {
     let tmp_dir = opts.cwd.join(".scarlet");
     let _ = tokio::fs::create_dir_all(&tmp_dir).await;
     let mut without_mxc = false;
+    // A hard link or an unsettled copy in another task's home would hold up this run's sign-in too.
+    if let Some(tasks) = opts.cwd.parent().filter(|dir| dir.file_name().is_some_and(|name| name == super::workspace::TASKS_DIR)) {
+        settle_sign_ins(tasks);
+    }
     match isolated_codex_home(&opts) {
         Ok(home) => {
-            match try_app_server_once(&opts, &bin, &home, false).await {
+            match try_app_server_once(&opts, &bin, &home.path, false).await {
                 Ok(Some(result)) => return result,
                 Ok(None) => {}
                 Err(_) => {
@@ -283,7 +323,7 @@ pub async fn run_codex(mut opts: RunOptions) -> RunResult {
                     let task = opts.task.as_deref().unwrap_or("none");
                     log::warn!("[host] codex-mxc-unavailable task={task} fallback=no_shell_unelevated");
                     opts.refresh_prompt_without_shell().await;
-                    match try_app_server_once(&opts, &bin, &home, true).await {
+                    match try_app_server_once(&opts, &bin, &home.path, true).await {
                         Ok(Some(result)) => return result,
                         Ok(None) => {}
                         Err(message) => return RunResult::failed(message),
@@ -331,9 +371,10 @@ async fn run_codex_exec(opts: &RunOptions, bin: &str, tmp_dir: &Path, without_mx
         std::mem::take(&mut s.should_stop)
     });
     let mut spawn = opts.spawn_options(built.cmd.stdin.clone());
-    if let Some(home) = exec_codex_home(opts) {
+    let home = exec_codex_home(opts);
+    if let Some(home) = &home {
         env_remove_ci(&mut spawn.env, &["CODEX_HOME", "CODEX_SQLITE_HOME"]);
-        spawn.env.insert("CODEX_HOME".into(), home.to_string_lossy().into_owned());
+        spawn.env.insert("CODEX_HOME".into(), home.path.to_string_lossy().into_owned());
     }
     let outcome = match spawn_lines(
         &built.cmd.file,
