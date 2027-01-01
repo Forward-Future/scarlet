@@ -205,6 +205,8 @@ jobs:
     runs-on: ubuntu-24.04
     container:
       image: fedora:44
+      # Reap ended orphans, which the shell's tests would otherwise still count as running.
+      options: --init
     timeout-minutes: 90
     env:
       TARGET: x86_64-unknown-linux-gnu
@@ -221,8 +223,9 @@ jobs:
           dnf install -y --setopt=install_weak_deps=False \
             https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-44.noarch.rpm \
             https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-44.noarch.rpm
+          # procps-ng brings ps, which the shell reads running processes with.
           dnf install -y --setopt=install_weak_deps=False \
-            git gcc gcc-c++ make cmake pkg-config curl tar xz file patchelf rpm-build golang \
+            git gcc gcc-c++ make cmake pkg-config curl tar xz file patchelf rpm-build golang procps-ng shadow-utils \
             webkit2gtk4.1-devel gtk3-devel libappindicator-gtk3-devel librsvg2-devel openssl-devel libxdo-devel \
             vulkan-headers vulkan-loader-devel spirv-headers-devel glslc \
             ffmpeg gstreamer1-plugins-base gstreamer1-plugins-good gstreamer1-plugins-bad-free gstreamer1-libav \
@@ -289,7 +292,11 @@ jobs:
 
       - name: Test the native shell
         working-directory: apps/desktop/src-tauri
-        run: cargo test --locked --target "$TARGET"
+        # Root ignores file permissions, which some tests rely on, so an ordinary user runs them.
+        run: |
+          useradd --create-home scarlet-test
+          chown scarlet-test .
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="runuser -u scarlet-test --" cargo test --locked --target "$TARGET"
 
       - name: Select the public app's update feed
         run: node .github/scripts/prepare-desktop-build.mjs
