@@ -7,12 +7,18 @@ import { deletePicker, expired, pollPicker, selectedPhotos, startPicker, type Pi
 import { googlePhotosStatus } from "./googlePhotosAuth.js";
 
 const lifetime = 60 * 60_000;
+// Google's download links last an hour. A confirmed queue can take longer, so it gets new links while Google keeps
+// the session, which has been about a week.
+const freshFor = 45 * 60_000;
+const longestQueue = 7 * 24 * 60 * 60_000;
 const provider = "google-photos";
 type Session = {
   projectId: string;
   googleId: string;
   public: GooglePhotosSession;
   expires: number;
+  googleExpires: number;
+  listedAt: number;
   pollUntil: number;
   timer?: NodeJS.Timeout;
   files?: Map<string, PickedPhoto>;
@@ -53,9 +59,15 @@ function close(ctx: Ctx, entry: Session, result: GooglePhotosResult) {
   }));
 }
 
+function expire(ctx: Ctx, entry: Session) {
+  if (!entry.approved) return void close(ctx, entry, { state: "cancelled", mediaIds: [] });
+  const result = resultFor(ctx, entry);
+  void close(ctx, entry, result.state === "importing" ? { state: "failed", mediaIds: result.mediaIds, error: expired().message } : result);
+}
+
 function scheduleExpiry(ctx: Ctx, entry: Session, deadline: number) {
   clearTimeout(entry.timer);
-  entry.timer = setTimeout(() => void close(ctx, entry, { state: "cancelled", mediaIds: [] }), Math.max(0, deadline - Date.now())).unref();
+  entry.timer = setTimeout(() => expire(ctx, entry), Math.max(0, deadline - Date.now())).unref();
 }
 
 function lookup(ctx: Ctx, projectId: string, sessionId: string) {
@@ -66,7 +78,7 @@ function lookup(ctx: Ctx, projectId: string, sessionId: string) {
 
 function check(ctx: Ctx, entry: Session) {
   if (entry.result || Date.now() >= entry.expires || (!entry.files && Date.now() >= entry.pollUntil)) {
-    void close(ctx, entry, { state: "cancelled", mediaIds: [] });
+    expire(ctx, entry);
     throw expired();
   }
 }
@@ -91,10 +103,11 @@ export async function choosePhotos(ctx: Ctx, projectId: string) {
     throw expired();
   }
   const publicSession = { sessionId: randomUUID(), pickerUri: session.pickerUri, pollAfterMs: session.pollAfterMs };
-  const expires = Math.min(session.expires, Date.now() + lifetime);
+  const expires = Math.min(session.expires ?? Infinity, Date.now() + lifetime);
   const pollUntil = Math.min(expires, Date.now() + session.timeout);
   const entry: Session = {
     projectId, googleId: session.id, public: publicSession, expires, pollUntil,
+    googleExpires: session.expires ?? expires, listedAt: 0,
   };
   scheduleExpiry(ctx, entry, pollUntil);
   active(ctx).set(publicSession.sessionId, entry);
@@ -106,6 +119,10 @@ async function readSelection(ctx: Ctx, entry: Session): Promise<GooglePhotosSele
   if (!entry.files) {
     const poll = await pollPicker(ctx, entry.googleId);
     check(ctx, entry);
+    if (poll.expires !== undefined) {
+      entry.googleExpires = poll.expires;
+      entry.expires = Math.min(entry.expires, poll.expires);
+    }
     if (!poll.selected) {
       entry.pollUntil = Math.min(entry.pollUntil, Date.now() + poll.timeout);
       scheduleExpiry(ctx, entry, entry.pollUntil);
@@ -114,9 +131,11 @@ async function readSelection(ctx: Ctx, entry: Session): Promise<GooglePhotosSele
     }
     scheduleExpiry(ctx, entry, entry.expires);
   }
+  const listedAt = Date.now();
   const files = await selectedPhotos(ctx, entry.googleId);
   check(ctx, entry);
   entry.files = files;
+  entry.listedAt = listedAt;
   const imported = new Set(ctx.repos.projects.listMedia(entry.projectId).map(file => file.googlePhotos?.id));
   return { pending: false, files: [...files.values()].map(({ baseUrl: _, ...file }) => ({
     ...file, alreadyImported: imported.has(file.id),
@@ -154,24 +173,41 @@ export async function confirmPhotos(ctx: Ctx, downloads: ConnectorImports, proje
     importId: randomUUID(), id: file.id, name: file.name, size: 0, resourceKey: sessionId,
     transcoded: file.kind === "video",
   }));
+  const unconfirmed = entry.expires;
   entry.approved = selected.map(file => file.id);
+  entry.expires = Math.max(unconfirmed, Math.min(entry.googleExpires, Date.now() + longestQueue));
   try {
     downloads.add(projectId, provider, jobs, false);
   } catch (error) {
     entry.approved = undefined;
+    entry.expires = unconfirmed;
     throw error;
   }
+  scheduleExpiry(ctx, entry, entry.expires);
   await finishPhotos(ctx, sessionId);
   return { imports: downloads.list(projectId, provider) };
 }
 
-export function approvedPhoto(ctx: Ctx, sessionId: string | undefined, fileId: string) {
+export async function approvedPhoto(ctx: Ctx, sessionId: string | undefined, fileId: string) {
   const entry = sessionId && active(ctx).get(sessionId);
   if (!entry) throw expired();
   check(ctx, entry);
   const file = entry.files?.get(fileId);
   if (!file || !entry.approved?.includes(fileId)) throw forbidden("Confirm this file in Google Photos first.");
-  return file;
+  const now = Date.now();
+  if (now - entry.listedAt < freshFor) return file;
+  try {
+    const files = await selectedPhotos(ctx, entry.googleId);
+    check(ctx, entry);
+    entry.files = files;
+    entry.listedAt = now;
+  } catch (error) {
+    if (now - entry.listedAt < lifetime) return file;
+    throw error;
+  }
+  const fresh = entry.files.get(fileId);
+  if (!fresh) throw expired();
+  return { ...file, baseUrl: fresh.baseUrl };
 }
 
 function resultFor(ctx: Ctx, entry: Session): GooglePhotosResult {

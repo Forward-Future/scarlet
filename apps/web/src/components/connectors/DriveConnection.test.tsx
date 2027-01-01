@@ -53,11 +53,15 @@ afterEach(async () => {
 it("connects just the selected Photos account locally without a linked-computers toggle", async () => {
   await act(async () => root.render(<GooglePhotosConnection />));
   expect(el.textContent).toContain("Google Photos");
+  expect(el.textContent).toContain("Not connected");
+  expect(el.querySelector(".card > :first-child > .btn-primary")?.textContent).toBe("Connect Google Photos");
   await click("Connect Google Photos");
   expect(desktop.openUrl).toHaveBeenCalledWith(authUrl);
   status = connected;
   await advance(1200);
-  expect(el.textContent).toContain(connected.account);
+  expect(el.textContent).not.toContain("Not connected");
+  expect(el.querySelector(".card > :first-child")?.textContent).toContain("Connected");
+  expect(el.querySelector(".card > :first-child > .btn-ghost")?.textContent).toBe("Disconnect");
   expect(sharing()).toBeNull();
   expect(vi.mocked(connectors).mock.calls.every(([device, provider]) => !device && provider === "google-photos")).toBe(true);
   await click("Disconnect");

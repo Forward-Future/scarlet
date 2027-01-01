@@ -64,12 +64,15 @@ beforeEach(() => {
   google = vi.fn<typeof fetch>(async (url, init) => {
     const target = new URL(String(url));
     expect(new Headers(init?.headers).get("authorization")).toBe("Bearer test-bearer");
+    if (target.href.startsWith(source)) {
+      expect(init?.redirect).toBe("manual");
+      return new Response(new Uint8Array(mediaBytes), { headers: { "content-length": String(length) } });
+    }
     expect(init?.redirect).toBe("error");
-    if (target.href.startsWith(source)) return new Response(new Uint8Array(mediaBytes), { headers: { "content-length": String(length) } });
     expect(target.origin).toBe("https://photospicker.googleapis.com");
     if (init?.method === "DELETE") return Response.json({});
     if (target.pathname === "/v1/sessions" && init?.method === "POST") return Response.json({
-      id: "private-session-" + ++sessionCount, pickerUri, expireTime: new Date(Date.now() + 3600_000).toISOString(),
+      id: "private-session-" + ++sessionCount, pickerUri, expireTime: new Date(Date.now() + 7 * 24 * 3600_000).toISOString(),
       pollingConfig: { pollInterval: "1s", timeoutIn: "60s" },
     });
     if (target.pathname === "/v1/sessions/private-session-" + sessionCount) return Response.json({
@@ -274,4 +277,62 @@ it("reselects a failed item using the new session without leaving a duplicate jo
   await vi.waitFor(async () => expect(await jobs()).toEqual([]));
   expect(files()).toMatchObject([{ googlePhotos: { id: "pic" } }]);
   expect(deletes()).toHaveLength(2);
+});
+
+it("imports a redirected video under the format it arrived in, and a picture with transparency", async () => {
+  const movie = join(folder, "test.mp4"), logo = join(folder, "logo.png");
+  await ffmpeg(["-f", "lavfi", "-i", "color=blue:size=320x180:d=1", "-c:v", "libx264", "-y", movie]);
+  await ffmpeg(["-f", "lavfi", "-i", "color=green@0.5:size=64x36,format=rgba", "-frames:v", "1", "-y", logo]);
+  vi.mocked(workspace.ctx.render.probeMedia).mockRestore();
+  items = [{ id: "pic", type: "PHOTO", mediaFile: { baseUrl: source } }, clip];
+  const edge = "https://video-downloads.googleusercontent.com/signed";
+  const mock = google.getMockImplementation()!;
+  google.mockImplementation(async (url, init) => {
+    if (String(url) === source + "=d") return new Response(new Uint8Array(readFileSync(logo)));
+    if (String(url) === source + "video=dv") return new Response(null, { status: 302, headers: { location: edge } });
+    if (String(url) === edge) return new Response(new Uint8Array(readFileSync(movie)));
+    return mock(url, init);
+  });
+  const url = await start();
+  await selection(url);
+  await call(url + "/import", { ids: ["pic", "clip"] });
+  await vi.waitFor(async () => expect(await jobs()).toEqual([]), { timeout: 10_000 });
+  expect(files()).toMatchObject([
+    { name: "Google Photos photo.png", kind: "graphic", path: expect.stringMatching(/\.png$/) },
+    { name: "take.mp4", kind: "video", path: expect.stringMatching(/\.mp4$/), originalPlaybackType: expect.stringContaining("video/mp4") },
+  ]);
+  expect(files()[0]!.googlePhotos).toEqual({ id: "pic", transcoded: false });
+});
+
+it("renews download links for a confirmed queue that outlasts the hour", async () => {
+  const pending = Promise.withResolvers<Response>();
+  const mock = google.getMockImplementation()!;
+  google.mockImplementation((url, init) => String(url) === source + "=d" ? pending.promise : mock(url, init));
+  const url = await start();
+  await selection(url);
+  await call(url + "/import", { ids: ["pic", "clip"] });
+  await vi.waitFor(() => expect(downloads()).toHaveLength(1));
+  items = [photo, { ...clip, mediaFile: { ...clip.mediaFile, baseUrl: source + "renewed" } }];
+  vi.spyOn(Date, "now").mockReturnValue(Date.now() + 2 * 3600_000);
+  pending.resolve(new Response(new Uint8Array(bytes)));
+  await vi.waitFor(async () => expect(await jobs()).toEqual([]));
+  expect(downloads().map(([target]) => String(target))).toEqual([source + "=d", source + "renewed=dv"]);
+  expect(files()).toHaveLength(2);
+});
+
+it("reports what arrived when Google’s own limit ends a confirmed queue", async () => {
+  publishDesktopSession(workspace.ctx, 49152);
+  const token = JSON.parse(readFileSync(join(folder, "desktop-session.json"), "utf8")).token as string;
+  const url = await start();
+  await selection(url);
+  const pending = Promise.withResolvers<Response>();
+  const mock = google.getMockImplementation()!;
+  google.mockImplementation((target, init) => String(target) === source + "=d" ? pending.promise : mock(target, init));
+  await call(url + "/import", { ids: ["pic", "clip"] });
+  await vi.waitFor(() => expect(downloads()).toHaveLength(1));
+  vi.spyOn(Date, "now").mockReturnValue(Date.now() + 8 * 24 * 3600_000);
+  pending.resolve(new Response(new Uint8Array(bytes)));
+  await vi.waitFor(async () => expect(await jobs()).toMatchObject([{ state: "failed" }]));
+  const result = await call(`/api/projects/${project}/google-photos/picker/${url.split("/").at(-1)}`, undefined, token);
+  expect(await result.json()).toMatchObject({ state: "failed", mediaIds: [files()[0]!.id] });
 });

@@ -31,7 +31,7 @@ const providers = new Map<string, MediaConnector>([
     setLinked() { throw forbidden("Google Photos is available only on this computer."); },
     search() { throw forbidden("Choose files in Google Photos first."); },
     async source(ctx, ref, importId, signal, onProgress) {
-      const item = approvedPhoto(ctx, ref.resourceKey, ref.id);
+      const item = await approvedPhoto(ctx, ref.resourceKey, ref.id);
       return { type: "google-photos", file: { ...item, size: 0 }, importId, signal, onProgress };
     },
     partial: id => `.photos-${id}.part`,

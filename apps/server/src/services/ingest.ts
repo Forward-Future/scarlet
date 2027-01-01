@@ -27,7 +27,8 @@ import { reconsiderImports } from "./importedFootage.js";
 import { PROJECT_EDIT_KINDS } from "./tasks.js";
 import { fingerprintInTurn } from "./fingerprintQueue.js";
 import { downloadGoogleDrive, type ResolvedGoogleDriveFile } from "./googleDrive.js";
-import { downloadPhoto, type PickedPhoto } from "./googlePhotos.js";
+import type { PickedPhoto } from "./googlePhotos.js";
+import { deliveredName, downloadPhoto } from "./googlePhotosDownload.js";
 import { downloadImport } from "./importUrl.js";
 import { checkLibraryVideo } from "./libraryMedia.js";
 import { hasDependentMediaLinks, isProjectFile, readsAsPattern, syncLinkedMediaAllowlist } from "./mediaPath.js";
@@ -552,11 +553,10 @@ export async function ingestMedia(
   let linkedPath: string | undefined;
 
   if (source.type === "google-photos") {
-    name = source.file.name;
-    const destination = join(mediaDir, mediaId + safeExt(name));
     const partial = join(mediaDir, `.photos-${source.importId}.part`);
     const stream = await downloadPhoto(ctx, source.file, signal);
     let received = 0;
+    let head = Buffer.alloc(0);
     try {
       source.file.size = stream.size;
       source.onProgress(0);
@@ -564,6 +564,7 @@ export async function ingestMedia(
       hash = await writeHashedFile(partial, (async function* () {
         for await (const chunk of chunks) {
           received += chunk.byteLength;
+          if (head.length < 64) head = Buffer.concat([head, chunk.subarray(0, 64 - head.length)]);
           source.onProgress(received);
           yield chunk;
         }
@@ -572,7 +573,8 @@ export async function ingestMedia(
         throw new HttpError(502, "photos_incomplete", "The Google Photos download stopped early. Choose the file again.");
       }
       signal.throwIfAborted();
-      await renameWithRetry(partial, destination, signal);
+      name = deliveredName(source.file.name, source.file.kind, head);
+      await renameWithRetry(partial, join(mediaDir, mediaId + safeExt(name)), signal);
     } catch (error) {
       await rm(partial, { force: true });
       throw error;
@@ -813,7 +815,9 @@ export async function ingestMedia(
     const probe = await ctx.render.probeMedia(dest, signal);
     // What the file is, as a decoder sees it: a camera's 4:2:2 10-bit recording decodes far slower than a phone's.
     if (probe.formatFields) ctx.log(`[media] format media=${logId(mediaId)} project=${logId(project.id)} ${probe.formatFields}`);
-    if (source.type === "google-photos" && probe.kind !== source.file.kind) {
+    // A picture with transparency, as many PNGs and every GIF have, reads as a graphic.
+    if (source.type === "google-photos" && probe.kind !== source.file.kind &&
+        !(source.file.kind === "image" && probe.kind === "graphic" && !probe.duration)) {
       throw badRequest("photos_wrong_kind", "Google Photos didn’t return a readable copy of this file.");
     }
     const kind = opts.kind ?? probe.kind;
@@ -853,7 +857,7 @@ export async function ingestMedia(
       id: mediaId,
       importId: source.importId,
       ...(source.type === "google-photos" && { googlePhotos: {
-        id: source.file.id, createdAt: source.file.createdAt, transcoded: source.file.kind === "video",
+        id: source.file.id, ...(source.file.createdAt && { createdAt: source.file.createdAt }), transcoded: source.file.kind === "video",
       } }),
       ...(opts.folder && { folder: opts.folder }),
       chosenAt: chosenAt(ctx, project.id, source.importId),

@@ -34,7 +34,7 @@ export type ConnectorAction = "pause" | "resume" | "cancel";
 export interface GooglePhotosItem {
   id: string;
   name: string;
-  createdAt: string;
+  createdAt?: string;
   kind: "image" | "video";
   width?: number;
   height?: number;
@@ -59,4 +59,9 @@ export interface GooglePhotosResult {
   state: "waiting" | "importing" | "done" | "cancelled" | "failed";
   mediaIds: string[];
   error?: string;
+}
+
+/** Google doesn't promise a path for its picker link and has used more than one, so only the site is checked. */
+export function isGooglePhotosPickerUrl(url: URL) {
+  return url.origin === "https://photos.google.com" && !url.username && !url.password;
 }

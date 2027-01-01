@@ -151,9 +151,19 @@ it("stops checking when the project closes during a pending selection", async ()
   expect(calls).toHaveLength(count);
 });
 
-it.each(["https://photos.google.com.invalid/picker", "https://photos.google.com/settings", "https://user@photos.google.com/picker/foo"])("does not open an invalid picker URL %s", async pickerUri => {
+it.each(["https://photos.google.com.invalid/picker", "http://photos.google.com/picker/foo", "https://user@photos.google.com/picker/foo"])("does not open an invalid picker URL %s", async pickerUri => {
   await render({ ...session, pickerUri });
   await click("Open Google Photos");
   expect(desktop.openUrl).not.toHaveBeenCalled();
   expect(el.textContent).toContain("Couldn’t open Google Photos");
+});
+
+it("opens Google’s picker whatever path its link has, and shows a file without a date", async () => {
+  const pickerUri = "https://photos.google.com/integration/picker/auth/one";
+  selection = { pending: false, files: [{ ...image, createdAt: undefined }] };
+  await render({ ...session, pickerUri });
+  await click("Open Google Photos");
+  expect(desktop.openUrl).toHaveBeenCalledExactlyOnceWith(pickerUri);
+  await advance(session.pollAfterMs);
+  expect(el.querySelector(".remote-video-sub")?.textContent).toBe("Photo");
 });

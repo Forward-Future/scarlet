@@ -109,7 +109,7 @@ function GoogleConnection({ photos, onConnected, chooseMore, link, disabled, onP
           {!onConnected && <h2>{name}</h2>}
           <p className="leading-5 text-muted break-words">
             {status?.connecting ? photos ? "Finish signing in with Google in your browser." : "Finish signing in with Google and choose files in your browser."
-              : status?.connected ? status.account || "Connected on this computer"
+              : status?.connected && !(photos && !onConnected) ? status.account || "Connected on this computer"
               : photos ? "Choose photos and videos in your browser, then review them in Media before downloading."
               : "Choose files in Google Drive. Scarlet downloads them directly to the computer with your project."}
           </p>

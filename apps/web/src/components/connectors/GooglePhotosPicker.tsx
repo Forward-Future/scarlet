@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { GooglePhotosItem, GooglePhotosSession } from "@scarlet/shared";
+import { isGooglePhotosPickerUrl, type GooglePhotosItem, type GooglePhotosSession } from "@scarlet/shared";
 import { errorMessage } from "../../lib/client";
 import { connectors, googlePhotos } from "../../lib/connectors";
 import { desktop } from "../../lib/desktop";
@@ -60,7 +60,7 @@ function eligible(file: GooglePhotosItem) {
 }
 
 function details(file: GooglePhotosItem) {
-  const date = new Date(file.createdAt);
+  const date = new Date(file.createdAt ?? NaN);
   return [
     file.kind === "video" ? "Google Photos transcode" : "Photo",
     !Number.isNaN(date.getTime()) && date.toLocaleDateString(),
@@ -71,9 +71,7 @@ function details(file: GooglePhotosItem) {
 
 async function openPicker(uri: string) {
   const url = new URL(uri);
-  if (url.origin !== "https://photos.google.com" || url.username || url.password || !url.pathname.startsWith("/picker/")) {
-    throw new Error("Couldn’t open Google Photos.");
-  }
+  if (!isGooglePhotosPickerUrl(url)) throw new Error("Couldn’t open Google Photos.");
   await desktop.openUrl(url.href);
 }
 
@@ -151,7 +149,7 @@ export function GooglePhotosPicker({ projectId, projectName, session: initial, s
     if (mounted.current) onClose(true);
   });
   const submit = () => void act(async () => {
-    if (!session || !selected.length || (selected.some(file => file.kind === "video") && !await requireVideoTools())) return;
+    if (!session || !selected.length || !await requireVideoTools()) return;
     if (!mounted.current) return;
     await photos.importFiles(session.sessionId, selected.map(file => file.id));
     if (mounted.current) onClose(true);
