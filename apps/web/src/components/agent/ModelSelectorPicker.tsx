@@ -302,7 +302,7 @@ export function ModelSelectorPanel({
   const active: PickerScope = scope === "all"
     ? scope
     : providers.find((p) => p === scope) ?? providers[0] ?? "all";
-  const { query, favRows, otherRows, scoped, multiProvider } = scopeModels(choices, favorites, search, active, openingKey);
+  const { query, favRows, otherRows, scoped, multiProvider } = scopeModels(choices, favorites, search, active, openingKey, chosen?.key);
   const selectedInView = Boolean(chosen && scoped.some((m) => m.key === chosen.key));
 
   const { subscriptionAgents, quotaProviders, activeQuotaLow, activeQuotaTitle, quotaPillText } = summarizeQuota(agents, chosen);

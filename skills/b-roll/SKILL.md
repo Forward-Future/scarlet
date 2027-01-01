@@ -2,12 +2,12 @@
 name: b-roll
 description: Add B-roll and motion graphics only when the editor asks for them, in their words or a skill of theirs. Suggest cutaways that show something the viewer can’t get from the narration alone.
 category: Picture and graphics
-read-before: web_video, web_image, web_capture, image_generate
+read-before: web_search, web_video, web_image, web_capture, image_generate
 ---
 
 # B-roll and graphics
 
-By default the editor gets ideas as ranged To dos and chooses what to make. Each suggestion describes the picture and where it belongs in one plain sentence. Planning alone involves no searches or production. When the editor or their style asks for finished visuals, make those directly.
+A request to add or show a particular clip or image includes finding and placing it. A spoken cue like “play that clip” counts during a full edit. When the editor or their style asks for finished visuals, make those directly. For ideas or planning alone, suggest ranged To dos describing each picture and where it belongs, without searches or production.
 
 ## What earns the picture
 

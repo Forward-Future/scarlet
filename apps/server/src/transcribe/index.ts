@@ -28,6 +28,8 @@ export interface TranscribeInput {
   language?: string;
   /** Words the editor said to Scarlet and waits on: a few seconds, read for what they say, not when. */
   dictation?: boolean;
+  /** A partial microphone reading must not count towards switching CPU models. */
+  preview?: boolean;
   /** A dialogue window read while the one before it still is, with more to follow. `"second"`: only a second worker may read it (crisperWorker.ts). */
   ahead?: boolean | "second";
   /** Scratch directory for wav chunks. */

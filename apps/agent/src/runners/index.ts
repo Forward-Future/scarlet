@@ -1,3 +1,4 @@
+import { runImage } from "./image.js";
 import { AgentOptionId, type AgentId, type ExtraProvider } from "@scarlet/shared";
 import { MODEL_ID } from "../modelCatalog.js";
 import { providerRunEnv, resolveProviders } from "../providers.js";
@@ -21,6 +22,9 @@ export function providerRunner(agent: ExtraProvider): RunAgentFn {
     if ("error" in built) {
       runLog(`could not start: ${built.error}`);
       return { ok: false, summary: "", error: built.error };
+    }
+    if (opts.mcp.env.SCARLET_IMAGE_GENERATION) {
+      return runImage({ agent, model: opts.model!, mcp: opts.mcp.env, url: built.env.ANTHROPIC_BASE_URL!, token: built.env.ANTHROPIC_AUTH_TOKEN! }, opts.signal);
     }
     // The address's host only: a URL typed into agent.json could carry a password.
     let at = "";

@@ -77,13 +77,13 @@ const exited = async (pid: number) => {
 it("reads one request after another in one helper, with each request's own options and stderr lines", async () => {
   const lines: string[][] = [[], []];
   const first = await read("a.wav", { progress: true, onStderrLine: line => lines[0]!.push(line) });
-  const second = await read("b.wav", { language: "en", prompt: "Um, uh.", maxContext: -1, onStderrLine: line => lines[1]!.push(line) });
+  const second = await read("b.wav", { language: "en", dictation: true, prompt: "Um, uh.", maxContext: -1, onStderrLine: line => lines[1]!.push(line) });
   expect(second.pid).toBe(first.pid);
   expect(second.served).toBe(2);
   expect(first.args).toEqual(["--serve", "-m", "model.bin"]);
   expect(first.request).toEqual({ id: expect.any(Number), wav: join(dir, "a.wav"), out: expect.any(String), language: "auto", prompt: "",
     max_context: 0, progress: true });
-  expect(second.request).toMatchObject({ language: "en", prompt: "Um, uh.", max_context: -1, progress: false });
+  expect(second.request).toMatchObject({ language: "en", dictation: true, prompt: "Um, uh.", max_context: -1, progress: false });
   expect(lines).toEqual([
     [`read_audio_data: reading audio data from '${join(dir, "a.wav")}' ...`, "whisper_print_progress_callback: progress = 100%"],
     [`read_audio_data: reading audio data from '${join(dir, "b.wav")}' ...`],

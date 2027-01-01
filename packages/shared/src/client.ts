@@ -601,8 +601,9 @@ export class ScarletClient extends ClientTransport {
     return this.postKeptEdits(`/projects/${encodeURIComponent(projectId)}/kept-edits/undo`, body);
   }
   /** The edits the editor kept in a request (`threadId`), oldest first. */
-  keptEdits(projectId: string, threadId: string) {
-    return this.get<{ kept: KeptEdit[] }>(`/projects/${encodeURIComponent(projectId)}/kept-edits?thread=${encodeURIComponent(threadId)}`);
+  keptEdits(projectId: string, threadId: string, since?: string) {
+    const query = since ? `&importsSince=${encodeURIComponent(since)}` : "";
+    return this.get<{ kept: KeptEdit[]; imports?: ImportedMediaSummary[] }>(`/projects/${encodeURIComponent(projectId)}/kept-edits?thread=${encodeURIComponent(threadId)}${query}`);
   }
   proposeChangeSummary(projectId: string, body: ProposeChangeRequest) {
     // Older engines return the full response when they receive the summary query.
@@ -662,10 +663,10 @@ export class ScarletClient extends ClientTransport {
     return this.post<{ note: Note; task?: Task }>(`/projects/${projectId}/notes`, body);
   }
   /** Transcribe a short voice clip (push-to-talk) to text. */
-  speechToText(audio: Blob, opts?: { signal?: AbortSignal; elevenLabsConnection?: string }) {
+  speechToText(audio: Blob, opts?: { signal?: AbortSignal; elevenLabsConnection?: string; local?: "preview" | "final" }) {
     const fd = new FormData();
     fd.append("audio", audio, `speech${audioExt(audio)}`);
-    return this.request<{ text: string }>("POST", withQuery("/speech", { elevenLabsConnection: opts?.elevenLabsConnection }),
+    return this.request<{ text: string }>("POST", opts?.local ? `/speech/local/${opts.local}` : withQuery("/speech", { elevenLabsConnection: opts?.elevenLabsConnection }),
       fd, opts?.signal ? { signal: opts.signal } : undefined);
   }
   /** Pre-warm the local dictation runtime while the editor speaks. */

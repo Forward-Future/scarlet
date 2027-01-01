@@ -1,3 +1,4 @@
+import { ConnectionState } from "./ConnectionState";
 import { trackSave } from "../../lib/pendingSaves";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { errorMessage, IS_MOCK } from "../../lib/client";
@@ -114,6 +115,11 @@ function GoogleConnection({ photos, onConnected, chooseMore, link, disabled, onP
           </p>
         </div>
       </div>
+      {!onConnected && status && !status.connecting && !status.needsReconnect && (status.connected || status.configured) && (
+        <div className="order-last basis-full pl-9 text-description text-muted">
+          <ConnectionState connected={status.connected} />
+        </div>
+      )}
       {!status && !error ? <Spinner className="size-4" /> : status?.connecting
         ? <button type="button" className="btn-ghost" disabled={busy} onClick={cancel}>Cancel</button>
         : status?.connected

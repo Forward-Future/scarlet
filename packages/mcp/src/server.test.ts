@@ -500,6 +500,7 @@ describe("tools/list", () => {
       try {
         const tools = await reachableTools(c);
         const names = tools.map(t => t.name);
+        expect(names, agent).toContain("web_search");
         expect([names.includes("web_image"), names.includes("web_sound"), names.includes("web_capture"), names.includes("web_video"), names.includes("asset_add"), names.includes("timeline_propose"), names.includes("broll_make")], agent).toEqual([true, true, true, true, true, true, false]);
         expect(Object.keys(tools.find(t => t.name === "asset_add")!.inputSchema.properties ?? {}), agent).toEqual(["path", "attachmentId", "kind", "lutPurpose", "provenance", "source"]);
       } finally { await c.close(); }
@@ -507,6 +508,7 @@ describe("tools/list", () => {
     const check = await connect("tsk_check", undefined, Task.parse({ ...edit, id: "tsk_check", kind: "learning_check", context: { checksTaskId: edit.id } }));
     try {
       const names = (await check.listTools()).tools.map(t => t.name);
+      expect(names).not.toContain("web_search");
       expect([names.includes("web_image"), names.includes("web_sound"), names.includes("web_capture"), names.includes("web_video"), names.includes("asset_add")]).toEqual([false, false, false, false, false]);
     } finally { await check.close(); }
   });
@@ -527,7 +529,7 @@ describe("tools/list", () => {
     // file tools: nothing imports from the artifact directory or captures a page. Only the check that reads a request
     // offers a rule, only a request with a model that can hear signed in has it listen, only one with a model that watches
     // signed in has it watch, and only one with work the editor gave another model hands it off.
-    expect(names).toEqual([...SCARLET_TOOL_NAMES].filter(n => !["source_audio", "listen", "watch_video", "watch", "playback_confirm", "hand_off", "independent_review", "learning_suggest", "asset_add", "web_image", "web_sound", "web_capture", "web_video", "image_generate", "media_find", "media_import", "media_wait"].includes(n)).sort());
+    expect(names).toEqual([...SCARLET_TOOL_NAMES].filter(n => !["source_audio", "listen", "watch_video", "watch", "playback_confirm", "hand_off", "independent_review", "learning_suggest", "asset_add", "web_search", "web_image", "web_sound", "web_capture", "web_video", "image_generate", "media_find", "media_import", "media_wait"].includes(n)).sort());
     for (const t of tools) expect(Object.keys(t.inputSchema.properties ?? {})).not.toContain("includeAudio");
     expect(JSON.stringify(tools)).not.toMatch(/\bWAV\b|can (hear|play)|accepts audio|consume audio/);
     for (const t of tools) expect(t.description?.length ?? 0).toBeGreaterThan(20);
@@ -1071,6 +1073,31 @@ function seedTimeline(tl: Timeline) {
 }
 
 describe("timeline_propose", () => {
+  it("saves each requested moment for review without changing any footage", async () => {
+    const timeline = firstCutTimeline();
+    seedTimeline(timeline);
+    const reviewMoments = [{ label: "First hello", start: 0 }, { label: "Welcome back", start: 1, end: 1.8 }];
+    const show = (extra: object = {}) => client.callTool({ name: "timeline_propose", arguments: {
+      intent: "requested", description: "Located the greetings.", reviewMoments, ...extra,
+    } }) as Promise<CallToolResult>;
+    for (const extra of [{ ops: [{ op: "rippleDelete", start: 0, end: 1 }] }, { intent: "suggestion" },
+      { reviewMoments: [{ label: "Off the end", start: 9999 }] }, { reviewMoments: [{ label: "Backwards", start: 1, end: 0 }] }]) {
+      expect((await show(extra)).isError).toBe(true);
+    }
+    expect(mock.requests.some(r => r.method === "POST" && r.path.endsWith("/changes"))).toBe(false);
+    const saved = await show();
+    expect(saved.isError, textOf(saved)).toBeFalsy();
+    const request = mock.requests.findLast(r => r.method === "POST" && r.path.endsWith("/changes"));
+    const body = ProposeChangeRequest.parse(request!.body);
+    expect(body).toMatchObject({ skipRender: true, intent: "requested", timelineEdits: [
+      { label: "First hello", check: "First hello", range: { start: 0, end: 0 } },
+      { label: "Welcome back", check: "Welcome back", range: { start: 1, end: 1.8 } },
+    ] });
+    const result = applyOps(timeline, body.ops!);
+    expect(result.tracks).toEqual(timeline.tracks);
+    expect(result.markers).toMatchObject([{ kind: "agent", time: 0 }, { kind: "agent", time: 1, end: 1.8 }]);
+  });
+
   it("accepts an optional reason for a new agent edit and keeps it separate from the chat summary", async () => {
     seedTimeline(firstCutTimeline());
     const description = "Mark the highlight.";
@@ -2059,6 +2086,27 @@ describe("transcript tools", () => {
       expect(reads.map(e => e.data)).toEqual([{ kind: "eval_transcript", mediaId: "m1", count: 10, sha256: expect.stringMatching(/^[a-f0-9]{64}$/) }]);
     } finally { await editor.close(); }
   });
+  it("reports editor imports once on tool results even if the media list has not been read again", async () => {
+    const task = Task.parse({ id: "tsk_import", projectId: "prj_test", kind: "edit", state: "running", agent: "codex",
+      instruction: "Edit the show", context: {}, createdBy: { type: "human", name: "Editor" } });
+    const before = mock.state.extra;
+    mock.state.extra = (req, res) => {
+      if (!req.path.endsWith("/kept-edits") || req.query.get("importsSince") !== "2026-04-01T12:00:00.000Z") return before?.(req, res) ?? false;
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ kept: [],
+        imports: [{ id: "new-shot", name: "reaction.mov", kind: "video", duration: 25 }] }));
+      return true;
+    };
+    const editor = await connect(task.id, undefined, task);
+    const read = async () => textOf(await editor.callTool({ name: "transcript_get", arguments: { mediaId: "m1", fromWord: 0, toWord: 1 } }) as CallToolResult);
+    const time = Date.now(), clock = vi.spyOn(Date, "now").mockReturnValue(time);
+    try {
+      const first = await read();
+      expect(first).toContain("reaction.mov");
+      expect(first).toContain("new-shot");
+      clock.mockReturnValue(time + 6000);
+      expect(await read()).not.toContain("reaction.mov");
+    } finally { clock.mockRestore(); await editor.close(); mock.state.extra = before; }
+  });
   it("tells a request's run, on its next tool call, which edits it flagged the editor kept", async () => {
     const task = Task.parse({ id: "tsk_pass", projectId: "prj_test", kind: "edit", state: "running", agent: "codex",
       instruction: "Cut dialogue", context: {}, createdBy: { type: "human", name: "Editor" } });
@@ -2727,6 +2775,31 @@ describe("media_frame", () => {
     // A whole frame comes from the recording's preview copy when the engine has one that size.
     expect(q.query.get("preview")).toBe("1");
     expect(q.headers.authorization).toBe("Bearer tok");
+  });
+  it("asks for a perspective of the spherical source and labels the returned pose", async () => {
+    const source = mock.state.project.media[0]!;
+    source.projection = "equirectangular";
+    try {
+      const project = firstJson(await client.callTool({ name: "project_get", arguments: {} }) as CallToolResult);
+      expect(project.media[0].projection).toBe("equirectangular");
+      expect(project.media[1]).not.toHaveProperty("projection");
+    } finally { delete source.projection; }
+    const r = await client.callTool({ name: "media_frame", arguments: { mediaId: "m1", t: 1.5,
+      sphericalCamera: { yaw: 45, pitch: -12, fov: 75 } } }) as CallToolResult;
+    expect(r.isError).toBeFalsy();
+    expect(r.content).toEqual([
+      { type: "text", text: expect.stringContaining("Yaw 45°, pitch -12°, roll 0°, horizontal field of view 75°.") },
+      { type: "image", data: expect.any(String), mimeType: "image/jpeg" },
+    ]);
+    const q = mock.requests.find((x) => x.path === "/projects/prj_test/media/m1/frame")!;
+    expect(q.query.get("sphericalCamera")).toBe("45,-12,0,75");
+    expect(q.query.has("preview")).toBe(false);
+
+    const batch = await client.callTool({ name: "media_frame", arguments: { mediaId: "m1", times: [0, 0.5],
+      sphericalCamera: { yaw: 45, pitch: -12, fov: 75 } } }) as CallToolResult;
+    expect(batch.content.map(block => block.type)).toEqual(["text", "image", "image"]);
+    expect(mock.requests.filter(x => x.query.get("sphericalCamera") === "45,-12,0,75").map(x => x.query.get("t")))
+      .toEqual(["1.5", "0", "0.5"]);
   });
 });
 

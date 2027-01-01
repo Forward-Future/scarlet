@@ -2400,6 +2400,8 @@ describe("a doubt a later request raises about an edit already in the video", ()
       ops: [{ op: "updateMarker", markerId: "mk_sponsor_slot", patch: { resolved: true } }],
       timelineEdits: [{ label: "Placed sponsor clip", range: { start: 20, end: 25 } }],
     };
+    // The new timeline may arrive before the other conversation's changes.
+    expect(threadTimeline(thread([mixed]), v3, tree, read, 30, undefined, [mixed]).map(e => e.label)).toEqual(["Placed sponsor segue"]);
     const afterResolve = threadTimeline(thread([mixed]), v3, tree, read, 30, undefined, [mixed, resolveChange]);
     expect(afterResolve).toHaveLength(1);
     expect(afterResolve[0]).toMatchObject({ changeId: "chg_sponsor", spot: 0, label: "Placed sponsor segue" });
@@ -2729,4 +2731,17 @@ it("reads full timeline saves once for the entire group of placed clips", () => 
   (other, origin) => other.id !== origin.id && (origin === change || snapshots.indexOf(other) > snapshots.indexOf(origin)), read);
   expect(kept[0]?.placedClips?.map(c => c.id)).toEqual(clips.slice(10).map(c => c.id));
   expect(read).toHaveBeenCalledTimes(2 * snapshots.length);
+});
+
+it("splits a single named edit across disjoint changed ranges without covering the untouched gap", () => {
+  const wide = Change.parse({
+    ...change, id: "chg_wide", fromVersion: earlier.version, toVersion: head.version,
+    ranges: [{ start: 2, end: 5 }, { start: 20, end: 24 }],
+    timelineEdits: [{ label: "Smooth framing at two moments", kind: "reframe", range: { start: 1, end: 23 } }],
+  });
+  const [placed] = threadTimeline(thread([wide]), head, links, () => earlier, 30);
+  expect(placed?.affected).toEqual([
+    { start: 2, end: 5, kind: placed?.kind, split: true },
+    { start: 20, end: 23, kind: placed?.kind, split: true },
+  ]);
 });

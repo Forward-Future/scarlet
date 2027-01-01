@@ -281,6 +281,22 @@ describe("switchCameraOps", () => {
   ).timeline;
   const program = (tl: ReturnType<typeof twoCameras>) => tl.tracks.find(t => t.id === "v1")!.clips as MediaClip[];
 
+  it("keeps adjacent 360° pans that restart at the second camera piece", () => {
+    const built = twoCameras();
+    const host = built.tracks.flatMap(t => t.clips).find(c => c.kind === "media" && c.mediaId === "cam_host")!;
+    const pose = { yaw: 0, pitch: 0, roll: 0, fov: 80 };
+    const sphericalCamera = { ...pose, keyframes: [
+      { ...pose, time: 0, ease: "linear" }, { ...pose, yaw: 90, time: 15, ease: "linear" },
+    ] };
+    const split = applyOps(built, [
+      { op: "splitClip", clipId: host.id, at: 15, newClipId: "second" },
+      { op: "updateClip", clipId: host.id, patch: { sphericalCamera } },
+      { op: "updateClip", clipId: "second", patch: { sphericalCamera } },
+    ]);
+    const switched = applyOps(split, switchCameraOps(split, media, 30, [{ from: 0, to: 30, mediaId: "cam_host" }]).ops);
+    expect(program(switched)).toMatchObject([{ timelineIn: 0, sphericalCamera }, { timelineIn: 15, sphericalCamera }]);
+  });
+
   it("leaves Program clips a switch elsewhere didn't touch as they are, a freeze frame among them", () => {
     const built = twoCameras();
     const whole = program(built)[0]!.id;

@@ -1,7 +1,7 @@
 import {
   DEFAULT_TASK_MODELS, MediaModelSetting, REVIEW_TASK_ID, TASK_MODELS_MAX, TaskModelConfiguration, TaskModelType, taskModelRevision, type ServerSettings,
 } from "@scarlet/shared";
-import { sameJson } from "@scarlet/timeline";
+import { ChatModel, sameJson } from "@scarlet/timeline";
 import { z } from "zod/v3";
 import type { DeviceLinks } from "./links.js";
 
@@ -14,6 +14,7 @@ const task = clock.extend({
 });
 const configuration = clock.extend({ id: TaskModelConfiguration.shape.id, value: TaskModelConfiguration.nullable() });
 const Snapshot = z.object({
+  defaultProjectModel: clock.extend({ value: ChatModel.nullable() }).optional(),
   listening: choice, watching: choice, imageGeneration: choice,
   // Keep removals so an offline machine cannot bring back a deleted task or an old Review override.
   tasks: z.array(task).max(5000),
@@ -22,7 +23,7 @@ const Snapshot = z.object({
 });
 type Snapshot = z.infer<typeof Snapshot>;
 type Clock = z.infer<typeof clock>;
-type Models = Pick<ServerSettings, "listening" | "watching" | "imageGeneration" | "taskModels" | "taskModelConfigurations">;
+type Models = Pick<ServerSettings, "defaultProjectModel" | "listening" | "watching" | "imageGeneration" | "taskModels" | "taskModelConfigurations">;
 const newer = (a: Clock, b: Clock) => a.time > b.time || (a.time === b.time && a.origin > b.origin);
 
 function settings(snapshot: Snapshot): Models {
@@ -31,6 +32,7 @@ function settings(snapshot: Snapshot): Models {
     Number(a.id === REVIEW_TASK_ID) - Number(b.id === REVIEW_TASK_ID) ||
     a.position - b.position || (a.id < b.id ? -1 : 1)).map(t => t.value!);
   const models: Models = { listening: listening.value, watching: watching.value, imageGeneration: imageGeneration.value, taskModels };
+  if (snapshot.defaultProjectModel?.value) models.defaultProjectModel = snapshot.defaultProjectModel.value;
   if (configurations.length) {
     models.taskModelConfigurations = configurations.flatMap(row => row.value ? [row.value] : []).sort((a, b) => a.id < b.id ? -1 : 1);
   }
@@ -67,7 +69,12 @@ function local(models: Models, origin: string, previous?: Snapshot): Snapshot {
     const value = saved.get(id) ?? null;
     if (!old || !sameJson(old.value, value)) configurations.set(id, { ...stamp(old, false), id, value });
   }
+  const oldDefault = previous?.defaultProjectModel;
+  const value = models.defaultProjectModel ?? null;
+  const defaultProjectModel = oldDefault && sameJson(oldDefault.value, value) ? oldDefault
+    : value || oldDefault ? { ...stamp(oldDefault, false), value } : undefined;
   const snapshot = {
+    ...(defaultProjectModel && { defaultProjectModel }),
     listening: media("listening"), watching: media("watching"), imageGeneration: media("imageGeneration"),
     tasks: [...tasks.values()], configurations: [...configurations.values()],
   };
@@ -96,7 +103,10 @@ function merge(here: Snapshot, there: Snapshot): Snapshot {
   // the independent helpers and Review. The differing lists stay unconfirmed until there is room.
   const rows = mergeRows(here.tasks, there.tasks);
   const full = rows.filter(t => t.value && t.id !== REVIEW_TASK_ID).length > TASK_MODELS_MAX;
+  const defaultProjectModel = here.defaultProjectModel && there.defaultProjectModel
+    ? latest(here.defaultProjectModel, there.defaultProjectModel) : here.defaultProjectModel ?? there.defaultProjectModel;
   return {
+    ...(defaultProjectModel && { defaultProjectModel }),
     listening: latest(here.listening, there.listening), watching: latest(here.watching, there.watching),
     imageGeneration: latest(here.imageGeneration, there.imageGeneration),
     configurations: mergeRows(here.configurations, there.configurations),
@@ -104,16 +114,19 @@ function merge(here: Snapshot, there: Snapshot): Snapshot {
   };
 }
 
-/** Only active and saved task model choices travel. Keep the clocks separate from linked_assets, which older builds prune. */
+/** The new-project default travels independently of task choices and presets. Keep the clocks separate from linked_assets, which older builds prune. */
 export class TaskModelSync {
   private receiving = false;
 
   constructor(private links: DeviceLinks, notify: () => void) {
     const { db, repos } = links.ctx;
     db.exec("CREATE TABLE IF NOT EXISTS linked_task_models (id INTEGER PRIMARY KEY CHECK(id=1), json TEXT NOT NULL)");
-    repos.settings.onTaskModelsChanged = (previous, next) => {
+    repos.settings.onTaskModelsChanged = (previous, next, initial) => {
       if (this.receiving || taskModelRevision(previous) === taskModelRevision(next)) return;
-      this.save(local(next, links.id, this.snapshot(previous)));
+      const updated = local(next, links.id, this.snapshot(previous));
+      // An undated pre-sync choice must never beat an explicit pick on another computer.
+      if (initial && updated.defaultProjectModel) updated.defaultProjectModel.time = 1;
+      this.save(updated);
       db.afterCommit(notify);
     };
   }
@@ -146,7 +159,7 @@ export class TaskModelSync {
         ids.add(row.id);
       }
     }
-    if ([remote.listening, remote.watching, remote.imageGeneration, ...remote.tasks, ...remote.configurations].some(r => r.time > maxTime)) {
+    if ([...(remote.defaultProjectModel ? [remote.defaultProjectModel] : []), remote.listening, remote.watching, remote.imageGeneration, ...remote.tasks, ...remote.configurations].some(r => r.time > maxTime)) {
       throw new Error("Linked model timestamp is too far in the future.");
     }
     const { old, current } = this.readSnapshot();
@@ -160,7 +173,8 @@ export class TaskModelSync {
       if (sameJson(before, after)) return;
       const next = settings(after);
       const current = ctx.settings();
-      const patch = Object.fromEntries(Object.entries(next).filter(([key, value]) => !sameJson(current[key as keyof Models], value)));
+      const patch: Record<string, unknown> = Object.fromEntries(Object.entries(next).filter(([key, value]) => !sameJson(current[key as keyof Models], value)));
+      if (after.defaultProjectModel?.value === null && current.defaultProjectModel) patch.defaultProjectModel = null;
       if (Object.keys(patch).length) {
         this.receiving = true;
         try { ctx.repos.settings.update(patch); } finally { this.receiving = false; }

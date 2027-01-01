@@ -154,14 +154,18 @@ it.each(["prepare", "dialogue"])("continues saved recognition when a resumed edi
   expect(workspace.ctx.repos.transcripts.get(savedId)?.segments).toEqual([first]);
 });
 
-it.each(["Media Retry", "new settings"])("leaves a crashed local transcript for %s instead of repeatedly starting it on reads", async recovery => {
+it.each([
+  ["Media Retry", "whisper-cli exited with code null"],
+  ["new settings", "whisper-cli exited with code null"],
+  ["Media Retry", "ffmpeg exited with code 1"],
+])("waits for %s after %s instead of repeatedly starting transcription on reads", async (recovery, failure) => {
   const { ctx } = workspace;
   ctx.whisperCli = "whisper-cli";
   ctx.repos.settings.update({ transcription: { provider: "whispercpp", localModel: "whispercpp" } });
   const media = ctx.repos.projects.putMedia(project.id, { id: "voice", name: "Voice", path: "voice.wav", kind: "audio", duration: 60 }, "ready");
   const prepare = () => api("POST", `/projects/${project.id}/media/voice/prepare`, { kind: "transcript" });
   const read = vi.spyOn(WhisperCppProvider.prototype, "transcribe")
-    .mockRejectedValueOnce(new FfmpegError("whisper-cli exited with code null", [], "worker killed"))
+    .mockRejectedValueOnce(new FfmpegError(failure, [], ""))
     .mockResolvedValue({ language: "fr", segments: [] });
   expect((await prepare()).status).toBe(202);
   await settle();

@@ -10,7 +10,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use super::runner_gemini::{agy_log_shows_authenticated, agy_log_shows_network_error, gemini_auth_turn, is_network_error, LogSnapshot};
-use super::spawn::{exec_capture, resolve_cli, ExecResult};
+use super::spawn::{exec_agent_capture, resolve_cli, ExecResult};
 use super::types::AgentAvailability;
 use crate::util::env_get;
 
@@ -33,7 +33,7 @@ pub struct RealIo {
 impl DetectIo for RealIo {
     async fn exec(&self, file: &str, args: &[&str]) -> ExecResult {
         let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-        exec_capture(file, &args, &self.env, Duration::from_secs(15)).await
+        exec_agent_capture(file, &args, &self.env, Duration::from_secs(15)).await
     }
     async fn find(&self, name: &str) -> Option<String> {
         // The copy a run would start, so an assistant shown as ready is one Scarlet can launch.

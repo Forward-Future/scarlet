@@ -1,10 +1,13 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import * as desktopModule from "../../lib/desktop";
 import { desktop } from "../../lib/desktop";
+import { useVideoTools } from "../../lib/videoTools";
 import { FfmpegSetupBanner, FfmpegSetupCard } from "./FfmpegSetup";
+
+beforeEach(() => useVideoTools.setState(useVideoTools.getInitialState(), true));
 
 const MISSING = {
   installed: false,
@@ -16,7 +19,7 @@ const INSTALLED = {
   canInstall: true,
 };
 
-it("hides the banner when FFmpeg is installed and installs FFmpeg with one click when missing", async () => {
+it("offers a retry only after the automatic download fails", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.spyOn(desktopModule, "isDesktop").mockReturnValue(true);
   vi.spyOn(desktop, "ffmpegStatus").mockResolvedValue(MISSING);
@@ -29,11 +32,12 @@ it("hides the banner when FFmpeg is installed and installs FFmpeg with one click
   const root = createRoot(container);
   try {
     await act(async () => root.render(<FfmpegSetupBanner />));
-    expect(container.textContent).toContain("Install FFmpeg to import and export video");
+    expect(container.textContent).toContain("Scarlet couldn’t install FFmpeg");
     const btn = () => container.querySelector<HTMLButtonElement>("button")!;
-    expect(btn().textContent).toBe("Install FFmpeg");
-
-    await act(async () => btn().click());
+    await act(async () => root.render(<FfmpegSetupCard />));
+    await act(async () => root.render(<FfmpegSetupBanner />));
+    expect(install).toHaveBeenCalledOnce();
+    expect(btn().textContent).toBe("Try again");
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("Could not download FFmpeg.");
 
     await act(async () => btn().click());
@@ -47,7 +51,7 @@ it("hides the banner when FFmpeg is installed and installs FFmpeg with one click
   }
 });
 
-it("shows installed status in Settings and offers install when missing", async () => {
+it("shows installed status after automatic setup in Settings", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.spyOn(desktopModule, "isDesktop").mockReturnValue(true);
   vi.spyOn(desktop, "ffmpegStatus").mockResolvedValue(MISSING);
@@ -59,10 +63,7 @@ it("shows installed status in Settings and offers install when missing", async (
   try {
     await act(async () => root.render(<FfmpegSetupCard />));
     expect(container.textContent).toContain("Video tools (FFmpeg)");
-    const btn = container.querySelector<HTMLButtonElement>("button")!;
-    expect(btn.textContent).toBe("Install FFmpeg");
-
-    await act(async () => btn.click());
+    expect(desktop.ffmpegInstall).toHaveBeenCalledOnce();
     expect(container.textContent).toContain("✓ Installed");
     expect(container.querySelector("button")).toBeNull();
   } finally {
@@ -117,7 +118,7 @@ it("identifies an incompatible system FFmpeg in Settings without offering a desk
   }
 });
 
-it("shows an install started on the Projects page as still installing in Settings", async () => {
+it("stays silent in Projects and Settings during one shared download", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.spyOn(desktopModule, "isDesktop").mockReturnValue(true);
   vi.spyOn(desktop, "ffmpegStatus").mockResolvedValue(MISSING);
@@ -128,15 +129,12 @@ it("shows an install started on the Projects page as still installing in Setting
   const bannerRoot = createRoot(banner), cardRoot = createRoot(card);
   try {
     await act(async () => bannerRoot.render(<FfmpegSetupBanner />));
-    await act(async () => banner.querySelector<HTMLButtonElement>("button")!.click());
+    expect(banner.textContent).toBe("");
     // The editor goes to Settings while it downloads.
     await act(async () => bannerRoot.unmount());
     await act(async () => cardRoot.render(<FfmpegSetupCard />));
     expect(desktop.ffmpegStatus).toHaveBeenCalledTimes(1);
-    const button = card.querySelector<HTMLButtonElement>("button")!;
-    expect(button.textContent).toContain("Installing FFmpeg…");
-    expect(button.disabled).toBe(true);
-    await act(async () => button.click());
+    expect(card.textContent).toBe("");
     expect(install).toHaveBeenCalledTimes(1);
     await act(async () => finish(INSTALLED));
     expect(card.textContent).toContain("✓ Installed");
@@ -153,14 +151,14 @@ it("ignores a check started before installation that finishes after the tools ar
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.spyOn(desktopModule, "isDesktop").mockReturnValue(true);
   let stale!: (status: typeof MISSING) => void;
-  const check = vi.spyOn(desktop, "ffmpegStatus").mockResolvedValueOnce(MISSING)
+  const check = vi.spyOn(desktop, "ffmpegStatus").mockResolvedValueOnce({ ...INSTALLED, lacks: ["text"] })
     .mockReturnValueOnce(new Promise(resolve => { stale = resolve; }));
   vi.spyOn(desktop, "ffmpegInstall").mockResolvedValue(INSTALLED);
   const container = document.body.appendChild(document.createElement("div"));
   const root = createRoot(container);
   try {
-    await act(async () => root.render(<><FfmpegSetupBanner /></>));
-    await act(async () => root.render(<><FfmpegSetupBanner /><FfmpegSetupCard /></>));
+    await act(async () => root.render(<><FfmpegSetupCard /></>));
+    await act(async () => root.render(<><FfmpegSetupCard /><FfmpegSetupBanner /></>));
     expect(check).toHaveBeenCalledTimes(2);
     await act(async () => container.querySelector<HTMLButtonElement>("button")!.click());
     await act(async () => stale(MISSING));

@@ -19,14 +19,14 @@ export function ReviewBarSettings() {
           <span className="transcription-glyph"><Icon name="film" size={22} /></span>
           <div>
             <h2 id="review-bar-heading">Review bar</h2>
-            <p>See edits to review and B-roll in separate rows below the picture.</p>
+            <p>Red marks show unseen edits. Watched sections clear when you send your next message.</p>
           </div>
         </div>
         <Toggle label="Show review bar" checked={show} onChange={setShow} />
       </div>
       {show && (
         <div className="transcription-status justify-between">
-          <label htmlFor="review-bar-asset-color">Color for motion graphics, B-roll and other assets</label>
+          <label htmlFor="review-bar-asset-color">Color for graphics</label>
           <PreferenceSelect compact id="review-bar-asset-color" value={color} options={colors} onChange={setColor} />
         </div>
       )}

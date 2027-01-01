@@ -53,6 +53,9 @@ export function useThreadEdits(projectId: string, thread: Thread | undefined, ne
   // the connection returns. `misses` counts the failed reads since the list was first asked for or the connection returned.
   const [attempt, setAttempt] = useState(0);
   const misses = useRef(0);
+  // A failed read may leave the previous list in place. Stop waiting for positions
+  // on this cut even then, without treating that old list as current.
+  const [unavailable, setUnavailable] = useState<string>();
   useEffect(() => {
     if (!head || !applied || !thread) return;
     if (asked.current?.key !== key) misses.current = 0;
@@ -65,7 +68,8 @@ export function useThreadEdits(projectId: string, thread: Thread | undefined, ne
     requestThreadEdits(key, projectId, thread.id).then(result => {
       if (!live) return;
       setOpening(false);
-      if (result.version !== head) return;
+      if (result.version !== head) { setUnavailable(key); return; }
+      setUnavailable(undefined);
       const lists = cache?.forProject(projectId).threadEdits;
       if (lists) {
         // A tab can only restore one cut. Replace a request’s earlier list, even when just its review flags changed.
@@ -75,7 +79,7 @@ export function useThreadEdits(projectId: string, thread: Thread | undefined, ne
       }
       setLoaded({ key, threadId: thread.id, edits: result.edits, head, keptCalls: result.keptCalls });
     }, () => {
-      if (live) setOpening(false);
+      if (live) { setOpening(false); setUnavailable(key); }
       // The saved list stands in, but only when there is no list of this request's from the engine already: that one
       // is numbered as the timeline is, and a read that failed once, as while the engine restarts, must not swap it
       // for the saved list, which counts differently.
@@ -119,7 +123,8 @@ export function useThreadEdits(projectId: string, thread: Thread | undefined, ne
   // an open call's view dropped for that moment and the timeline was built twice, every still on it loaded again.
   const sameCut = !current && !!head && loaded?.threadId === thread?.id && loaded?.head === head;
   const located = useMemo(() => applied && (current || sameCut) ? loaded?.edits?.filter(e => !e.rejected) : undefined, [applied, current, sameCut, loaded]);
-  return { projection: current && loaded.edits ? loaded : undefined, keptCalls: loaded?.threadId === threadId ? loaded?.keptCalls : undefined, listed: applied ? live : noEdits, rejected: applied ? rejected : noEdits, located, settled: !applied || !head || current, opening: opening && applied && !!head, head };
+  const locating = applied && !!head && !current && !sameCut && unavailable !== key;
+  return { locating, projection: current && loaded.edits ? loaded : undefined, keptCalls: loaded?.threadId === threadId ? loaded?.keptCalls : undefined, listed: applied ? live : noEdits, rejected: applied ? rejected : noEdits, located, settled: !applied || !head || current, opening: opening && applied && !!head, head };
 }
 
 export const noEdits: ListedEdit[] = [];

@@ -1584,7 +1584,7 @@ describe("the workspace and its column of edits", () => {
       afterEach(() => { Reflect.deleteProperty(navigator, "mediaDevices"); });
       const speak = async () => {
         await click(row);
-        await click(panel + ' [aria-label="Talk to Scarlet"]');
+        await click(panel + ' [aria-label="Dictate"]');
         expect(useUiStore.getState().speaking).toBe(true);
       };
       /** The recording went on, and its words land in the box of the conversation it was made in. */
@@ -1640,7 +1640,7 @@ describe("the workspace and its column of edits", () => {
 
       it("doesn't keep the mix from changing when it is spoken in the box for new edits, which stays", async () => {
         await mixes();
-        await click('[aria-label="Talk to Scarlet"]');
+        await click('[aria-label="Dictate"]');
         await click(".version-pill");
         await click('.version-row-select[aria-checked="false"]');
         expect(useProjectStore.getState().current!.project.branch).toBe("Shorts");
@@ -1832,6 +1832,28 @@ describe("the workspace and its column of edits", () => {
       expect(done().getAttribute("aria-expanded")).toBe("false");
       expect(result()).toBeNull();
     });
+  });
+
+  it("opens a requested moment for playback and leaves it in Needs review until Done", async () => {
+    const { data } = setupReview();
+    const change = data.changes.find(c => c.id === "chg_approved_2")!;
+    const edit = { changeId: change.id, spot: 0, label: "The wrap", range: { start: 11, end: 13 },
+      previous: [], marker: true as const, onlyCheck: true as const, check: "The wrap" };
+    vi.mocked(api.threadEdits).mockImplementation(async (_project, id) => ({
+      version: data.project.head!, edits: id === change.id ? [edit] : [],
+    }));
+    const keep = vi.spyOn(api, "keepEdits").mockResolvedValue(undefined);
+    useProjectStore.setState({ current: { ...data, changes: [change], tasks: [], notes: [] } });
+    await act(async () => root.render(<MemoryRouter><SimpleWorkspace /></MemoryRouter>));
+    const row = container.querySelector<HTMLButtonElement>(".review-rail-list button.simple-edit")!;
+    expect(row.textContent).toContain("The wrap");
+    await act(async () => row.click());
+    const card = container.querySelector(".edit-card.is-reply")!;
+    expect(card.textContent).toContain("0:11");
+    expect(card.textContent).not.toMatch(/To do|Add|Reject|Keep/);
+    expect(keep).not.toHaveBeenCalled();
+    await act(async () => card.querySelector<HTMLButtonElement>('[data-log-control="mark-done"]')!.click());
+    expect(keep).toHaveBeenCalledTimes(1);
   });
 
   it("steps through applied and kept edits in video order in Done without offering Keep or Unkeep on safe edits", async () => {
@@ -2802,7 +2824,7 @@ describe("the workspace and its column of edits", () => {
       onTestFinished(() => { Reflect.deleteProperty(navigator, "mediaDevices"); });
       await open(asks());
       await openChat();
-      await press(shown('[aria-label="Talk to Scarlet"]')[0]);
+      await press(shown('[aria-label="Dictate"]')[0]);
       expect(useUiStore.getState().speaking).toBe(true);
       await change("asks", answeredElsewhere);
       expect(useUiStore.getState().speaking).toBe(true);

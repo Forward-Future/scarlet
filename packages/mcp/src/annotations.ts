@@ -37,7 +37,7 @@ const handsOff: ToolAnnotations = { readOnlyHint: true, destructiveHint: false, 
 /** Add new read-only tools to READ_TOOLS; anything else is treated as a write. */
 export function toolAnnotations(name: ScarletToolName | string): ToolAnnotations {
   if (name === "hand_off" || name === "independent_review") return handsOff;
-  if (name === "web_image" || name === "web_sound" || name === "web_capture" || name === "web_video") return fromWeb;
+  if (name === "web_search" || name === "web_image" || name === "web_sound" || name === "web_capture" || name === "web_video") return fromWeb;
   if (name === "narration_options") return fromWeb;
   if (name === "narration_generate" || name === "google_photos_picker") return { ...write, openWorldHint: true };
   return READ_TOOLS.has(name) ? read : write;

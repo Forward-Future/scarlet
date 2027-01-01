@@ -81,14 +81,21 @@ pub fn build_command(spec: &SpawnSpec, cwd: Option<&Path>, env: &HashMap<String,
     cmd
 }
 
-/// Task arguments must go directly to an executable, never through the batch interpreter.
-pub(super) fn runner_spec(file: &str, args: &[String], env: &HashMap<String, String>) -> Result<SpawnSpec> {
+/// Runs, sign-in and its status check must all use the same program. A Windows batch file
+/// can point at a previous installation or expand parts of the path as shell variables.
+pub(in crate::host) fn runner_spec(file: &str, args: &[String], env: &HashMap<String, String>) -> Result<SpawnSpec> {
     if !needs_cmd_shell(file) {
         return Ok(spawn_spec(file, args, env));
     }
     let shim = Path::new(file);
     let name = shim.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
-    let target = npm_entry(shim, &name)?;
+    npm_spec(shim, &name, args, env)
+}
+
+pub(super) fn npm_spec(shim: &Path, name: &str, args: &[String], env: &HashMap<String, String>) -> Result<SpawnSpec> {
+    let target = npm_entry(shim, name)?;
+    // An incomplete install can leave the manifest and shim behind. Keep searching PATH.
+    anyhow::ensure!(target.is_file(), "missing npm CLI entry point at {}", target.display());
     let ext = target.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
     let target = target.to_string_lossy().into_owned();
     let mut arguments = args.to_vec();

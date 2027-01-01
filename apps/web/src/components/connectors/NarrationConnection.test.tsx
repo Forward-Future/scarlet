@@ -31,6 +31,7 @@ afterEach(async () => {
 it("uses the local connection, clears the key and keeps paid external access off until enabled", async () => {
   local.mockResolvedValueOnce({ connected: false });
   await render();
+  expect(element.textContent).toContain("Not connected");
   await act(() => button("Connect ElevenLabs").click());
   const input = element.querySelector<HTMLInputElement>('input[type="password"]')!;
   expect(input.autocomplete).toBe("off");
@@ -39,6 +40,7 @@ it("uses the local connection, clears the key and keeps paid external access off
   await act(async () => button("Connect").click());
   expect(local).toHaveBeenLastCalledWith("POST", "/narration/connect", { apiKey: "a-private-key" });
   expect(input.value).toBe("");
+  expect(element.textContent).not.toContain("Not connected");
   expect(element.innerHTML).not.toContain("a-private-key");
   const toggle = element.querySelector<HTMLButtonElement>('[role="switch"]')!;
   expect(toggle.getAttribute("aria-checked")).toBe("false");

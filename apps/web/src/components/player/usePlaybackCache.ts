@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { fullRenderContext, ScarletApiError, type PlaybackCacheStatus, type Render } from "@scarlet/shared";
 import type { Project } from "@scarlet/timeline";
-import { api } from "../../lib/client";
+import { activeDevice, api } from "../../lib/client";
 import { forgetPreviews, hasPreviews, PREVIEW_FRESH_MS, previewGeneration, takePreviews, type Previews } from "../../stores/openingPreview";
 import { selectHeadRender, selectRender, useProjectStore } from "../../stores/project";
 import { useUiStore } from "../../stores/ui";
@@ -231,6 +231,11 @@ export function usePlaybackCache(project: Project, { version, mediaId, automatic
         if (!live || sequence !== generation) return;
         const transient = error instanceof TypeError
           || (error instanceof ScarletApiError && (error.status === 502 || error.status === 503 || error.status === 504));
+        if (action === "poll" && activeDevice && error instanceof ScarletApiError &&
+            error.code === "device_offline" && useUiStore.getState().wsStatus !== "open") {
+          // Reopening the connection refreshes this pending job. Keep its last progress until then.
+          return;
+        }
         if (action === "poll" && transient) {
           // A dropped connection need not discard a render the engine is still writing.
           playbackLog("cache retry", { project: id, render: pendingId, delay: reconnectDelay }, "cache-retry");

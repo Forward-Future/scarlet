@@ -27,6 +27,7 @@ function entries(options: TranscriptionOptions, hasImportFolders: boolean, stepB
   return {
     general: [
       { label: "Interface zoom", target: labelled("interface-zoom"), keywords: "zoom in out reset display scale text size font larger smaller ui" },
+      { label: "Project tabs and grid", target: labelled("project-tabs"), keywords: "multiple projects side by side preview" },
       { label: "Talking to you", target: labelled("talking-to-you"), keywords: "chat writing replies tone instructions" },
       { label: "Prompt suggestions", target: labelled("prompt-suggestions"), keywords: "suggest next message tab" },
       { label: "Checking with you", target: labelled("check-in"), keywords: "ask me check ins checkins less balanced more cuts needs review" },

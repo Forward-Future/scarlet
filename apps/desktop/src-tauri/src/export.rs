@@ -700,12 +700,16 @@ pub(crate) fn write_handoff_folder(dest: &Path, files: &[HandoffFile], library: 
     let library = library.canonicalize().map_err(|e| format!("Scarlet's library is unavailable ({})", e.kind()))?;
     let allowed_roots = allowed_library_handoff_roots(&library);
     let linked_media = load_linked_media_allowlist(&library);
-    let stem = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let staging = tempfile::Builder::new().prefix(&format!(".{stem}.scarlet-")).tempdir_in(parent)
+    // The chosen name can already be as long as the drive allows.
+    let staging = tempfile::Builder::new().prefix(".scarlet-").tempdir_in(parent)
         .map_err(|e| format!("Could not write to the chosen folder ({})", e.kind()))?;
     for file in files {
         let path = match file { HandoffFile::Text { path, .. } | HandoffFile::Copy { path, .. } => path };
         let target = staging.path().join(inside_folder(path)?);
+        // The drive has the last word on which names are equivalent. Never replace an earlier copy in this folder.
+        if target.try_exists().map_err(|e| format!("Could not check the file name ({})", e.kind()))? {
+            return Err("Two files in the export have the same name on this drive.".into());
+        }
         if let Some(dir) = target.parent() { fs::create_dir_all(dir).map_err(|e| format!("Could not write the folder ({})", e.kind()))?; }
         match file {
             HandoffFile::Text { text, .. } => fs::write(&target, text).map_err(|e| format!("Could not write the folder ({})", e.kind()))?,
@@ -940,6 +944,29 @@ mod tests {
         assert!(saved.unwrap_err().contains("already there"));
         assert_eq!(fs::read_to_string(out.path().join("Trip")).unwrap(), "mine");
         assert_eq!(fs::read_dir(out.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn never_replaces_an_earlier_file_in_the_handoff() {
+        let library = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let dest = out.path().join("Transfer");
+        let files = ["First", "Second"].map(|text| HandoffFile::Text {
+            path: "Captions.srt".into(), text: text.into(),
+        });
+        let error = write_handoff_folder(&dest, &files, library.path(), false).unwrap_err();
+        assert!(error.contains("same name"));
+        assert_eq!(fs::read_dir(out.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn saves_a_handoff_when_the_folder_name_fills_the_drive_limit() {
+        let library = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let dest = out.path().join("a".repeat(255));
+        let files = [HandoffFile::Text { path: "Read me.txt".into(), text: "Saved".into() }];
+        write_handoff_folder(&dest, &files, library.path(), false).unwrap();
+        assert_eq!(fs::read_to_string(dest.join("Read me.txt")).unwrap(), "Saved");
     }
 
     #[test]

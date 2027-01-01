@@ -349,6 +349,9 @@ if (command === "review-spots") {
     console.error(`[speakers] ${err instanceof Error ? err.message : err}`);
     process.exitCode = 1;
   });
+} else if (command === "image-run") {
+  import("@scarlet/agent").then(({ runImageDesktop }) => runImageDesktop())
+    .catch(() => { process.exitCode = 1; });
 } else if (command === "opencode-run") {
   // Desktop-to-engine private pipe. Never print a malformed request, which carries the task access token.
   import("@scarlet/agent").then(({ runOpenCodeDesktop }) => runOpenCodeDesktop())

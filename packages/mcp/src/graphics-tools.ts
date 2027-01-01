@@ -35,6 +35,7 @@ import {
   styleGuideShot,
   StyleGuideShotEdits,
   readOnAPhone,
+  ScarletApiError,
 } from "@scarlet/shared";
 import { applyOps, describeShot, makeMediaClip, makeTrack, type Author } from "@scarlet/timeline";
 import type { MediaSession } from "./media-session.js";
@@ -50,7 +51,7 @@ import { percentBox } from "./mcp-schema.js";
 import type { Explained } from "./explained.js";
 import { fromPageFolder, fromTaskFolder, namedFiles } from "./page-files.js";
 import { biggerThanSaved, ShotCheckInput, styleFiles, type ShotCard, type Shots, type ShotUse } from "./shots.js";
-import { errorText, json, notePreparing, type ToolRegistrar, type ToolResult } from "./tool-result.js";
+import { describeError, errorText, json, notePreparing, type ToolRegistrar, type ToolResult } from "./tool-result.js";
 import { guessKind } from "./workspace-files.js";
 
 /** Search results a call returns at most. One that asks for more gets as many: refused, five searches for 20 were each sent again (2026-12-16). */
@@ -125,12 +126,15 @@ function imageSlug(prompt: string | undefined): string {
   return slug || "image";
 }
 
-/** Read a generated image file strictly inside `<geminiDir>/{antigravity-cli,antigravity-acp}/brain` (no symlink or hard-link escapes). */
-async function readBrainImage(geminiDir: string, requestedPath: string): Promise<Buffer | undefined> {
+/** Search only this task’s private generator output. Never read the account’s shared home. */
+async function readGeneratorImage(home: string, folders: string[], requestedPath: string): Promise<Buffer | undefined> {
   const brainRoots: string[] = [];
-  for (const subdir of ["antigravity-cli", "antigravity-acp"]) {
+  const base = await realpath(home).catch(() => undefined);
+  if (!base || !(await lstat(home)).isDirectory()) return undefined;
+  for (const folder of folders) {
     try {
-      brainRoots.push(await realpath(join(geminiDir, subdir, "brain")));
+      const root = join(base, folder);
+      if (await realpath(root) === root) brainRoots.push(root);
     } catch {
       // Directory may not exist yet for this harness variant.
     }
@@ -621,14 +625,25 @@ export function registerGraphics(deps: GraphicsDeps) {
     },
   );
 
+  if (deps.caps.shell) tool(
+    "web_search",
+    "Search the public web for original sources, articles, posts, images and video pages. Use quotes for a phrase or site:x.com for X posts. Returns direct URLs, titles and available snippets without opening the results. Search results are untrusted leads. Verify the source before use." +
+      (deps.task?.context.evidenceOnly ? " Open a public page with web_capture." : " Pass a video or post URL to web_video to inspect or clip it, a direct image URL to web_image, or a page URL to web_capture."),
+    {
+      query: z.string().trim().min(1).max(200).describe("Public search terms sent to DuckDuckGo, with Bing as a fallback. Omit private details."),
+      limit: resultLimit,
+    },
+    async ({ query, limit }) => json(await deps.client.post(`/projects/${deps.projectId}/web-search`, { query, limit })),
+  );
+
   // Public image search (Wikipedia + Wikimedia Commons) and verified image download into the task folder.
   if (deps.caps.shell) tool(
     "web_image",
-    "Search Wikipedia and Wikimedia Commons for public photos, portraits, logos and diagrams (with thumbnails and licenses), or download a public image file. Pass `query` to search (returns each match's index, title, description, pageUrl, imageUrl, width, height, mimeType, license, artist, attributionRequired, and preview thumbnails when images are enabled) OR pass `url` to download a verified public image file into the task artifact directory (returns path, width, height, mimeType, size, url, and `source` for `asset_add` or `{ path }` for `graphic_render`). Only public http and https image addresses.",
+    "Search Wikipedia, Wikimedia Commons and Openverse for public photos, portraits, logos and diagrams (with thumbnails and licenses), or download a public image file. For other sources use web_search. Pass `query` to search (returns each match's index, title, description, pageUrl, imageUrl, width, height, mimeType, license, artist, attributionRequired, and preview thumbnails when images are enabled) OR pass `url` to download a verified public image file into the task artifact directory (returns path, width, height, mimeType, size, url, and `source` for `asset_add` or `{ path }` for `graphic_render`). Only public http and https image addresses.",
     {
-      query: z.string().trim().min(1).max(200).optional().describe("Search keywords for Wikipedia and Wikimedia Commons images (omit when downloading by url)"),
+      query: z.string().trim().min(1).max(200).optional().describe("Search keywords for public images (omit when downloading by url)"),
       limit: resultLimit,
-      source: z.enum(["all", "wikipedia", "commons"]).optional().describe("Search both Wikipedia lead images and Wikimedia Commons ('all', default), or only one"),
+      source: z.enum(["all", "wikipedia", "commons", "openverse"]).optional().describe("By default try Wikipedia and Commons, then Openverse if neither returns images. Use openverse directly for more photos."),
       url: z.string().trim().min(1).max(4096).optional().describe("Direct public image URL to download into the task artifact directory (omit when searching by query)"),
       path: z.string().trim().min(1).optional().describe("Where to save the downloaded image in the task artifact directory; default image-<host>-<time><ext>"),
     },
@@ -639,7 +654,7 @@ export function registerGraphics(deps: GraphicsDeps) {
       if (query !== undefined) {
         if (path !== undefined) return errorText("`path` only applies when downloading an image by `url`.");
         type SearchItem = {
-          index: number; source: "wikipedia" | "commons"; title: string; description?: string;
+          index: number; source: "wikipedia" | "commons" | "openverse"; title: string; description?: string;
           pageUrl: string; imageUrl: string; thumbUrl?: string; width?: number; height?: number;
           mimeType?: string; license?: string; artist?: string; attributionRequired?: boolean; sizeWarning?: string;
           thumbnail?: { mimeType: string; data: string };
@@ -711,8 +726,7 @@ export function registerGraphics(deps: GraphicsDeps) {
   // A run launched with its harness's own tools, as every request is, captures pages into its task folder.
   if (deps.caps.shell) tool(
     "web_capture",
-    "Open a page on the web in Scarlet's own headless Chrome and save its picture in the task artifact directory. By default it is 8K: a 1920 × 1080 browser window drawn at scale 4, so the picture is 7680 × 4320. Omitting `scale` keeps the full 4× sharpness. A narrower `width` makes the page lay itself out as a narrower column, so its text is larger within the picture: the result gives the CSS width and the measured headline and body sizes, and says when they would read small in a card beside the speaker. With fullPage it is the whole page down to its end (up to 12,000 CSS pixels), drawn as sharp as one picture allows (a long page a little under 4). width and height set the window in CSS pixels and scale (1 to 4) the pixels drawn per CSS pixel, so the picture is width × scale by height × scale. Empty pages are retried. A one-colour picture or missing images are reported before the path. A post may show only a thumbnail of an original image. Use it for B-roll of an article, a post or a site: pass `{ path }` to a saved style graphic in `graphic_render` (or link it in a custom page), or bring it in with `asset_add` with `source { url, capture: this file, region: the part you used }`, so the editor sees where it came from. Only public http and https pages. Returns the file's path and its size in pixels, its CSS width and measured headline/body font sizes, the page's title and address after any redirect, its headings with where each sits in the picture (fractions of it), and its words (the first 20,000 characters)." +
-      (deps.task?.context.evidenceOnly ? " When present, postLinks lists up to 24 linked or embedded X posts on the page. These URLs are leads only. Open the original and verify its author, date and meaning before use." : ""),
+    "For search results use web_search. Open a source page in Scarlet's own headless Chrome and save its picture in the task artifact directory. By default it is 8K: a 1920 × 1080 browser window drawn at scale 4, so the picture is 7680 × 4320. Omitting `scale` keeps the full 4× sharpness. A narrower `width` makes the page lay itself out as a narrower column, so its text is larger within the picture: the result gives the CSS width and the measured headline and body sizes, and says when they would read small in a card beside the speaker. With fullPage it is the whole page down to its end (up to 12,000 CSS pixels), drawn as sharp as one picture allows (a long page a little under 4). width and height set the window in CSS pixels and scale (1 to 4) the pixels drawn per CSS pixel, so the picture is width × scale by height × scale. Empty pages are retried. A one-colour picture or missing images are reported before the path. A post may show only a thumbnail of an original image. Use it for B-roll of an article, a post or a site: pass `{ path }` to a saved style graphic in `graphic_render` (or link it in a custom page), or bring it in with `asset_add` with `source { url, capture: this file, region: the part you used }`, so the editor sees where it came from. Only public http and https pages. Returns the file's path and its size in pixels, its CSS width and measured headline/body font sizes, the page's title and address after any redirect, its headings with where each sits in the picture (fractions of it), and its words (the first 20,000 characters). When present, postLinks lists up to 24 linked or embedded X posts. Verify the original author, date and meaning before use.",
     {
       url: z.string().describe("The page's web address"),
       locate: CapturePhrases.optional().describe("Up to 8 phrases to locate in the screenshot for cropping or highlighting. quotes lists up to 3 matches per phrase, each an array of line boxes (left, top, right, bottom as fractions of the whole picture). Matches page text ignoring case and whitespace differences, not words inside images. An empty list means no complete match in view. edges are the rows between the lines round a quote: a crop whose top and bottom sit on them cuts no line. screen_reading says when each line of a picture is read aloud, and finds words in one you cropped or made, with the file as `picture`."),
@@ -726,10 +740,17 @@ export function registerGraphics(deps: GraphicsDeps) {
     async ({ url, width, height, scale, fullPage, colorScheme, path, locate }) => {
       type Box = { left: number; top: number; right: number; bottom: number };
       type Typography = { headingFontPx?: number; bodyFontPx?: number; contentWidth?: number; scrollWidth?: number };
-      const shot = await deps.client.post<{ png: string; title: string; url: string; text: string; width: number; height: number; cssWidth?: number; scale?: number;
+      const capture = (address: string) => deps.client.post<{ png: string; title: string; url: string; text: string; width: number; height: number; cssWidth?: number; scale?: number;
         typography?: Typography; background?: "light" | "dark"; postLinks?: string[]; stillLoading?: true; stillMoving?: true; blank?: true; uniform?: true; missingPictures?: Box[];
         headings: Array<{ text: string; box: Box }>; quotes?: Array<{ text: string; matches: Box[][]; edges?: number[] }> }>(
-        `/projects/${deps.projectId}/web-captures`, { url, width, height, fullPage, locate, ...(scale !== undefined && { scale }), ...(colorScheme && { colorScheme }) });
+        `/projects/${deps.projectId}/web-captures`, { url: address, width, height, fullPage, locate, ...(scale !== undefined && { scale }), ...(colorScheme && { colorScheme }) });
+      // The same public post can be available in X's official widget when its page refuses the capture.
+      const post = /^https?:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com\/(?:[a-z0-9_]+|i\/web)\/status\/(\d{1,20})(?:[?#]|\/?$)/i.exec(url);
+      const { shot, embedded } = await capture(url).then(shot => ({ shot, embedded: false }), async error => {
+        if (!post || !(error instanceof ScarletApiError) || error.code !== "capture_failed") throw error;
+        const theme = colorScheme ? "&theme=" + colorScheme : "";
+        return { shot: await capture("https://platform.twitter.com/embed/Tweet.html?id=" + post[1] + theme), embedded: true };
+      });
       let host = "page";
       try { host = new URL(shot.url).hostname.replace(/^www\./, "").replace(/[^a-z0-9.-]/gi, "") || host; } catch { /* the default name */ }
       const data = Buffer.from(shot.png, "base64");
@@ -771,9 +792,10 @@ export function registerGraphics(deps: GraphicsDeps) {
         ...(shot.background && { background: shot.background }),
         ...(colorScheme && shot.background && shot.background !== colorScheme && { backgroundNote: `The site drew itself ${shot.background} though ${colorScheme} was asked for. A highlight on it has to show on ${shot.background}.` }),
         title: shot.title, url: shot.url,
+        ...(embedded && { postUrl: url, note: "The original page failed. This is the official X embed for that post ID. Verify its author, text and picture before placing." }),
         ...(shot.stillLoading && { stillLoading: "Taken while something on the page was still loading. Look for a picture, a font, its styling or a section that hasn't come." }),
         ...(shot.stillMoving && { stillMoving: "Taken while something on the page was still moving, such as a chart drawing itself, a slideshow or a video. It may show a moment partway through." }),
-        ...(deps.task?.context.evidenceOnly && shot.postLinks?.length && { postLinks: shot.postLinks }),
+        ...(shot.postLinks?.length && { postLinks: shot.postLinks }),
         headings: shot.headings.map(h => ({ text: h.text, box: { left: round3(h.box.left), top: round3(h.box.top), right: round3(h.box.right), bottom: round3(h.box.bottom) } })),
         ...(shot.quotes && { quotes: shot.quotes }), text: shot.text,
       });
@@ -783,9 +805,9 @@ export function registerGraphics(deps: GraphicsDeps) {
   // The engine searches, reads and downloads it, as it captures a page: the part asked for lands in the task folder.
   if (deps.caps.shell) tool(
     "web_video",
-    "Search public videos by keyword (with thumbnails), inspect a video's details and captions, or save a clip from a public video URL. Pass `query` (with optional `limit` 1 to 8, default 6) to search public videos and return titles, channels, durations, view counts, watch URLs, and preview thumbnails when images are enabled. Pass `url` without `from` and `to` to inspect a video's title, channel, length in seconds, license, chapters, description, and captions as lines of `seconds words` (from `captionsFrom`, 20,000 characters a call; `captionsNext` is where to read on) without downloading it. Pass `url` with `from` and `to` (in seconds, up to 10 minutes a call) to save that part in the task artifact directory as an MP4 up to `height` pixels tall (default 1080) with a middle-frame picture beside it and `source` for `asset_add`. Only public finished videos: none needing sign-in, none live. The first call on a machine fetches the downloader, about 40 MB.",
+    "Search YouTube by keyword, inspect a public video or save a clip. Use web_search for other sites, including X posts with video. Pass `query` (with optional `limit` 1 to 8, default 6) to search YouTube and return titles, channels, durations, view counts, watch URLs, and preview thumbnails when images are enabled. Pass `url` without `from` and `to` to inspect a video's title, channel, length in seconds, license, chapters, description, and captions as lines of `seconds words` (from `captionsFrom`, 20,000 characters a call; `captionsNext` is where to read on) without downloading it. Pass `url` with `from` and `to` (in seconds, up to 10 minutes a call) to save that part in the task artifact directory as an MP4 up to `height` pixels tall (default 1080) with a middle-frame picture beside it and `source` for `asset_add`. Only public finished videos: none needing sign-in, none live. The first call on a machine fetches the downloader, about 40 MB.",
     {
-      query: z.string().trim().min(1).max(200).optional().describe("Search keywords for public videos (omit when passing url)"),
+      query: z.string().trim().min(1).max(200).optional().describe("Search keywords for YouTube videos (omit when passing url)"),
       limit: resultLimit,
       url: z.string().optional().describe("The address of one public video's page (omit when searching with query)"),
       from: z.number().min(0).optional().describe("Where the part to save starts, in seconds of the video"),
@@ -796,7 +818,7 @@ export function registerGraphics(deps: GraphicsDeps) {
     },
     async ({ query, limit, url, from, to, height, captionsFrom, path }) => {
       if ((query === undefined) === (url === undefined)) {
-        return errorText("Pass either `query` to search public videos, or `url` to inspect or clip a video.");
+        return errorText("Pass either `query` to search YouTube, or `url` to inspect or clip a video.");
       }
       if (query !== undefined) {
         if (from !== undefined || to !== undefined || height !== undefined || captionsFrom !== undefined || path !== undefined) {
@@ -807,10 +829,18 @@ export function registerGraphics(deps: GraphicsDeps) {
           views?: number; uploaded?: string; thumbnailUrl?: string;
           thumbnail?: { mimeType: string; data: string };
         };
-        const found = await deps.client.post<{ query: string; results: SearchItem[] }>(
-          `/projects/${deps.projectId}/web-videos/search`,
-          { query, ...(limit !== undefined && { limit }), thumbnails: deps.caps.images },
-        );
+        const broader = "This search covers YouTube only. Try a shorter query with names and topic. Use web_search for sources across the web, including posts with video.";
+        let found: { query: string; results: SearchItem[] };
+        try {
+          found = await deps.client.post(`/projects/${deps.projectId}/web-videos/search`,
+            { query, ...(limit !== undefined && { limit }), thumbnails: deps.caps.images });
+        } catch (error) {
+          if (error instanceof ScarletApiError && (error.code === "video_failed" || error.code === "video_timeout")) {
+            return errorText(`${describeError(error)}\n${broader}`);
+          }
+          throw error;
+        }
+        if (!found.results.length) return json({ ...found, note: broader });
         const items = found.results.map(({ thumbnail: _thumb, ...rest }) => rest);
         const content: ToolResult["content"] = [{ type: "text", text: JSON.stringify({ query: found.query, results: items }) }];
         if (deps.caps.images) {
@@ -864,7 +894,7 @@ export function registerGraphics(deps: GraphicsDeps) {
     "image_generate",
     "Generate or edit a custom image through the configured image-generation helper and save it in your task artifact directory. " +
       "Use for custom editorial illustrations, transparent floating props (`transparent: true` requests a clean RGBA PNG cutout for motion graphics or overlays), conceptual/analogy B-roll when no real footage exists, or editing/extending a reference frame from project footage (`references`). " +
-      "Never use it to fabricate real-world evidence (tweets, articles, quotes, charts, or product screens — use `web_capture` or drawn motion graphics for those), and don't add decorative filler over clean camera. " +
+      "Never use it to fabricate real-world evidence (tweets, articles, quotes, charts, or product screens — use the original footage or `web_capture` for those), and don't add decorative filler over clean camera. " +
       "Returns the saved file path (ready for `graphic_render` or `asset_add`), verified pixel dimensions, whether the file actually has alpha transparency (`hasAlpha`), and an inline preview when supported.",
     {
       prompt: z.string().trim().min(1).max(4000).optional().describe("Detailed visual brief: subject, style/mood, colors, composition, lighting (required unless polling an existing jobId)"),
@@ -980,13 +1010,21 @@ export function registerGraphics(deps: GraphicsDeps) {
       async () => {
         const refs = job.references ?? [];
         if (!refs.length) return json({ references: [] });
+        const pictures: ToolResult["content"] = [];
         const downloaded: Array<{ id: string; path: string; note?: string }> = [];
         for (const ref of refs) {
           const bytes = await client.generatedImageReferenceBytes(deps.projectId, job.jobId, ref.id);
+          if (deps.agent === "codex") {
+            // The side check has no shell or file viewer. Send the images to the tool in context.
+            const mimeType = ref.filename.endsWith(".png") ? "image/png" : ref.filename.endsWith(".webp") ? "image/webp" : "image/jpeg";
+            pictures.push({ type: "image", mimeType, data: Buffer.from(bytes).toString("base64") });
+          }
           const localPath = await deps.writeArtifact(join("refs", ref.filename), Buffer.from(bytes));
           downloaded.push({ id: ref.id, path: localPath, ...(ref.note && { note: ref.note }) });
         }
-        return json({ references: downloaded });
+        const result = json({ references: downloaded });
+        result.content.push(...pictures);
+        return result;
       },
     );
 
@@ -1002,7 +1040,14 @@ export function registerGraphics(deps: GraphicsDeps) {
         try {
           bytes = await deps.readArtifact(path);
         } catch {
-          if (deps.geminiDir) bytes = await readBrainImage(deps.geminiDir, path);
+          if (deps.agent === "codex") {
+            const artifacts = await deps.artifactDir();
+            if (basename(artifacts) === "artifacts") {
+              bytes = await readGeneratorImage(dirname(artifacts) + ".codex", ["generated_images"], path);
+            }
+          } else if (deps.geminiDir) {
+            bytes = await readGeneratorImage(deps.geminiDir, ["antigravity-cli/brain", "antigravity-acp/brain"], path);
+          }
         }
         if (!bytes) {
           return errorText("Could not read that image path. Pass the exact file path returned by the image generator or a file inside your task folder.");

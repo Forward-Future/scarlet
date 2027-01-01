@@ -5,6 +5,7 @@ import * as client from "../lib/client";
 import { api } from "../lib/client";
 import { buildDb } from "../lib/mock/fixtures";
 import { desktop } from "../lib/desktop";
+import { useModelPreferences } from "./modelPicker";
 import { useHostsStore } from "./hosts";
 
 const host = (id: string, online = true) => ({ id, name: id, online, agents: [] }) as unknown as AgentHost;
@@ -185,4 +186,21 @@ it("asks linked computers to refresh their model lists when refreshing on deskto
   const refreshPeers = vi.spyOn(client.localApi(), "refreshHosts").mockResolvedValue({ ok: true });
   await useHostsStore.getState().refreshModels();
   expect(refreshPeers).toHaveBeenCalledWith({ local: false, peers: true });
+});
+
+it("imports a local default once and reads subsequent synced choices without echoing them", async () => {
+  const before = useModelPreferences.getState();
+  onTestFinished(() => { useModelPreferences.setState(before, true); });
+  const initial = { agent: "claude" as const, model: "sample-model" };
+  const newer = { ...initial, effort: "high" };
+  const settings = buildDb().settings;
+  before.setDefaultProjectModel(initial);
+  vi.spyOn(api, "settings").mockResolvedValueOnce({ settings })
+    .mockResolvedValue({ settings: { ...settings, defaultProjectModel: newer } });
+  const write = vi.spyOn(api, "updateSettings").mockResolvedValue({ settings: { ...settings, defaultProjectModel: initial } });
+  await useHostsStore.getState().loadModelSettings();
+  expect(write).toHaveBeenCalledWith({ initialProjectModel: initial });
+  await useHostsStore.getState().loadModelSettings();
+  expect(useModelPreferences.getState().defaultProjectModel).toEqual(newer);
+  expect(write).toHaveBeenCalledTimes(1);
 });

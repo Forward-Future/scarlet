@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ELEVENLABS_CONNECTION_CHANGED, ELEVENLABS_SIGN_IN_REQUIRED, LIVE_DICTATION_RECORD_AGAIN, LIVE_DICTATION_SETTINGS_CHANGED, ScarletApiError } from "@scarlet/shared";
 import { flushAppLog, startAppLog, stopAppLog } from "./appLog";
-import { api } from "./client";
+import { api, localApi } from "./client";
 import { buildDb } from "./mock/fixtures";
 import type { RecorderResult } from "./recorder";
 import { useSpeech } from "./speech";
@@ -219,4 +219,14 @@ it("aborts an in-flight transcription silently on cancel and keeps failed clips 
   send.mockRejectedValueOnce(new ScarletApiError(400, "no_speech", "Didn't catch any words."));
   await act(() => speech.handle(recording));
   expect(speech.canRetry).toBe(false);
+});
+
+it("keeps a failed local recording on the local final route when retried", async () => {
+  const read = vi.spyOn(localApi(), "speechToText").mockRejectedValueOnce(new Error("Busy")).mockResolvedValue({ text: "Keep the intro." });
+  await act(async () => speech.handle({ ...recording, localOnly: true, liveText: async () => undefined }));
+  expect(speech.canRetry).toBe(true);
+  await act(async () => speech.retry());
+  expect(read).toHaveBeenCalledTimes(2);
+  for (const [, options] of read.mock.calls) expect(options).toMatchObject({ local: "final" });
+  expect(heard).toHaveBeenCalledOnce();
 });

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { AgentHost, ATTEMPT_HEADER, harnessOf, isAgentConfiguredOnHost, TASK_HEADER, Task, type AgentId } from "@scarlet/shared";
+import { AgentHost, ATTEMPT_HEADER, chooseImageGenerator, listenerKey, harnessOf, isAgentConfiguredOnHost, TASK_HEADER, Task, type AgentId } from "@scarlet/shared";
 import { z } from "zod/v3";
 import { accessToken } from "../auth.js";
 import { forbidden, conflict } from "../errors.js";
@@ -177,7 +177,8 @@ export class SharedModels {
         if (!task || task.hostId !== key(this.links.id, host.id) || !task.startedAt ||
             !id.safeParse(task.id).success || !id.safeParse(task.projectId).success ||
             !host.agents.some(a => a.id === task.agent && isAgentConfiguredOnHost(a) &&
-              (!task.model || a.model === task.model || a.models?.includes(task.model)))) continue;
+              (task.kind === "image_generate" ? chooseImageGenerator([a], listenerKey(task))
+                : !task.model || a.model === task.model || a.models?.includes(task.model)))) continue;
         const modelRun = runKey(task);
         // A late heartbeat for a previous attempt must never cancel its replacement.
         for (const [k, run] of this.runs) if (run.task === task.id) this.runs.delete(k);

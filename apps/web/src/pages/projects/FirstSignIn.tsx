@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { agentCapabilities, type AgentAvailability, type AgentHost } from "@scarlet/shared";
-import type { OnboardingStep } from "../../lib/onboarding";
+import type { recordOnboarding } from "../../lib/onboarding";
 import { isConfiguredAgent, useHostsStore } from "../../stores/hosts";
 import { canSignIn, KEY_PROVIDER, SIGN_IN_ORDER, SignInWith, signInProvider, useLocalHost } from "../../components/shell/AgentSignIn";
 import { InlineError, Loading, Spinner } from "../../components/ui/primitives";
@@ -39,7 +39,7 @@ export function onboardingAccounts(hosts: AgentHost[]) {
   };
 }
 
-type PlanProps = { adding?: boolean; progress?(step: OnboardingStep): void };
+type PlanProps = { adding?: boolean; progress?: typeof recordOnboarding };
 
 /** The same plan choices are available before the first project and alongside an unsent edit. */
 export function FirstSignInPlans({ adding = false, progress }: PlanProps) {

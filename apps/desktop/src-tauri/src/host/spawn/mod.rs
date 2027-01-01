@@ -318,7 +318,18 @@ fn first_runnable(name: &str, candidates: impl IntoIterator<Item = String>, laun
 
 /// Run a short command (version checks, auth status) with a timeout and capture its output.
 pub async fn exec_capture(file: &str, args: &[String], env: &HashMap<String, String>, timeout: Duration) -> ExecResult {
-    let spec = spawn_spec(file, args, env);
+    capture(file, args, env, timeout, spawn_spec(file, args, env)).await
+}
+
+/// Use the same Windows package entry point for the login status check as for login itself.
+pub(super) async fn exec_agent_capture(file: &str, args: &[String], env: &HashMap<String, String>, timeout: Duration) -> ExecResult {
+    match runner_spec(file, args, env) {
+        Ok(spec) => capture(file, args, env, timeout, spec).await,
+        Err(e) => ExecResult { stderr: e.to_string(), ..Default::default() },
+    }
+}
+
+async fn capture(file: &str, args: &[String], env: &HashMap<String, String>, timeout: Duration, spec: command::SpawnSpec) -> ExecResult {
     let mut cmd = build_command(&spec, None, env);
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     let name = Path::new(file).file_stem().and_then(|s| s.to_str()).unwrap_or(file);

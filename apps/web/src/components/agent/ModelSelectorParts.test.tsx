@@ -153,3 +153,13 @@ it("highlights explicitly selected or signed-out Hearing and Vision helpers in a
   const turnedOff = describeWith({ watching: "off", listening: "off" }, [claude]);
   expect(turnedOff).toEqual({ text: "Hearing & vision off", warn: false });
 });
+
+it("lists a linked model once while respecting the selection, favorites and provider", () => {
+  const alias = choice("claude", "sample", "Sample model");
+  const pinned = choice("claude", "sample-model", "Sample model");
+  const other = choice("codex", "sample", "Sample model");
+  const all = [alias, pinned, other];
+  expect(scopeModels(all, [], "", "all").scoped).toEqual([alias, other]);
+  expect(scopeModels(all, [pinned.key], "sample", "all").favRows).toEqual([pinned]);
+  expect(scopeModels(all, [alias.key], "", "claude", pinned.key).scoped).toEqual([pinned]);
+});

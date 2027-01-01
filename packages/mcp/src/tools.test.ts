@@ -886,6 +886,21 @@ describe("timeline_framing", () => {
     } finally { await c.close(); }
   });
 
+  it("sends the inspected version for a camera-only change and omits it for a volume-only change", async () => {
+    const c = await connect();
+    const propose = (patch: Record<string, unknown>) => ok(c, "timeline_propose", {
+      description: "Adjust the shot", reason: "Refine the shot as requested.",
+      ops: [{ op: "updateClip", clipId: "s0", patch }],
+    });
+    try {
+      await ok(c, "timeline_frame", { version: "closer", times: [5] });
+      await propose({ volume: 0.8 });
+      await propose({ sphericalCamera: { yaw: 90, pitch: 0, roll: 0, fov: 60 } });
+      expect(proposed()[0]).not.toHaveProperty("framingReads");
+      expect(proposed()[1]).toMatchObject({ framingReads: [{ version: "closer", times: [5] }] });
+    } finally { await c.close(); }
+  });
+
   it("frames into a split-screen canvas region and reports the region in percent", async () => {
     const c = await connect();
     try {
@@ -4146,13 +4161,14 @@ describe("tool annotations", () => {
 
   it("marks exactly the tools that change something as writes, and nothing as destructive", () => {
     expect(every.filter(name => !toolAnnotations(name).readOnlyHint).sort()).toEqual([...writes].sort());
-    for (const name of every.filter(n => n !== "web_image" && n !== "web_sound" && n !== "web_capture" && n !== "web_video" && n !== "hand_off" && n !== "independent_review" && !n.startsWith("narration_"))) {
+    for (const name of every.filter(n => n !== "web_search" && n !== "web_image" && n !== "web_sound" && n !== "web_capture" && n !== "web_video" && n !== "hand_off" && n !== "independent_review" && !n.startsWith("narration_"))) {
       const a = toolAnnotations(name);
       // A read may be repeated; a write may not, and every edit stays reversible.
       expect(a).toMatchObject({ idempotentHint: a.readOnlyHint, destructiveHint: false, openWorldHint: false });
     }
     // A page, image, sound or video from the web changes nothing in the project, and reads the open web, which may say something else next time.
     expect(toolAnnotations("web_image")).toEqual({ readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: true });
+    expect(toolAnnotations("web_search")).toEqual(toolAnnotations("web_image"));
     expect(toolAnnotations("web_sound")).toEqual(toolAnnotations("web_image"));
     expect(toolAnnotations("web_capture")).toEqual({ readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: true });
     expect(toolAnnotations("web_video")).toEqual({ readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: true });
@@ -4206,7 +4222,7 @@ describe("tool annotations", () => {
         "attachment_read", "color_analyze", "color_match", "color_track", "faces", "frame_contact_sheet", "frame_contact_sheet_batch", "media_frame", "media_profile",
         "notes_list", "project_get", "screen_motion", "screen_reading", "screen_text", "skills_list", "sound_picture",
         "style_guide_get", "timeline_at", "timeline_frame", "timeline_get", "timeline_join_audit", "timeline_transcript",
-        "transcript_get", "transcript_search", "waveform_get", "web_capture",
+        "transcript_get", "transcript_search", "waveform_get", "web_capture", "web_search",
       ]);
       for (const t of tools) expect(toolAnnotations(t.name).readOnlyHint, t.name).toBe(true);
       expect(tools.find(t => t.name === "media_frame")!.inputSchema.properties).toHaveProperty("path");

@@ -16,7 +16,7 @@ import { FRAME_SECONDS } from "../transcribe/ctcAlign.js";
 import { ElevenLabsAuthorizationError } from "../transcribe/elevenlabs.js";
 import { EmissionFile } from "../transcribe/emissions.js";
 import { availableTranscriptionProvider, effectiveProviderName, getTranscriptionProvider, type TranscribeInput, type TranscriptionProvider } from "../transcribe/index.js";
-import { localWorkerCrash } from "../transcribe/workerFailure.js";
+import { localWorkerFailure } from "../transcribe/workerFailure.js";
 import { putBackTidiedWords, type SaidPage } from "../transcribe/saidWords.js";
 
 /** Backoff before automatically resuming a transcription interrupted by a transient network or provider drop. */
@@ -656,7 +656,8 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
           : e instanceof FfmpegError
             ? e.stderr || undefined
             : undefined;
-      const crashed = provider.name === "whispercpp" && !recoverable && !signal.aborted && localWorkerCrash(e);
+      // An ordinary decode failure holds this recording for Retry without delaying unrelated recordings.
+      const failure = provider.name === "whispercpp" && !recoverable && !signal.aborted && localWorkerFailure(e);
       const retryAfter = retryWait !== undefined ? new Date(Date.now() + retryWait).toISOString() : undefined;
       if (retryAfter) {
         ctx.log(`[transcribe] ${asset.id} hit a temporary ${reason} error; resuming in ${retryWait! / 1000} s (${drops + 1} of ${TRANSCRIBE_RETRY_MS.length})`);
@@ -665,7 +666,7 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
         ...currentTask,
         state: "failed",
         interrupted: recoverable || undefined,
-        ...(crashed && { transcriptionCrashRevision: revision }),
+        ...((failure === "crashed" || failure === "ffmpeg_error") && { transcriptionCrashRevision: revision }),
         ...(dropped && !retryAfter && { transcriptionRetryRevision: revision }),
         ...(retryAfter && { connectionLost: true, reconnects: drops + 1, retryAfter }),
         error: interruption?.error ?? message,

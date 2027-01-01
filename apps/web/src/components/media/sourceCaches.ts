@@ -2,7 +2,8 @@ import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { shallow } from "zustand/shallow";
 import type { PlaybackCacheStatus, SourceCacheStatus } from "@scarlet/shared";
 import type { MediaAsset } from "@scarlet/timeline";
-import { api } from "../../lib/client";
+import { useUiStore } from "../../stores/ui";
+import { activeDevice, api } from "../../lib/client";
 import { useProjectStore } from "../../stores/project";
 
 function sameImportStates(media: MediaAsset[], previous: MediaAsset[]) {
@@ -36,6 +37,7 @@ class CachePoll {
       this.again = true;
       return this.inflight;
     }
+    if (activeDevice && useUiStore.getState().wsStatus !== "open") return Promise.resolve();
     const sequence = ++this.sequence;
     clearTimeout(this.timer);
     this.stopWaitingForVisible();
@@ -98,13 +100,17 @@ class CachePoll {
     if (this.listeners.size === 1) {
       // Both views share the same invalidation. An agent event leaves the media
       // array alone, so a busy project doesn't scan its entire library at each step.
-      this.unsubscribe = useProjectStore.subscribe(({ current }, { current: before }) => {
+      const offProject = useProjectStore.subscribe(({ current }, { current: before }) => {
         if (current?.id !== this.projectId || current === before) return;
         if (current.id !== before?.id || current.project.mediaPaused !== before.project.mediaPaused ||
             current.sourcePreviewRevisions !== before.sourcePreviewRevisions || !sameImportStates(current.media, before.media)) {
           void this.read();
         }
       });
+      const offConnection = activeDevice ? useUiStore.subscribe((now, before) => {
+        if (now.wsStatus === "open" && before.wsStatus !== "open") this.whenVisible();
+      }) : undefined;
+      this.unsubscribe = () => { offProject(); offConnection?.(); };
       void this.read();
     }
     return () => {

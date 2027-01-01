@@ -236,7 +236,7 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
   // The overview needs current positions even for requests that have scrolled out of view.
   const section = useRef<HTMLElement>(null);
   const inView = useNearView(section, ".simple-chat");
-  const { listed, rejected, keptCalls, located, projection, settled: listLoaded, opening, head } = useThreadEdits(projectId, thread, inView || !!passList[0]
+  const { listed, rejected, keptCalls, located, locating, projection, settled: listLoaded, opening, head } = useThreadEdits(projectId, thread, inView || !!passList[0]
     || !!rail || !!reportReviewMarkers);
   useLayoutEffect(() => opening ? rail?.beginOpeningList() : undefined, [opening, rail]);
   const { timeline: shownTimeline } = useShownCut();
@@ -245,7 +245,12 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
   const { reviewed, human } = useReviewState(projectId, thread);
   const revising = useRevising(thread);
   useEffect(() => {
-    if (!reportReviewMarkers || !located?.length) return;
+    if (!reportReviewMarkers) return;
+    if (locating) {
+      reportReviewMarkers(thread.id, { head, markers: [], locating: true });
+      return () => reportReviewMarkers(thread.id);
+    }
+    if (!located?.length) return;
     const { humanCallEditKeys } = decidedPassCalls(thread, located, rejected, keptCalls);
     const markers = located.map(edit => {
       const approved = human.has(reviewKey(edit)) || (!edit.recheck && !edit.reviewRef && humanCallEditKeys.has(editKey(edit)));
@@ -254,7 +259,7 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
     });
     reportReviewMarkers(thread.id, { head, markers });
     return () => reportReviewMarkers(thread.id);
-  }, [thread, head, located, rejected, keptCalls, human, reviewed, revising, reportReviewMarkers]);
+  }, [thread, head, located, locating, rejected, keptCalls, human, reviewed, revising, reportReviewMarkers]);
   // A thread with a dialogue pass sums it up on one line instead of listing every cut.
   const waitingPass = openPass(thread, allTasks);
   const pendingPass = !!waitingPass;

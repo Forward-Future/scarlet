@@ -120,12 +120,14 @@ export function setPromptSuggestions(enabled: boolean) {
 }
 
 export const REVIEW_BAR_ASSET_COLORS = [
+  { label: "Green", value: "#5fb88c" },
   { label: "Gray", value: "#99999f" },
   { label: "Lavender", value: "#bd9ee5" },
   { label: "Sage", value: "#89d2aa" },
   { label: "Sky", value: "#8ab8ed" },
 ] as const;
 type ReviewBarAssetColor = typeof REVIEW_BAR_ASSET_COLORS[number]["value"];
+const SHOW_PROJECT_TABS_KEY = "scarlet.showProjectTabs";
 const SHOW_REVIEW_BAR_KEY = "scarlet.showReviewBar";
 const REVIEW_BAR_COLOR_KEY = "scarlet.reviewBarAssetColor";
 
@@ -253,6 +255,8 @@ interface UiState {
   skillSuggestionsDismissed: boolean;
   dismissSkillSuggestions(): void;
 
+  showProjectTabs: boolean;
+  setShowProjectTabs(show: boolean): void;
   showReviewBar: boolean;
   setShowReviewBar(show: boolean): void;
   reviewBarAssetColor: ReviewBarAssetColor;
@@ -400,6 +404,11 @@ export const useUiStore = create<UiState>((set, get) => ({
     set({ skillSuggestionsDismissed: true });
   },
 
+  showProjectTabs: (() => { try { return localStorage.getItem(SHOW_PROJECT_TABS_KEY) !== "0"; } catch { return true; } })(),
+  setShowProjectTabs: showProjectTabs => {
+    try { localStorage.setItem(SHOW_PROJECT_TABS_KEY, showProjectTabs ? "1" : "0"); } catch { /* Keep it for this session. */ }
+    set({ showProjectTabs });
+  },
   showReviewBar: (() => { try { return localStorage.getItem(SHOW_REVIEW_BAR_KEY) === "1"; } catch { return false; } })(),
   setShowReviewBar: showReviewBar => {
     try { localStorage.setItem(SHOW_REVIEW_BAR_KEY, showReviewBar ? "1" : "0"); } catch { /* Keep it for this session. */ }

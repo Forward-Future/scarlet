@@ -235,7 +235,9 @@ it("applies the saved check-in choice to the request and its graphics work", asy
   const { run } = await handOffWithLook();
   const parent = ctx.repos.tasks.get(run.context.checksTaskId!)!;
   for (const task of [parent, run]) {
-    expect(taskPrompt(ctx, task).instruction).toContain("A verified web visual or routine layout choice needs no flag");
+    const { instruction } = taskPrompt(ctx, task);
+    expect(instruction).toContain("A specific clip, image or post found to fill a request still goes to Needs review");
+    expect(instruction).toContain("Other verified web visuals and routine layouts need no flag");
   }
 });
 

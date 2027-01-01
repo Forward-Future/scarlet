@@ -22,7 +22,7 @@ function settingsWithoutPaths(settings: ServerSettings): ServerSettings {
   const { whisperCppPath, whisperModelPath, ...transcription } = settings.transcription;
   if (whisperCppPath || whisperModelPath) transcription.localModel = selectedLocalModel(settings.transcription);
   // Saved task descriptions are for the local editor and the same-account sync channel only.
-  return { ...settings, transcription, remoteVideoFolders: [], taskModelConfigurations: undefined };
+  return { ...settings, transcription, remoteVideoFolders: [], defaultProjectModel: undefined, taskModelConfigurations: undefined };
 }
 
 /** Count real human editing requests across the library (capped at 3), ignoring the pre-seeded sample task. */

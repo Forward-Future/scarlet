@@ -1,16 +1,15 @@
 import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { ELEVENLABS_RETRY_RECORDING, LIVE_DICTATION_PATH, LIVE_DICTATION_RECORD_AGAIN, agentTarget, expectedQuestionOf, inspectSelectedModels,
+import { agentTarget, expectedQuestionOf, inspectSelectedModels,
   ownWordsEnd, withReplyQuote, type PictureMarks, type SelectedModelIssue, type Task, type TaskAttachment } from "@scarlet/shared";
 import { canStartCutReview, cutSummary, type Note, type Project } from "@scarlet/timeline";
 import { recordEditReview, requestPosition } from "../../lib/editReviews";
 import { recordUndo } from "../../lib/undo";
-import { IS_DESKTOP, IS_MOCK, activeDevice, api, errorMessage, localApi } from "../../lib/client";
+import { IS_MOCK, activeDevice, api, errorMessage } from "../../lib/client";
 import { canSignIn, KEY_PROVIDER, useLocalHost } from "../shell/AgentSignIn";
 import { useActiveComputer } from "../../lib/activeComputer";
 import { isConfiguredAgent, useHostsStore } from "../../stores/hosts";
 import { PageCovered } from "../../lib/pageVisibility";
-import { readSettings } from "../../lib/settingsSaves";
 import { player } from "../../lib/player";
 import { trackSave } from "../../lib/pendingSaves";
 import { pastedWordsWithPicture } from "../../lib/dropTargets";
@@ -27,7 +26,7 @@ import { pressesLetter } from "../../lib/keyLayout";
 import { clock, clockRange, playbackClock, preciseRange } from "../../lib/format";
 import type { RecorderResult } from "../../lib/recorder";
 import { useSpeech } from "../../lib/speech";
-import { openLiveDictation } from "../../lib/liveDictation";
+import { useDictationMic, useRecordingGuard } from "./useDictationMic";
 import type { Thread } from "../../lib/threads";
 import { usePlayerStore } from "../../stores/player";
 import { useProjectStore } from "../../stores/project";
@@ -38,7 +37,7 @@ import { Icon, Spinner, InlineError } from "../ui/primitives";
 import { AgentChip, CONNECTING_REASON, runChoiceDiffers, useAgentAvailability, useModelsConnecting } from "./AgentChip";
 import { modelIssueSummary, modelRequestError, modelSelectionKey } from "./modelWarnings";
 import { SkillCommandInput, type PromptHint } from "./SkillCommandInput";
-import { MicButton, type MicActivityState } from "./MicButton";
+import { DictationRetry, MicButton, type MicActivityState } from "./MicButton";
 import { AimTimecode, ComposerAim, type AimItem } from "./ComposerAim";
 import { useRangePicker } from "../../stores/rangePicker";
 import { ComposerEditTarget, type CurrentFrame } from "./ComposerEditTarget";
@@ -158,6 +157,8 @@ interface ComposerProps {
   askedTimeline?: QuestionTimeline;
   /** Specific waiting question task to display/answer when a thread has multiple open questions. */
   askedTask?: Task | null;
+  /** Snapshot review progress at Send. Only apply it when the prompt succeeds. */
+  onPromptStart?(): (() => void) | undefined;
   /** A typed answer keeps its draft until the engine acknowledges the send. */
   onSendingAnswer?(taskId?: string): void;
   /** Move a submitted edit while the request is in flight. Clear it on success or failure. */
@@ -176,7 +177,7 @@ interface ComposerProps {
   fromNote?: Note;
   selectedEdit?: AgentContext; onClearSelectedEdit?(): void; thread?: Thread; onCreated?(task: Task): void; onSent?(): void; modelPicker?: boolean }
 
-function ComposerBox({ project, conversation, transfer, newRequestHint, thread, onCreated, onSent, selectedEdit, onClearSelectedEdit, modelPicker = true, targetTag, targetTagNote, targetIsPoint, onClearTarget, onRestoreTarget, rewording, messageClock, currentFrame, onPickTarget, onOpenMarked, pausedAt, targetTime, aimSlot, chipClock, onOpenAsked, askedSubject, askedTimeline, askedTask, onSendingAnswer, onSendingRevision, welcome, suggestSkills, promptSuggestion, dropTarget = true, notes, fromNote }: ComposerProps & { project: Project }) {
+function ComposerBox({ project, conversation, transfer, newRequestHint, thread, onCreated, onSent, selectedEdit, onClearSelectedEdit, modelPicker = true, targetTag, targetTagNote, targetIsPoint, onClearTarget, onRestoreTarget, rewording, messageClock, currentFrame, onPickTarget, onOpenMarked, pausedAt, targetTime, aimSlot, chipClock, onOpenAsked, askedSubject, askedTimeline, askedTask, onPromptStart, onSendingAnswer, onSendingRevision, welcome, suggestSkills, promptSuggestion, dropTarget = true, notes, fromNote }: ComposerProps & { project: Project }) {
   const media = useProjectStore(s => s.current?.media);
   const createTask = useProjectStore((s) => s.createTask);
   const createNote = useProjectStore((s) => s.createNote);
@@ -196,7 +197,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
   const pickingRange = useRangePicker(s => !!currentFrame && s.active);
   const draftKey = draftPartKey(project.id, owner);
   const clearSentDraft = useUiStore(s => s.clearSentDraft);
-  // What was said into the mic always waits in the message box to be read and sent.
+  // The full transcript goes through the same draft and send path as typed words.
   const dictate = useUiStore(s => s.dictate);
   const answerTask = useProjectStore((s) => s.answerTask);
   const focusTick = useUiStore((s) => s.composerFocus);
@@ -542,6 +543,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
         const { note } = await createNote(project.id, { mediaId: notes.mediaId, ...noteAt(), text, ...(head && { version: head }) });
         notes.onSaved?.(note, text);
       } else {
+        const confirmReview = onPromptStart?.();
         // Capture the files at Send, even if looking up a command or finishing an upload takes a while.
         const [skillIds, styleGuideIds, { files, drawn, mediaIds, named, done }] = await Promise.all([
           commandSkillIds(draft), commandStyleGuideIds(draft), filesFor(),
@@ -550,6 +552,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
         const requestDoubleCheck = canDoubleCheckRef.current && doubleCheck && !noteMode && !question;
         done(await send(withReplyQuote([text, ...named].join(" "), replyQuote), displayAnchor, skillIds, files, drawn, styleGuideIds, mediaIds,
           requestDoubleCheck ? { ...opts, doubleCheck: true } : opts));
+        confirmReview?.();
         if (requestDoubleCheck) setDoubleCheck(false);
       }
       clearSentDraft(owner, { agentDraft: draft, agentContext: context, replyQuote });
@@ -580,11 +583,13 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
     if (owner) outgoing.set(owner, context);
     if (question) onSendingAnswer?.(question.id);
     try {
+      const confirmReview = onPromptStart?.();
       // The words are Scarlet's: a slash in them that names no skill doesn't hold the answer back.
       const [skillIds, styleGuideIds, { files, drawn, mediaIds, named, done }] = await Promise.all([
         commandSkillIds(choice).catch(() => undefined), commandStyleGuideIds(choice), filesFor(),
       ]);
       done(await send([choice, ...named].join(" "), displayAnchor, skillIds, files, drawn, styleGuideIds, mediaIds));
+      confirmReview?.();
       if (!replyQuote && (!draft.trim() || (rangeInWords && draft.trim() === markedWords))) clearSentDraft(owner, { agentDraft: draft, agentContext: context });
       if (boxIsFree()) onSent?.();
     } catch (e) {
@@ -598,7 +603,15 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
     }
   };
 
-  // Voice always lands in the message box so the editor can read and fix it before sending.
+  // A Send press belongs only to the recording, draft, attachments and target the
+  // editor chose. Never send a retry, changed draft or late result to a different edit.
+  const voiceDestination = JSON.stringify([owner, project.id, project.branchId, thread?.id, question?.id, fromNote?.id,
+    displayAnchor?.changeId, displayAnchor?.editIndex, displayAnchor?.cutIndex, selection]);
+  const [voiceSend, setVoiceSend] = useState<{
+    destination: string; draft: string; attached: typeof attached; media: typeof attachedMediaIds;
+    marks: typeof markedFrame; quote: typeof replyQuote;
+  }>();
+  const deliveredVoice = useRef<{ before: string; after: string; destination: string }>(undefined);
   const speech = useSpeech(async (text) => {
     // Said while the box held a queued request's words: what was said takes their place in the box, and waits there
     // as typed words do. The tick saves it and Esc leaves the request as it was. Words the editor put back meanwhile
@@ -626,26 +639,14 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
       }
     }
     // What was said goes at the end of what is being written, aimed where the message would have gone,
-    // with the cursor after it. Enter sends the words; nothing goes on its own.
+    // with the cursor after it unless Send was explicitly pressed.
     requestLog("dictated", { chars: said.length, aim: aimKind(anchor), project: project.id, thread: thread?.id, ...(spoken && { at: "moment" }) });
     caretToEnd.current = true;
     if (!dictate(owner, said, aim, replaceClock)) caretToEnd.current = false;
+    else deliveredVoice.current = { before: box.agentDraft, after: useUiStore.getState().agentDraft, destination: voiceDestination };
   }, setError);
   const covered = useContext(PageCovered);
-  const [liveDictation, setLiveDictation] = useState<string>();
-  const dictationSettingsChanged = error === LIVE_DICTATION_RECORD_AGAIN || error === ELEVENLABS_RETRY_RECORDING;
-  useEffect(() => {
-    // Don't start a new stream with the old consent while changed settings are still being saved.
-    if (covered) { setLiveDictation(undefined); return; }
-    if (!IS_DESKTOP || activeComputer.remote || speech.signingIn) return;
-    let current = true;
-    void readSettings(localApi()).then(({ settings, elevenLabsTranscription }) => {
-      const { provider, elevenLabs } = settings.transcription;
-      if (current) setLiveDictation(provider === "elevenlabs" && elevenLabs?.liveDictation && elevenLabsTranscription?.liveDictationAvailable
-        ? elevenLabsTranscription.liveDictationRevision : undefined);
-    }).catch(() => { if (current) setLiveDictation(undefined); });
-    return () => { current = false; };
-  }, [covered, activeComputer.remote, dictationSettingsChanged, speech.signingIn]);
+  const mic = useDictationMic(activeComputer.remote, error, speech, !noteMode && !rewording);
   // A spoken message is in the box from the moment the microphone is asked for until it lands in the draft or is dropped. The page
   // keeps the box aimed where it was meanwhile, as it does for typed words: aiming it elsewhere builds the box again,
   // which would drop the recording, or put the rest of what is said into whatever the box is aimed at then.
@@ -673,6 +674,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
   useEffect(() => {
     if (!recording && !heard && !speech.canRetry) takeOutSpokenTime();
   }, [recording, heard]); // eslint-disable-line react-hooks/exhaustive-deps
+  useRecordingGuard(recording || speech.canRetry);
   // A box left at Transcribing… keeps it for the words, which still land in that draft, and takes it out if none came.
   // Both are refs because the answer can come just as the box goes.
   const writing = useRef(false);
@@ -687,14 +689,6 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
     writing.current = on;
     leaveBox();
   };
-  // Never write microphone audio to disk. A live recording or a clip still available for Retry
-  // needs a decision from the editor. A transcription already in progress can finish into its draft.
-  useLayoutEffect(() => {
-    if (!recording && !speech.canRetry) return;
-    const keepRecording = (event: Event) => event.preventDefault();
-    window.addEventListener("beforeunload", keepRecording);
-    return () => window.removeEventListener("beforeunload", keepRecording);
-  }, [recording, speech.canRetry]);
   useLayoutEffect(() => {
     const field = inputRef.current;
     if (covered || !caretToEnd.current || !field) return;
@@ -899,6 +893,24 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
   const isRecording = micState === "recording" || (recording && micState !== "requesting");
   const transcribing = speech.busy;
   const voiceBar = dictating || transcribing;
+  const canSendVoice = !noteMode && !rewording && !pickingRange && !unavailable && !busy;
+  // Use the normal Send path after the transcript lands and any spoken time has aimed the box.
+  useLayoutEffect(() => {
+    if (!voiceSend) return;
+    if (!canSendVoice || covered || voiceSend.destination !== voiceDestination || voiceSend.attached !== attached ||
+        voiceSend.media !== attachedMediaIds || voiceSend.marks !== markedFrame || voiceSend.quote !== replyQuote) {
+      setVoiceSend(undefined);
+      return;
+    }
+    if (voiceBar || heard || useUiStore.getState().agentContext !== context) return;
+    const delivered = deliveredVoice.current;
+    deliveredVoice.current = undefined;
+    setVoiceSend(undefined);
+    if (delivered && delivered.destination === voiceDestination && delivered.before === voiceSend.draft &&
+        delivered.after === draft && !onlyTime) {
+      void trackSave(submitText());
+    }
+  });
   const hasDraft = value.trim().length > 0;
   const firstRequest = useUiStore(s => s.editorRequests === 0);
   const payingByKey = firstRequest && effective && canSignIn(effective.agent) && !activeComputer.remote &&
@@ -1148,14 +1160,18 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
           </>}
           {/* The reason is only for a mic with no agent to talk to. While transcribing, the bar shows Transcribing… and Cancel. */}
           <MicButton
-            startStream={liveDictation && !activeComputer.remote
-              ? (sampleRate, onUpdate) => openLiveDictation(localApi().wsUrl(LIVE_DICTATION_PATH), sampleRate, onUpdate, liveDictation)
-              : undefined}
+            prompt={!noteMode && !rewording}
+            sending={!!voiceSend}
+            onSend={canSendVoice ? () => setVoiceSend({ destination: voiceDestination, draft, attached, media: attachedMediaIds,
+              marks: markedFrame, quote: replyQuote }) : undefined}
+            {...mic}
             onResult={(r) => void onVoice(r)} onStart={() => {
             dismissFirstEditHint();
             setError("");
             speech.clearRetry();
             rangeTakenOff.current = undefined;
+            deliveredVoice.current = undefined;
+            setVoiceSend(undefined);
             voiceReword.current = rewording ? rewordSession : undefined;
             const cleared = takeOutSpokenTime();
             // Said with nothing in the box and nothing picked, a message is about the moment on screen: its time goes in
@@ -1171,7 +1187,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
             // Pause active playback so speaker audio doesn't bleed into the mic, and pre-warm local Whisper while speaking.
             if (usePlayerStore.getState().playing) player.pause();
             void api.warmSpeech?.()?.catch(() => {});
-          }} onRecording={setRecording} onState={setMicState} onError={setError} transcribing={transcribing} onCancelTranscribe={speech.cancel} preferWav={!activeDevice} followHold disabled={unavailable || busy || speech.busy || speech.signingIn} disabledReason={unavailable ? unavailableReason : undefined} label={noteMode ? "Say a note" : "Talk to Scarlet"} />
+          }} onRecording={setRecording} onState={setMicState} onError={setError} preferWav={!activeDevice} followHold disabled={unavailable || busy || speech.busy || speech.signingIn} disabledReason={unavailable ? unavailableReason : undefined} label={noteMode ? "Say a note" : "Dictate"} />
           {busy && !transcribing && <Spinner className="size-3.5 shrink-0 self-center" />}
           {/* Keep the controls still while typing. Recording has its own actions. */}
           {!voiceBar && offerSignIn && <button type="button" className="btn-primary shrink-0 px-2 text-[12px]" data-log-control="sign-in-to-send"
@@ -1226,12 +1242,7 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
             </button>
           </span>
         )}
-        {error && speech.canRetry && !busy && !dictating && !transcribing && (
-          speech.signInRequired
-            ? <button type="button" className="simple-link composer-retry" disabled={speech.signingIn}
-                onClick={() => void speech.signInAgain()}>{speech.signingIn ? "Waiting for sign-in…" : "Sign in again"}</button>
-            : <button type="button" className="simple-link composer-retry" onClick={() => void retryVoice()}>Retry</button>
-        )}
+        {error && !busy && !voiceBar && <DictationRetry speech={speech} onRetry={() => void retryVoice()} />}
       </> : null}
     </InlineError>
     {dropping && <div className="composer-drop" aria-hidden="true">Attach to your message</div>}

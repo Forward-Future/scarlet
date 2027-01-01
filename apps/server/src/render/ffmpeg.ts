@@ -132,12 +132,13 @@ export async function extractWav(
   input: string,
   output: string,
   opts: { start?: number; duration?: number; sampleRate?: number; audio?: HeardAudio; signal?: AbortSignal; onCutShort?: () => void;
-    progress?: { duration: number; onProgress: (fraction: number) => void } } = {},
+    singleThread?: boolean; progress?: { duration: number; onProgress: (fraction: number) => void } } = {},
 ): Promise<void> {
   const args: string[] = [];
   const rate = opts.sampleRate ?? 16000;
   if (opts.start !== undefined) args.push("-ss", ffmpegPosition(opts.start));
   if (opts.duration !== undefined) args.push("-t", String(opts.duration));
+  if (opts.singleThread) args.push("-threads", "1", "-filter_threads", "1", "-filter_complex_threads", "1");
   args.push(...LOCAL_MEDIA_INPUT, "-i", input);
   if (opts.progress) args.push("-progress", "pipe:1", "-nostats");
   args.push(...audioMapArgs(opts.audio, { filters: SOURCE_AUDIO_CLOCK, sampleRate: rate, channelLayout: "mono", label: "wav" }),

@@ -9,7 +9,7 @@ import { basename, extname, join, posix, win32 } from "node:path";
 import { pathToFileURL } from "node:url";
 import { cachedMediaHeaders, extractFrame, isLinkedMedia, isStillAsset, LOCAL_MEDIA_INPUT, removeTemporary, renameWithRetry, resolveMediaFileAsync, restoredTransitionFile, toneMapRevision, type FfprobeOutput } from "@scarlet/render";
 import {
-  captionTracks, exactRate, handoffFileNames, handoffLosses, handoffRateWarnings, handoffReadMe, isDropFrameRate,
+  captionTracks, exactRate, fitExportName, handoffFileNames, handoffLosses, handoffRateWarnings, handoffReadMe, isDropFrameRate,
   styledCaptionFile, parseColor, timecodeFrames, timelineDuration, timelineToSrt, timeReferenceStart, toFcpxml, toOtio, toPremiereXml, usedMedia, type HandoffSource, type Project, type Timeline,
 } from "@scarlet/timeline";
 import type { HandoffFile, HandoffResponse } from "@scarlet/shared";
@@ -72,7 +72,7 @@ export async function buildHandoff(ctx: Ctx, project: Project, timeline: Timelin
   if (!paths.isAbsolute(folder)) throw badRequest("handoff_folder", "Choose where to save the folder.");
   const started = Date.now();
   let unreadable = 0, stillsMade = 0;
-  const base = safeFileName(folder.split(/[\\/]/).filter(Boolean).pop() || project.name).trim() || "Scarlet";
+  const base = handoffFileNames([paths.basename(folder) || project.name || "Scarlet"])[0]!;
   const assets = usedMedia(project, timeline);
   const colors = [...new Set(timeline.tracks.flatMap(track => track.clips.flatMap(clip => clip.kind === "color" && parseColor(clip.color) ? [clip.color] : [])))];
   const packIds = [...new Set(timeline.tracks.flatMap(track => track.clips.flatMap(clip =>
@@ -95,7 +95,6 @@ export async function buildHandoff(ctx: Ctx, project: Project, timeline: Timelin
   const mediaUrl = (name: string) => fileUrl(`Media/${name}`);
   const files: HandoffFile[] = [];
   const sources = new Map<string, HandoffSource>();
-  let mediaBytes = 0;
   const root = ctx.paths.media(project.id);
   for (const [i, asset] of assets.entries()) {
     const file = await resolveMediaFileAsync(root, asset, signal, { retryMissing: true });
@@ -106,7 +105,6 @@ export async function buildHandoff(ctx: Ctx, project: Project, timeline: Timelin
         : `“${asset.name}” isn't in the project's media any more.`);
     }
     const size = Number(info.size);
-    mediaBytes += size;
     const probed = await probeForHandoff(file, info, signal, reason => {
       unreadable++;
       ctx.log(`[export] hand-off of ${logId(project.id)}: ffprobe couldn’t read ${logId(asset.id)}, so it starts at zero: ${clip(reason)}`);
@@ -116,7 +114,7 @@ export async function buildHandoff(ctx: Ctx, project: Project, timeline: Timelin
     const frames = probed.timecode ? timecodeFrames(probed.timecode, tcRate) : undefined;
     sources.set(asset.id, {
       url: mediaUrl(names[i]!), fileName: names[i]!,
-      timecode: frames ? { frames, rate: tcRate, dropFrame: /[;,]/.test(probed.timecode!) && isDropFrameRate(tcRate) }
+      timecode: frames !== undefined ? { frames, rate: tcRate, dropFrame: /[;,]/.test(probed.timecode!) && isDropFrameRate(tcRate) }
         : probed.timeReference && probed.sampleRate ? timeReferenceStart(probed.timeReference, probed.sampleRate, tcRate) : undefined,
       rate, width: asset.width, height: asset.height,
       hasVideo: asset.kind !== "audio",
@@ -158,7 +156,6 @@ export async function buildHandoff(ctx: Ctx, project: Project, timeline: Timelin
     const name = names[assets.length + colors.length + i]!;
     const size = await stat(file).then(s => s.size, () => undefined);
     if (size === undefined) continue;
-    mediaBytes += size;
     files.push({ path: `Media/${name}`, source: file, size });
   }
 
@@ -190,10 +187,9 @@ export async function buildHandoff(ctx: Ctx, project: Project, timeline: Timelin
     freezes.set(hold.id, { url: mediaUrl(name), fileName: name, hasVideo: true, hasAudio: false,
       width: source.width, height: source.height, duration: 0, still: true });
     files.push({ path: `Media/${name}`, source: still, size });
-    mediaBytes += size;
   }
 
-  const fcpxml = `${base}.fcpxml`, otio = `${base}.otio`, premiere = `${base} Premiere.xml`;
+  const fcpxml = fitExportName(base, ".fcpxml"), otio = fitExportName(base, ".otio"), premiere = fitExportName(base, " Premiere.xml");
   files.unshift(
     { path: fcpxml, text: toFcpxml(project, timeline, sources, { colorStills }) },
     { path: premiere, text: toPremiereXml(project, timeline, sources, colorStills, freezes) },
@@ -213,12 +209,9 @@ export async function buildHandoff(ctx: Ctx, project: Project, timeline: Timelin
     }
   }
   const audio = includeProcessedAudio ? await handoffAudio(ctx, project, timeline, sources, signal) : undefined;
-  if (audio) {
-    files.push(...audio.files);
-    mediaBytes += audio.mediaBytes;
-  }
+  if (audio) files.push(...audio.files);
   const mix = audio?.files[0];
-  const processedPremiere = mix && `${base} Premiere processed.xml`;
+  const processedPremiere = mix && fitExportName(base, " Premiere processed.xml");
   if (mix && processedPremiere) {
     files.push({ path: processedPremiere, text: toPremiereXml(project, timeline, sources, colorStills, freezes, {
       url: fileUrl(mix.path), fileName: basename(mix.path), hasVideo: false, hasAudio: true,
@@ -231,6 +224,7 @@ export async function buildHandoff(ctx: Ctx, project: Project, timeline: Timelin
     projectName: project.name, timelineFiles: { fcpxml, otio, premiere }, captionFiles, styledFiles,
     losses: handoffLosses(project, timeline, sources), warnings: handoffRateWarnings(project, timeline, sources),
   }) });
+  const mediaBytes = files.reduce((sum, file) => sum + ("size" in file ? file.size : 0), 0);
   ctx.log(`[export] hand-off of ${logId(project.id)} ready in ${humanDuration(Date.now() - started)}: ${assets.length} footage ${assets.length === 1 ? "file" : "files"}`
     + ` (${(mediaBytes / 1e6).toFixed(1)} MB), ${colors.length} colour ${colors.length === 1 ? "still" : "stills"} (${stillsMade} made, ${colors.length - stillsMade} reused),`
     + ` ${captions.length} caption ${captions.length === 1 ? "file" : "files"}${unreadable ? `, ${unreadable} ffprobe couldn’t read` : ""}`);

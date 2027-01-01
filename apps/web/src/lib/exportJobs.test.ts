@@ -987,3 +987,43 @@ it("saves a timeline file again from the computer the export began on after a ta
   expect(asked.save.mock.calls).toEqual([[DESTINATION.ticket, address], [DESTINATION.ticket, address]]);
   expect(there).not.toHaveBeenCalled();
 });
+
+it("recovers an accepted export when Scarlet reopens directly on an offline linked project", async () => {
+  const page = `/p/${PRJ}?device=${STUDIO}`;
+  openPage(page);
+  const owed = await startExport(STUDIO);
+  openPage(page);
+  vi.spyOn(localApi(), "exports").mockResolvedValue({ renders: [] });
+  const list = vi.spyOn(api, "exports").mockRejectedValue(offline);
+  const submit = vi.spyOn(api, "requestRender");
+  const release = vi.spyOn(api, "releaseRender").mockResolvedValue();
+  await resumeExports();
+  expect(list).toHaveBeenCalledOnce();
+  expect(job(STUDIO)).toBeUndefined();
+  list.mockResolvedValue({ renders: [{ ...owed, state: "done", progress: 1 }] });
+  window.dispatchEvent(new Event("scarlet:reconnected"));
+  await vi.waitFor(() => expect(job(STUDIO)?.phase).toBe("done"));
+  expect(list).toHaveBeenCalledTimes(2);
+  expect(submit).not.toHaveBeenCalled();
+  expect(asked.save).toHaveBeenCalledExactlyOnceWith(DESTINATION.ticket, api.renderFileUrl(render.id));
+  expect(release).toHaveBeenCalledOnce();
+  expect(pendingExports()).toEqual([]);
+});
+
+it.each([true, false])("delivers an offline cancellation once after reopening (same linked project: %s)", async same => {
+  openPage(same ? `/p/${PRJ}?device=${STUDIO}` : "/");
+  const saved = { ...leftOver("cancelled"), device: STUDIO, renderId: render.id };
+  rememberExport(saved);
+  vi.spyOn(localApi(), "exports").mockResolvedValue({ renders: [] });
+  const peer = clientForDevice(STUDIO);
+  const list = vi.spyOn(peer, "exports").mockRejectedValue(offline);
+  const release = vi.spyOn(peer, "releaseRender").mockResolvedValue();
+  await resumeExports();
+  expect(release).not.toHaveBeenCalled();
+  list.mockResolvedValue({ renders: [{ ...render, export: { ...saved.request.export, owner: saved.request.owner } }] });
+  window.dispatchEvent(new Event(same ? "scarlet:reconnected" : "scarlet:device-change"));
+  await vi.waitFor(() => expect(pendingExports()).toEqual([]));
+  expect(release).toHaveBeenCalledExactlyOnceWith(render.id, saved.request.owner);
+  expect(asked.save).not.toHaveBeenCalled();
+  expect(job(STUDIO)).toBeUndefined();
+});

@@ -1,4 +1,4 @@
-import { canHear, heldForFiles, isAsideTask, LIBRARY_PROJECT_ID, mapSpotAcrossTimelines, modelInputModalities, PROJECT_EDIT_TASK_KINDS, queueBlocker, SIDE_CHECK_KINDS, supportedOptions, taskCapabilities, type AgentHost, type QueueChange, type Task, type TaskKind } from "@scarlet/shared";
+import { chooseImageGenerator, listenerKey, canHear, heldForFiles, isAsideTask, LIBRARY_PROJECT_ID, mapSpotAcrossTimelines, modelInputModalities, PROJECT_EDIT_TASK_KINDS, queueBlocker, SIDE_CHECK_KINDS, supportedOptions, taskCapabilities, type AgentHost, type QueueChange, type Task, type TaskKind } from "@scarlet/shared";
 import { awaitingVideoFormat, filesOnTheWay, matchArrivedFormat } from "./filesOnTheWay.js";
 import type { Change, Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
@@ -10,7 +10,8 @@ import { startLayerChecks } from "./layerCheck.js";
 import { effectiveRenderLimits } from "./machine.js";
 import { hostsWithOnline } from "./modelValidation.js";
 import { beingCopied } from "./storage.js";
-import { appendTaskEvent, editsDialogue, FINISHED_TASK, heldSinceStart, pausedWork, saveTask, scheduleTaskWakeup, SESSION_HOST_RETURN_MS } from "./tasks.js";
+import { prepareMediaFollowUp } from "./importedFootage.js";
+import { appendTaskEvent, cancelTask, editsDialogue, FINISHED_TASK, heldSinceStart, pausedWork, saveTask, scheduleTaskWakeup, SESSION_HOST_RETURN_MS } from "./tasks.js";
 
 const queueLogs = new WeakMap<Ctx, ReturnType<typeof throttledLog>>();
 const SIDE_CHECKS = `(${SIDE_CHECK_KINDS.map(kind => `'${kind}'`).join(",")})`;
@@ -19,7 +20,10 @@ const HELD_WHILE_PAUSED = `(${[...PROJECT_EDIT_TASK_KINDS, "learning_check", "in
 
 function usableAgent(host: AgentHost, task: Task) {
   const agent = host.agents.find(a => a.id === task.agent && a.installed && a.loggedIn !== false);
-  if (!agent || (task.model && agent.models && !agent.models.includes(task.model) && agent.model !== task.model)) return undefined;
+  if (!agent) return undefined;
+  if (task.kind === "image_generate") {
+    if (!chooseImageGenerator([agent], listenerKey(task))) return undefined;
+  } else if (task.model && agent.models && !agent.models.includes(task.model) && agent.model !== task.model) return undefined;
   return { agent, options: agent.modelOptions?.[task.model ?? agent.model ?? ""] };
 }
 
@@ -49,12 +53,13 @@ function claimTuning(ctx: Ctx, host: AgentHost, task: Task, getHosts?: HostLooku
   return { ...tuning, ...(serviceTier && !tuning.serviceTier && { fast: undefined }) };
 }
 
-export function claimInputs(ctx: Ctx, host: AgentHost, task: Task, getHosts?: HostLookup): Pick<Task, "hostDefaultModel" | "hostDefaultEffort" | "inputModalities"> & Tuning | undefined {
+export function claimInputs(ctx: Ctx, host: AgentHost, task: Task, getHosts?: HostLookup): Pick<Task, "hostDefaultModel" | "hostDefaultEffort" | "inputModalities" | "outputModalities"> & Tuning | undefined {
   const { agent, options } = usableAgent(host, task) ?? {};
   const tuning = agent && claimTuning(ctx, host, task, getHosts);
   if (!agent || !tuning) return undefined;
   const effort = "effort" in tuning ? tuning.effort : task.effort;
   const inputs = { hostDefaultModel: task.model ? undefined : agent.model, hostDefaultEffort: effort ? undefined : options?.defaultEffort, inputModalities: modelInputModalities([agent], task.agent, task.model) };
+  if (task.kind === "image_generate" && options?.outputModalities) return { ...inputs, outputModalities: options.outputModalities, ...tuning };
   if (task.kind === "listen_check") {
     const caps = taskCapabilities({ agent: task.agent, model: task.model, ...inputs });
     if (task.context.watchCheck ? !caps.videoFiles && !caps.sampledVision : !canHear(caps)) return undefined;
@@ -224,7 +229,7 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
       continue;
     }
     // A host that can't run the request never reads the project's queue for it.
-    const task = ctx.repos.tasks.parse(row.json);
+    let task = ctx.repos.tasks.parse(row.json);
     const sessionHostId = !taskId && task.session ? task.sessionHostId : undefined;
     const sessionOwner = !!sessionHostId && host.id === sessionHostId;
     const held = !!sessionHostId && !!task.sessionHoldUntil && task.sessionHoldUntil > checkedAt;
@@ -273,6 +278,15 @@ function claimNext(ctx: Ctx, host: AgentHost, taskId?: string, freeAgents?: stri
       }
       // Files it doesn't wait for are still on their way: it works in the format of the videos that are in.
       if (awaitingVideoFormat(ctx, row.project_id)) matchArrivedFormat(ctx, row.project_id);
+    }
+    if (task.context.mediaFollowUp && !task.startedAt && !task.resumeRootId) {
+      const current = prepareMediaFollowUp(ctx, task);
+      if (!current) {
+        cancelTask(ctx, task);
+        queues.delete(row.project_id);
+        continue;
+      }
+      task = current;
     }
     const createdAt = task.createdAt ?? row.created_at;
     const seenAt = now();

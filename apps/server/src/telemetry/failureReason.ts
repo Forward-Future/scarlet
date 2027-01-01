@@ -100,7 +100,8 @@ export function taskFailureReason(task: Pick<Task, "kind" | "error" | "interrupt
   // The host or the engine stopped the run: a quit, a pause, or a worker that went missing while Scarlet stayed open.
   if (task.interrupted && !task.connectionLost) return task.lostWorker ? "crashed" : "interrupted";
   if (task.kind === "area_check" && task.error === MISSING_AREA_RESULT) return "check_incomplete";
-  if (task.kind === "transcribe") return match([...TRANSCRIPTION, ...LAST], error) ?? (/interrupted/i.test(error) ? "interrupted" : "other");
+  if (task.kind === "transcribe") return match(TRANSCRIPTION, error) ?? ffmpegExitReason(error) ?? match(LAST, error)
+    ?? (/interrupted/i.test(error) ? "interrupted" : "other");
   return modelAccessFailure(error) ?? match([...AGENT, ...LAST], error) ?? (/interrupted/i.test(error) ? "interrupted" : "other");
 }
 
@@ -115,11 +116,11 @@ const RENDER: readonly Rule[] = [
 /** For a render that ended `failed`. Reads ffmpeg's words too, where the editor's sentence says less. */
 export function renderFailureReason(render: Pick<Render, "error" | "errorDetail">): FailureReason {
   const detail = `${render.error ?? ""}\n${render.errorDetail ?? ""}`;
-  const reason = match(RENDER, detail);
-  if (reason) return reason;
-  // The generic “couldn’t render” message can wrap any error. Even a negative FFmpeg
-  // exit code can be an ordinary failure on Windows, distinct from a system exception.
+  return match(RENDER, detail) ?? ffmpegExitReason(detail) ?? "other";
+}
+
+/** An ordinary FFmpeg error, even a negative code on Windows, isn't a worker crash. */
+function ffmpegExitReason(detail: string): FailureReason | undefined {
   const exit = /\bffmpeg(?:\.exe)? exited with code (-?\d+)\b/i.exec(detail);
   if (exit) return (Number(exit[1]) >>> 16) === 0xc000 ? "crashed" : "ffmpeg_error";
-  return "other";
 }

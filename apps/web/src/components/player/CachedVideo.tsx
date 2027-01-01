@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { loggedFetch } from "../../lib/client";
+import { useUiStore } from "../../stores/ui";
+import { activeDevice, loggedFetch } from "../../lib/client";
 import { player } from "../../lib/player";
 import { isFastStreamSwapping, isPreparedPreview } from "../../lib/fastFileStream";
 import { logId, logPlayRefusal, playbackLog } from "../../lib/playbackLog";
@@ -121,7 +122,7 @@ export function CachedVideo({ url, preview = false, label, hidden, active, autoP
   const resume = useRef<boolean>(undefined);
   const outgoing = player.element();
   resume.current ??= autoPlay || (outgoing ? !outgoing.paused && !outgoing.ended : usePlayerStore.getState().playing);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<boolean | "offline">(false);
   // A read that fails during a seek leaves the element unable to seek or play again until its file is loaded anew.
   // WebView2 does that on a quick scrub ("demuxer seek failed"), and the editor then waited on a player that would
   // never answer (2026-11-29). The file is fine, so it is loaded again where the editor was; Retry is for one that
@@ -144,6 +145,12 @@ export function CachedVideo({ url, preview = false, label, hidden, active, autoP
     el.load();
   };
   const recover = (el: HTMLVideoElement) => {
+    // During an outage WebKit reports an unsupported file even for a healthy preview.
+    // Keep the same file and playhead until the connection returns, without spending decoder retries.
+    if (activeDevice && useUiStore.getState().wsStatus !== "open") {
+      setFailed("offline");
+      return;
+    }
     if (onHdrFallback && (el.error?.code === 3 || el.error?.code === 4 || reloaded.current.length >= RELOADS)) {
       onHdrFallback("error");
       return;
@@ -175,6 +182,13 @@ export function CachedVideo({ url, preview = false, label, hidden, active, autoP
       setFailed(false);
       loadAgain(el, "retry");
     };
+    if (failed === "offline") {
+      // The socket can reopen between the video error and this effect.
+      if (useUiStore.getState().wsStatus === "open") return onReconnected();
+      return useUiStore.subscribe((now, before) => {
+        if (now.wsStatus === "open" && before.wsStatus !== "open") onReconnected();
+      });
+    }
     window.addEventListener("scarlet:reconnected", onReconnected);
     return () => window.removeEventListener("scarlet:reconnected", onReconnected);
   }, [failed, active, hidden, parkedAt]);
@@ -211,7 +225,7 @@ export function CachedVideo({ url, preview = false, label, hidden, active, autoP
   }, [active, hidden, parkedAt, url]);
   useLayoutEffect(() => player.setJoins(video.current, joins), [joins, parkedAt]);
   return <div hidden={hidden} className="absolute inset-0">
-    <FramedVideo ref={video} src={url} data-picture-failed={failed || undefined} preview={preview} parked={parkedAt !== undefined} frameAspect={frameAspect} aria-label={label} preload={parkedAt === undefined ? "metadata" : "auto"} playsInline
+    <FramedVideo ref={video} src={url} data-picture-failed={!!failed || undefined} preview={preview} parked={parkedAt !== undefined} frameAspect={frameAspect} aria-label={label} preload={parkedAt === undefined ? "metadata" : "auto"} playsInline
       onClick={() => player.toggle()} onError={e => recover(e.currentTarget)} onPause={() => { resume.current = false; }}
       onEnded={e => {
         if (parkedAt === undefined && end !== undefined && duration !== undefined && player.endOfWindow(e.currentTarget, end) && end < duration - 0.5 / fps)

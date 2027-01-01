@@ -110,10 +110,10 @@ it("keeps another release's fields on disk without accepting unknown patches or 
     };
     db.prepare("INSERT INTO settings (id, json) VALUES (1, ?)").run(JSON.stringify(original));
     const { settings } = createRepos(db, "none");
-    const updated = settings.update({ transcription: { language: null, injected: true }, otherSetting: "altered", alphaFeatures: { projectTabs: true } });
+    const updated = settings.update({ transcription: { language: null, injected: true }, otherSetting: "altered", alphaFeatures: { learnFromVideos: true } });
     expect(updated).not.toHaveProperty("otherSetting");
     expect(updated.transcription).not.toHaveProperty("otherOption");
-    expect(updated.alphaFeatures).toEqual({ projectTabs: true, learnFromVideos: false });
+    expect(updated.alphaFeatures).toEqual({ learnFromVideos: true });
     const stored = JSON.parse((db.prepare("SELECT json FROM settings WHERE id = 1").get() as { json: string }).json);
     expect(stored).toMatchObject({ ...original, transcription: { otherOption: 1 } });
     expect(stored.transcription).not.toHaveProperty("language");

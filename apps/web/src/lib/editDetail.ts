@@ -146,10 +146,12 @@ function asSaved(change: Partial<Change>, edit: DetailEdit, timeline?: Timeline 
   const places = namedTimelineEdits(change as Change)?.map(e => e.range)
     ?? (approvedSpots || (appliedWindows && appliedWindows.length !== ranges.length) ? [] : ranges);
   const members = edit.decision?.members ?? [edit];
-  const ofSave = (parts: readonly { changeId?: string }[]) => parts.filter(part => (part.changeId ?? edit.changeId) === change.id).length;
+  const ofSave = (parts: readonly { changeId?: string; split?: true }[]) => parts.filter(part => (part.changeId ?? edit.changeId) === change.id);
   // An older save of one small change to many clips is one edit, at its first one's spot, with a part for each clip: on a
   // row of its own, or on one it shares with other saves. A row in parts whose save placed a clip is that clip, split since.
-  const sweep = edit.affected && ofSave(members) === 1 && (members.length === 1 || ofSave(edit.affected) > 1) && !ops.some(op =>
+  const ownParts = edit.affected ? ofSave(edit.affected) : [];
+  const sweep = edit.affected && ofSave(members).length === 1 && (members.length === 1 || ownParts.length > 1)
+    && !ownParts.some(part => part.split) && !ops.some(op =>
     op.op === "addClip" || op.op === "addTrack" || (op.patch as { mediaId?: unknown } | undefined)?.mediaId !== undefined);
   const own = sweep ? places : [...members, ...edit.previous ?? []]
     .flatMap(ref => ref.changeId === change.id && places[ref.spot ?? -1] || []);

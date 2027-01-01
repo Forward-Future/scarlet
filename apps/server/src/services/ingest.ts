@@ -23,6 +23,7 @@ import { hearsSameTrack, publishMediaSelection, remakeTrackPreview } from "./aud
 import { assertDiskSpace, IMPORT_RESERVE_BYTES } from "./diskSpace.js";
 import { editorFirst } from "./editorFirst.js";
 import { awaitingVideoFormat, chosenAt } from "./filesOnTheWay.js";
+import { reconsiderImports } from "./importedFootage.js";
 import { PROJECT_EDIT_KINDS } from "./tasks.js";
 import { fingerprintInTurn } from "./fingerprintQueue.js";
 import { downloadGoogleDrive, type ResolvedGoogleDriveFile } from "./googleDrive.js";
@@ -875,6 +876,7 @@ export async function ingestMedia(
       hasAlpha: probe.hasAlpha,
       color: probe.color,
       still: probe.still,
+      ...(kind === "video" && probe.projection && { projection: probe.projection }),
       provenance: opts.by,
       source: opts.source,
       uploadedBy: opts.uploadedBy,
@@ -1080,6 +1082,10 @@ export async function relinkMedia(
       }
       throw conflict("media_relinked", "The file’s location changed while Scarlet was checking it. Open Media to see its current location.");
     }
+    const projection = probe.projection ?? (hash && hash === current.hash ? current.projection : undefined);
+    if (current.projection && projection !== current.projection) {
+      throw badRequest("different_file", "That file has a different picture projection. Choose the original 360° file.");
+    }
     // A second Locate can also start after the first saved the path but before it finished reading the file.
     if (deferHash && current.status === "ingesting" && current.path === resolved && current.storage === "linked") {
       const owner = ctx.db.prepare("SELECT ingest_pid FROM media WHERE id = ?").get(mediaId) as { ingest_pid: number | null };
@@ -1115,6 +1121,7 @@ export async function relinkMedia(
       hasAlpha: probe.hasAlpha,
       color: probe.color,
       still: probe.still,
+      projection,
       audioTrack,
     };
     const saved = ctx.repos.projects.putMedia(projectId, updatedAsset, deferHash ? "ingesting" : "ready");
@@ -1256,7 +1263,9 @@ async function ingestInBackground(ctx: Ctx, projectId: string, asset: MediaAsset
     if (asset.kind === "video" || (asset.kind === "graphic" && asset.duration && asset.fps)) {
       prepareSourceProxies(ctx, [asset.id], initial && asset.kind === "video" ? "import" : false);
     }
-    logActivity(ctx, { projectId, actor: { type: "scarlet", name: "Scarlet" }, type: "media.added", summary: `${quote(asset.name)} was added${asset.duration ? ` (${Math.round(asset.duration)} s)` : ""}`, data: { mediaId: asset.id } });
+    const editorImport = initial && asset.provenance?.by === "human" && !asset.provenance.taskId;
+    logActivity(ctx, { projectId, actor: { type: "scarlet", name: "Scarlet" }, type: "media.added", summary: `${quote(asset.name)} was added${asset.duration ? ` (${Math.round(asset.duration)} s)` : ""}`, data: { mediaId: asset.id, ...(editorImport && { editorImport }) } });
+    if (editorImport) reconsiderImports(ctx, projectId, asset);
     if (asset.transcriptId) return;
   } catch (e) {
     if (signal.aborted) {

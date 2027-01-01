@@ -153,13 +153,15 @@ async function main() {
 function artifactSources() {
   const dirs = [join(source, "cmd/artifacts"), join(source, "internal/artifacts")].filter(existsSync);
   const files = dirs.flatMap(dir => sources(dir).filter(file => !file.endsWith("_test.go")));
-  const mod = join(source, "go.mod");
-  if (existsSync(mod)) files.push(mod);
+  for (const name of ["go.mod", "go.sum"]) {
+    const file = join(source, name);
+    if (existsSync(file)) files.push(file);
+  }
   return files.sort();
 }
 
 // Packaged builds use the signed scarlet-net beside the engine. For standalone
-// MCP and source development, build just its standard-library file operations.
+// MCP and source development, build just its file operations, including the Windows ACL check.
 async function artifacts(test) {
   const outDir = join(here, "../../../packages/mcp/dist");
   const out = join(outDir, process.platform === "win32" ? "scarlet-artifacts.exe" : "scarlet-artifacts");

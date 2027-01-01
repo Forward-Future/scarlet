@@ -325,6 +325,14 @@ func renameNoReplace(hFile, hDir syscall.Handle, name string) uint32 {
 }
 
 func openRootDir(root string, writable, shareDelete bool) (syscall.Handle, syscall.ByHandleFileInformation, error) {
+	var extra uint32
+	if writable {
+		extra = fileAddFile
+	}
+	return openRootDirWithAccess(root, extra, shareDelete)
+}
+
+func openRootDirWithAccess(root string, extra uint32, shareDelete bool) (syscall.Handle, syscall.ByHandleFileInformation, error) {
 	var info syscall.ByHandleFileInformation
 	if !filepath.IsAbs(root) {
 		return syscall.InvalidHandle, info, &headlessErr{code: "invalid"}
@@ -333,10 +341,7 @@ func openRootDir(root string, writable, shareDelete bool) (syscall.Handle, sysca
 	if err != nil {
 		return syscall.InvalidHandle, info, &headlessErr{code: "invalid"}
 	}
-	access := uint32(fileReadAttributes | fileListDirectory | rightSynchronize)
-	if writable {
-		access |= fileAddFile
-	}
+	access := fileReadAttributes | fileListDirectory | rightSynchronize | extra
 	share := uint32(shareReadWrite)
 	if shareDelete {
 		share = shareAll
@@ -672,6 +677,14 @@ func runHeadless(args []string, in io.Reader, out io.Writer) error {
 		return writeErr(out, "invalid")
 	}
 	switch args[0] {
+	case "verify-library":
+		if len(args) != 2 {
+			return writeErr(out, "invalid")
+		}
+		if err := verifyLibrary(args[1]); err != nil {
+			return writeErr(out, errCode(err))
+		}
+		return writeOK(out, headlessReply{})
 	case "inspect-dir":
 		if len(args) < 2 || len(args) > 3 || (len(args) == 3 && args[2] != "writable") {
 			return writeErr(out, "invalid")

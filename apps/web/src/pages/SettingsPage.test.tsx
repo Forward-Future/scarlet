@@ -1039,7 +1039,7 @@ it("shows disconnected provider sign-in and Switch account right inside Settings
   }
 });
 
-it("keeps both alpha switches off by default and saves each independently", async () => {
+it("keeps Learn from videos in Alpha and off by default", async () => {
   vi.stubGlobal("__SCARLET_RELEASE_CHANNEL__", "stable");
 
   await open("/settings#advanced");
@@ -1048,8 +1048,7 @@ it("keeps both alpha switches off by default and saves each independently", asyn
   expect(el.querySelector('[role="switch"][aria-label="Edits and conversations"]')).toBeNull();
   const alphaCard = el.querySelector("#alpha")!;
   const learnToggle = alphaCard.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Learn from videos"]')!;
-  const tabsToggle = alphaCard.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Project tabs and grid"]')!;
-  expect(tabsToggle.getAttribute("aria-checked")).toBe("false");
+  expect(alphaCard.textContent).not.toContain("Project tabs and grid");
   expect(alphaCard.getAttribute("aria-label")).toBe("Alpha features");
   expect(alphaCard.textContent).toContain("Alpha");
   expect(learnToggle.getAttribute("aria-checked")).toBe("false");
@@ -1060,18 +1059,12 @@ it("keeps both alpha switches off by default and saves each independently", asyn
   }));
 
   await act(async () => { learnToggle.click(); });
-  expect(save).toHaveBeenLastCalledWith({ alphaFeatures: { learnFromVideos: true, projectTabs: false } });
+  expect(save).toHaveBeenLastCalledWith({ alphaFeatures: { learnFromVideos: true } });
   expect(learnToggle.getAttribute("aria-checked")).toBe("true");
   expect(navLabels()).toContain("Learn");
 
-  await act(async () => { tabsToggle.click(); });
-  expect(save).toHaveBeenLastCalledWith({ alphaFeatures: { learnFromVideos: true, projectTabs: true } });
-  expect(tabsToggle.getAttribute("aria-checked")).toBe("true");
   await act(async () => { learnToggle.click(); });
-  expect(save).toHaveBeenLastCalledWith({ alphaFeatures: { learnFromVideos: false, projectTabs: true } });
-  await act(async () => { tabsToggle.click(); });
-  expect(save).toHaveBeenLastCalledWith({ alphaFeatures: { learnFromVideos: false, projectTabs: false } });
-  expect(tabsToggle.getAttribute("aria-checked")).toBe("false");
+  expect(save).toHaveBeenLastCalledWith({ alphaFeatures: { learnFromVideos: false } });
   expect(learnToggle.getAttribute("aria-checked")).toBe("false");
   expect(navLabels()).not.toContain("Learn");
 
@@ -1453,6 +1446,27 @@ it("finds interface zoom under General and resizes only this computer's window",
   }
 });
 
+it("finds project tabs in General, on by default, and saves the choice on this computer", async () => {
+  const save = vi.spyOn(api, "updateSettings");
+  await open("/settings#advanced");
+  await typeInto(settingsSearch(), "project tabs");
+  expect(results().map(row => row.textContent)).toEqual(["Project tabs and gridGeneral"]);
+  await searchKey("Enter");
+  const toggle = el.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Project tabs and grid"]')!;
+  expect(el.querySelector("[data-settings-match]")?.contains(toggle)).toBe(true);
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  try {
+    await act(async () => toggle.click());
+    expect(localStorage.getItem("scarlet.showProjectTabs")).toBe("0");
+    expect(useUiStore.getState().showProjectTabs).toBe(false);
+    await act(async () => toggle.click());
+    expect(localStorage.getItem("scarlet.showProjectTabs")).toBe("1");
+    expect(save).not.toHaveBeenCalled();
+  } finally {
+    localStorage.removeItem("scarlet.showProjectTabs");
+  }
+});
+
 it("finds the review bar under General and changes the asset color on this computer", async () => {
   const save = vi.spyOn(api, "updateSettings");
   await open("/settings#advanced");
@@ -1468,7 +1482,7 @@ it("finds the review bar under General and changes the asset color on this compu
   try {
     await act(async () => toggle.click());
     const picker = el.querySelector<HTMLButtonElement>("#review-bar-asset-color")!;
-    expect(picker.textContent).toBe("Gray");
+    expect(picker.textContent).toBe("Green");
     await selectOption(picker, "Sage");
     expect(useUiStore.getState().reviewBarAssetColor).toBe("#89d2aa");
     await selectOption(picker, "Sky");
@@ -1622,7 +1636,7 @@ it("honors hidden sections and still finds the setting that enables Learn", asyn
   await typeInto(settingsSearch(), "tailscale");
   expect(results()).toHaveLength(0);
   await typeInto(settingsSearch(), "grid");
-  expect(results().map(row => row.textContent)).toContain("Alpha featuresAdvanced");
+  expect(results().map(row => row.textContent)).toEqual(["Project tabs and gridGeneral"]);
   await typeInto(settingsSearch(), "learn");
   expect(results().map(row => row.textContent)).toEqual(["LearningsGeneral", "Alpha featuresAdvanced"]);
   await act(async () => useUiStore.getState().setAlphaFeatures({ learnFromVideos: true }));

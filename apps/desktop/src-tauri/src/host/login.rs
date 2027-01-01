@@ -23,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::detect::{api_key_vars, strip_vars, SUBSCRIPTION};
 use super::types::AgentAvailability;
-use super::spawn::command::{build_command, spawn_spec};
+use super::spawn::command::{build_command, runner_spec};
 use super::spawn::resolve_cli;
 use super::manager::HostManager;
 use crate::util::{child_env, kill_tree, lossy_lines};
@@ -45,6 +45,40 @@ pub struct LoginStatus {
     /// Why it failed, or, while it waits, what the CLI answered to a pasted code it can't use.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// Only this fixed category may accompany the selected provider in a usage report.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failure_reason: Option<LoginFailure>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum LoginFailure {
+    Timeout,
+    Unconfirmed,
+    ProcessExit,
+    Network,
+    CallbackInUse,
+    AccessDenied,
+    MissingGitBash,
+    Incompatible,
+}
+
+fn exit_reason(message: &str) -> LoginFailure {
+    let detail = message.to_ascii_lowercase();
+    let mentions = |examples: &[&str]| examples.iter().any(|text| detail.contains(text));
+    if mentions(&["eaddrinuse", "address already in use", "os error 10048", "only one usage of each socket address"]) {
+        LoginFailure::CallbackInUse
+    } else if mentions(&["requires git-bash", "could not find git-bash", "requires git bash"]) {
+        LoginFailure::MissingGitBash
+    } else if mentions(&["access is denied", "permission denied", "os error 5)", "eacces", "eperm"]) {
+        LoginFailure::AccessDenied
+    } else if mentions(&["unknown option", "unexpected argument", "unrecognized subcommand", "unknown flag"]) {
+        LoginFailure::Incompatible
+    } else if super::runner_gemini::is_network_error(&detail) {
+        LoginFailure::Network
+    } else {
+        LoginFailure::ProcessExit
+    }
 }
 
 impl LoginStatus {
@@ -65,6 +99,7 @@ impl LoginStatus {
                 && (a.auth.as_deref() == Some(SUBSCRIPTION) || (a.auth.is_none() && self.agent != "gemini"))
         }) {
             self.state = "failed".into();
+            self.failure_reason = Some(LoginFailure::Unconfirmed);
             self.message = Some(format!("Couldn’t confirm your {provider} sign-in. Please try again."));
         }
     }
@@ -121,6 +156,7 @@ impl Session {
             status.state = "cancelled".into();
             status.url = None;
             status.message = None;
+            status.failure_reason = None;
         }
         if status.state != "waiting" {
             self.stdin = None;
@@ -173,7 +209,7 @@ impl LoginManager {
         let env = strip_vars(&child_env(&self.home), api_key_vars(agent));
         let bin = resolve_cli(name, &env).with_context(|| format!("install the {name} CLI first"))?;
         let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-        let spec = spawn_spec(&bin, &args, &env);
+        let spec = runner_spec(&bin, &args, &env)?;
         let mut cmd = build_command(&spec, Some(&self.home), &env);
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         let mut child = cmd.spawn().with_context(|| format!("start {name} sign-in"))?;
@@ -185,7 +221,7 @@ impl LoginManager {
         let errors: Arc<StdMutex<Vec<String>>> = Arc::new(StdMutex::new(Vec::new()));
 
         let accepts_code = matches!(agent, "claude" | "gemini");
-        let waiting = LoginStatus { agent: agent.to_string(), state: "waiting".into(), url: None, accepts_code, message: None };
+        let waiting = LoginStatus { agent: agent.to_string(), state: "waiting".into(), url: None, accepts_code, message: None, failure_reason: None };
         {
             let mut sessions = self.sessions.lock().unwrap();
             let session = Session { stdin, cancel: cancel.clone(), status: waiting.clone(), code_sent: false, errors: errors.clone() };
@@ -229,7 +265,7 @@ impl LoginManager {
                                 if agent == "gemini" && url.starts_with("https://") && me.app.opener().open_url(&url, None::<&str>).is_err() {
                                     log::warn!("{agent} sign-in: could not open the sign-in page in the browser");
                                 }
-                                me.report(&attempt, LoginStatus { agent: agent.clone(), state: "waiting".into(), url: Some(url), accepts_code, message: None });
+                                me.report(&attempt, LoginStatus { agent: agent.clone(), state: "waiting".into(), url: Some(url), accepts_code, message: None, failure_reason: None });
                             }
                         }
                     }
@@ -256,16 +292,16 @@ impl LoginManager {
             }
             let url = url_seen.get().cloned();
             let mut st = match outcome {
-                _ if cancelled => LoginStatus { agent: agent_s.clone(), state: "cancelled".into(), url, accepts_code, message: None },
-                None => LoginStatus { agent: agent_s.clone(), state: "failed".into(), url, accepts_code, message: Some("Sign-in timed out. Try again.".into()) },
-                Some(Some(0)) => LoginStatus { agent: agent_s.clone(), state: "done".into(), url: None, accepts_code, message: None },
+                _ if cancelled => LoginStatus { agent: agent_s.clone(), state: "cancelled".into(), url, accepts_code, message: None, failure_reason: None },
+                None => LoginStatus { agent: agent_s.clone(), state: "failed".into(), url, accepts_code, failure_reason: Some(LoginFailure::Timeout), message: Some("Sign-in timed out. Try again.".into()) },
+                Some(Some(0)) => LoginStatus { agent: agent_s.clone(), state: "done".into(), url: None, accepts_code, message: None, failure_reason: None },
                 Some(code) => {
                     let mut detail = errors.lock().unwrap().join("\n");
                     if detail.is_empty() {
                         detail = tail.lock().unwrap().join("\n");
                     }
                     let message = if detail.is_empty() { format!("sign-in exited with code {code:?}") } else { detail };
-                    LoginStatus { agent: agent_s.clone(), state: "failed".into(), url, accepts_code, message: Some(message) }
+                    LoginStatus { agent: agent_s.clone(), state: "failed".into(), url, accepts_code, failure_reason: Some(exit_reason(&message)), message: Some(message) }
                 }
             };
             if st.state != "cancelled" {
@@ -325,7 +361,7 @@ mod tests {
 
     #[test]
     fn google_requires_a_confirmed_subscription_even_after_a_clean_exit() {
-        let done = LoginStatus { agent: "gemini".into(), state: "done".into(), url: None, accepts_code: true, message: None };
+        let done = LoginStatus { agent: "gemini".into(), state: "done".into(), url: None, accepts_code: true, message: None, failure_reason: None };
         let confirmed = AgentAvailability {
             id: "gemini".into(), installed: true, logged_in: Some(true), auth: Some(SUBSCRIPTION.into()), ..Default::default()
         };
@@ -339,6 +375,7 @@ mod tests {
             let mut status = done.clone();
             status.verify(&agents);
             assert_eq!(status.state, "failed");
+            assert_eq!(status.failure_reason, Some(LoginFailure::Unconfirmed));
             assert!(status.message.unwrap().contains("try again"));
         }
         // Automatic sign-in and the code flow have the same proof. A failed or cancelled
@@ -353,7 +390,7 @@ mod tests {
     #[test]
     fn a_key_cannot_confirm_browser_sign_in_for_claude_or_chatgpt() {
         for (id, provider) in [("claude", "Claude"), ("codex", "ChatGPT")] {
-            let done = LoginStatus { agent: id.into(), state: "done".into(), url: None, accepts_code: false, message: None };
+            let done = LoginStatus { agent: id.into(), state: "done".into(), url: None, accepts_code: false, message: None, failure_reason: None };
             let account = AgentAvailability {
                 id: id.into(), installed: true, logged_in: Some(true), auth: Some(super::super::detect::API_KEY.into()), ..Default::default()
             };
@@ -376,7 +413,7 @@ mod tests {
         let old = CancellationToken::new();
         let current = CancellationToken::new();
         let status = |state: &str, url: Option<&str>| LoginStatus {
-            agent: "codex".into(), state: state.into(), url: url.map(String::from), accepts_code: false, message: None,
+            agent: "codex".into(), state: state.into(), url: url.map(String::from), accepts_code: false, message: None, failure_reason: None,
         };
         let waiting = status("waiting", None);
         let mut session = Session { cancel: current.clone(), stdin: None, status: waiting.clone(), code_sent: false, errors: Default::default() };
@@ -401,7 +438,7 @@ mod tests {
     #[test]
     fn what_claude_says_about_a_pasted_code_shows_while_the_sign_in_waits() {
         let current = CancellationToken::new();
-        let waiting = LoginStatus { agent: "claude".into(), state: "waiting".into(), url: Some("https://claude.com/x".into()), accepts_code: true, message: None };
+        let waiting = LoginStatus { agent: "claude".into(), state: "waiting".into(), url: Some("https://claude.com/x".into()), accepts_code: true, message: None, failure_reason: None };
         let mut session = Session { cancel: current.clone(), stdin: None, status: waiting.clone(), code_sent: false, errors: Default::default() };
         let says = |session: &mut Session, attempt: &CancellationToken, line: &str| {
             session.errors.lock().unwrap().push(line.into());
@@ -446,11 +483,27 @@ mod tests {
     }
 
     #[test]
+    fn a_login_failure_category_never_carries_the_providers_words() {
+        for (message, reason) in [
+            ("Could not bind callback (os error 10048)", "callback_in_use"),
+            ("Claude Code on Windows requires git-bash", "missing_git_bash"),
+            ("Access is denied. (os error 5)", "access_denied"),
+            ("unknown option --sample", "incompatible"),
+            ("connection reset", "network"),
+            ("secret account details", "process_exit"),
+        ] {
+            let detail = format!("{message} https://example.com/?code=private");
+            assert_eq!(serde_json::to_value(exit_reason(&detail)).unwrap(), reason);
+        }
+    }
+
+    #[test]
     fn a_status_goes_to_the_window_without_fields_it_has_no_value_for() {
-        let waiting = LoginStatus { agent: "claude".into(), state: "waiting".into(), url: None, accepts_code: true, message: None };
+        let waiting = LoginStatus { agent: "claude".into(), state: "waiting".into(), url: None, accepts_code: true, message: None, failure_reason: None };
         assert_eq!(serde_json::to_value(&waiting).unwrap(), serde_json::json!({ "agent": "claude", "state": "waiting", "acceptsCode": true }));
-        let failed = LoginStatus { url: Some("https://claude.com/x".into()), state: "failed".into(), message: Some("Sign-in timed out. Try again.".into()), ..waiting };
+        let failed = LoginStatus { url: Some("https://claude.com/x".into()), state: "failed".into(), failure_reason: Some(LoginFailure::Timeout), message: Some("Sign-in timed out. Try again.".into()), ..waiting };
         let sent = serde_json::to_value(&failed).unwrap();
+        assert_eq!(sent["failureReason"], "timeout");
         assert_eq!((&sent["url"], &sent["message"]), (&serde_json::json!("https://claude.com/x"), &serde_json::json!("Sign-in timed out. Try again.")));
     }
 

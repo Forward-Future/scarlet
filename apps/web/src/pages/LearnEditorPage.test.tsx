@@ -192,6 +192,7 @@ describe("LearnEditorPage", () => {
       expect(view.el.textContent).toContain("Drop one or more finished videos here");
       await openDetails(view);
       expect(view.el.textContent).toContain("Or paste a YouTube link in chat.");
+      expect(button(view, "Dictate")).toBeTruthy();
 
       const box = view.el.querySelector<HTMLTextAreaElement>("textarea")!;
       await act(async () => {
@@ -500,7 +501,7 @@ describe("LearnEditorPage", () => {
       await settle();
     };
     const studyButton = (view: View) => [...view.el.querySelectorAll("button")].find(b => b.textContent!.startsWith("Study"))!;
-    const showsWaiting = (view: View) => !!view.el.querySelector('.composer-row [aria-label="Loading"]');
+    const showsWaiting = (view: View) => !!view.el.querySelector('.composer-actions [aria-label="Loading"]');
     const go = async (view: View, path: string) => {
       await act(async () => view.router.navigate(path));
       await settle();

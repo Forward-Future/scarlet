@@ -9,6 +9,7 @@ import { ChatRail } from "../../components/shell/ChatRail";
 import { appliedReviewChange, makeTimeMap, planPlaybackSegments, timelineDuration, type Change, type CutAssessment, type Note, type TimeRange } from "@scarlet/timeline";
 import { filterBranchReview, editRevisionCount, isAddRequest, isAsideTask, fullRenderContext, isProjectEditTask, isRejectRequest, isWatchReviewCheck, mapSpotAcrossTimelines, matchesEdit, locatedSpot, requestText, taskSpotRange, threadEditList, type EditRef, type LearningDecision, type Task, type ThreadEdit } from "@scarlet/shared";
 import { timelineCues } from "./timelineCues";
+import { ReviewHistory } from "../../components/review/reviewHistory";
 import { reviewBarMarks } from "../../components/review/reviewBarMarks";
 import { useReviewed, useRevising, useThreadEdits } from "../../components/review/threadEditState";
 import { QueueInChat, useRewordingHold, type QueuedRequest } from "../../components/chat/QueueInChat";
@@ -2364,6 +2365,8 @@ export function Workspace() {
   };
   const latestActions = useRef(actions);
   latestActions.current = actions;
+  const reviewHistory = useMemo(() => new ReviewHistory(`scarlet.reviewHistory.v1/${activeDevice || "local"}/${current.id}/${doneVersion}`),
+    [current.id, doneVersion, activeDevice]);
   const reviewMarks = useMemo(() => {
     // A save can arrive before its timeline. Keep the marks for the video still on screen.
     if (!showReviewBar || !timeline || !head) return undefined;
@@ -2372,14 +2375,16 @@ export function Workspace() {
       setBarTarget({ threadId: thread.id, edit, part });
     } });
   }, [showReviewBar, timeline, head, media, ordered, backgroundReview]);
-  // The red mark picks one decision, even when its row groups several edits or is already in Done.
-  const reviewingMark = !!barSelection && !!reviewingEdit && !!reviewMarks?.some(m => m.edit && editKey(m.edit) === editKey(reviewingEdit));
+  // On the first render of a save the reports still belong to the previous cut.
+  // Then each request reports its own progress, including empty and failed reads.
+  const locatingReviewMarks = !!reviewMarks && (timeline?.version !== head ||
+    [...backgroundReview.values()].some(review => review.head !== head || review.locating));
   /** Keep: a combined row of the column keeps every edit under it. */
   function keepShown() {
     if (!reviewingEdit || !focusThread) return;
     // A card opened from Done itself still has no Keep.
     const railRow = !openMoment ? rail.view().findForEdit(focusThread.id, reviewingEdit) : undefined;
-    if (!reviewingMark && (railRow?.section === "done" || railRow?.section === "low" || (!!openMoment && !barSelection))) { closeEdit(); return; }
+    if (railRow?.section === "done" || railRow?.section === "low" || (!!openMoment && !barSelection)) { closeEdit(); return; }
     // A card opened from a red mark keeps that one decision, also once moving its edge has taken the mark away.
     const kept = barSelection ? undefined : railRow;
     // K reaches the log as a bare key, and the button as "Keep": this says which edit was kept.
@@ -2764,15 +2769,15 @@ export function Workspace() {
   const answerEdit = !editAsks || !focusThread ? undefined
     : () => settleAim.current("take");
   const openEditRow = reviewingEdit && focusThread ? railView.findForEdit(focusThread.id, reviewingEdit) : undefined;
-  // Opening a pending red mark offers Keep on the existing card, including for automatically applied edits.
-  const editAppliedInDone = !reviewingMark && !!reviewingEdit && !!focusThread && (
+  // A red mark selects one edit. Its review state is the same as in the column.
+  const editAppliedInDone = !!reviewingEdit && !!focusThread && (
     openEditRow ? openEditRow.section === "low" || (openEditRow.section === "done" && !!openEditRow.safeEdit)
       : hereStop?.place === "optional" || (!reviewingEdit.check && !reviewingEdit.marker
         && !decidedCallEditKeys.has(editKey(reviewingEdit))
         && !(shownChange && (shownChange.appliedReview || shownChange.approvedSpots)))
   );
   // Keep on an edit that is already Done's has nothing left to keep, so the card doesn't offer it there.
-  const editAlreadyKept = !reviewingMark && !editAppliedInDone && !!reviewingEdit && !!focusThread && (!openMoment || reviewed(reviewingEdit))
+  const editAlreadyKept = !editAppliedInDone && !!reviewingEdit && !!focusThread && (!openMoment || reviewed(reviewingEdit))
     && openEditRow?.section === "done";
   const editCard = reviewingEdit && !reviewingEdit.rejected && shownChange && focusThread && (!editSentBack || !!editAsks)
     ? <AppliedEditCard projectId={current.id} focusThread={focusThread} reviewingEdit={cardEdit ?? reviewingEdit}
@@ -2784,7 +2789,7 @@ export function Workspace() {
         sourceOpen={sourceOpen} onToggleSource={() => setScriptFor(sourceOpen ? undefined : sourceKey)} cutSwitched={cutSwitched} cutTake={shownSide?.take}
         appliedSide={appliedSide} workspaceActive={workspaceActive} cutKey={cutKey} onChooseCutSide={chooseCutSide}
         setCompareHost={setCompareHost} onRevise={() => actions.revise(focusThread, shownChange)}
-        onKeep={editAppliedInDone ? undefined : keepShown} kept={editAlreadyKept} asking={editAsks && { run: editAsks, answer: answerEdit }}
+        onClose={closeEdit} onKeep={editAppliedInDone ? undefined : keepShown} kept={editAlreadyKept} asking={editAsks && { run: editAsks, answer: answerEdit }}
         // Add asks Scarlet to make or find what the to-do says to add. Its row says Adding… meanwhile, ⌘Z takes the request
         // back as it does a revision, and the card goes on as Keep does, so a run of to-dos is one press each. It goes on
         // at the press, not once the request is in, so a quick run of A presses adds every to-do and skips none.
@@ -4348,7 +4353,7 @@ export function Workspace() {
   };
   const { askedSubject, askedTimeline } = questionAids(activeAskedTask, replyThread, askedInfo);
   const conversationAids = questionAids(conversationQuestion, conversation, conversationAskedInfo);
-  const composer = <WorkspaceComposer newRequestHint="Describe an edit or ask a question…" key={JSON.stringify([current.id, replyTo])} {...composerProps}
+  const composer = <WorkspaceComposer onPromptStart={reviewHistory.atSend} newRequestHint="Describe an edit or ask a question…" key={JSON.stringify([current.id, replyTo])} {...composerProps}
     chipClock={chipClock}
     // The box names the cut or edit it talks to as its row does: the row that's open draws itself on the box's line.
     aimSlot={aimMatches && itemThread && aimedAt ? setAimHost : undefined}
@@ -4523,7 +4528,7 @@ export function Workspace() {
                   onClick={() => { openDraft(current.id, answerDraft); useUiStore.getState().focusComposer(); }}>
                   Answer “{pendingQuestion.question}”
                 </button>}
-              {conversation && <WorkspaceComposer key={draftThread} newEdit={false} conversation thread={conversation} selectedEdit={conversationTarget}
+              {conversation && <WorkspaceComposer onPromptStart={reviewHistory.atSend} key={draftThread} newEdit={false} conversation thread={conversation} selectedEdit={conversationTarget}
                 chipClock={chipClock}
                 promptSuggestion={promptSuggestion} transfer={transfer}
                 onOpenMarked={returnToMarked} onSendingAnswer={setSendingAnswer} pausedAt={pausedAt} onSent={() => setPausedAt(draftThread)}
@@ -4553,6 +4558,7 @@ export function Workspace() {
           {/* An applied cut plays on the version before it, where the working cut's times don't hold, and a suggestion's
               dots are all its own: neither has dots beside its band. */}
           <CutPreview simple={{ markReview, seekFromMessage, seekFromTranscript, typedTimes, displayClock, expandedCut, hasTopHeader: notesMode,
+            reviewHistory, locatingReviewMarks,
             reviewMarks: onWorkingClock || displayClock || expandedCut || previewVersion === head ? reviewMarks : undefined,
             notice: notesMode ? <NoteSavedNotice saved={noteSaved} boxBusy={written || speaking || !!rewordingItem} onEditInstead={saved => void editInsteadOfNote(saved)} onBackToEdit={backToVideo} onDone={() => setNoteSaved(undefined)} />
               : afterFallback && !source ? <div className="cut-fallback-notice" role="status">
