@@ -3,7 +3,7 @@ import files, { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, 
 import fs, { mkdir } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { skillOperation, type ImportKitRequest, type ImportKitResult, type KitAction, type KitChoices, type KitImport, type KitPlan, type StyleGuideRecord } from "@scarlet/shared";
@@ -183,6 +183,43 @@ it("carries the shots a style keeps, without the still or the video each came fr
   const newer = await save(matt), plan = await inspect(there, newer);
   expect(plan.items.map(i => i.status)).toEqual(["update"]);
   expect(plan.items[0]!.theirs).toContain("Shots: Me beside a card (when a post backs it up), Me in the corner");
+});
+
+it("deletes only a style's own still with its shot, whatever id the shot names", async () => {
+  const there = library("sam"), { ctx } = there;
+  const outside = join(dir, "Documents");
+  await mkdir(outside);
+  writeFileSync(join(outside, "taxes.txt"), "keep me");
+  const up = relative(ctx.paths.styleGuideAssets("sg_any"), outside);
+  const shot = { id: "shot_1", name: "Beside a card", when: "", duration: 8, canvas: { width: 1920, height: 1080 },
+    layers: [{ plays: "camera" as const, transform: Transform.parse({ x: -0.18 }) }] };
+  const manifest = { format: 1, name: "Bad", createdAt: "", skills: [], transitions: [], luts: [], settings: {},
+    styles: [{ id: "sg_x", name: "bad", files: [], fonts: [], shots: [{ ...shot, pictureAssetId: up, from: { projectId: "prj_1", time: 6 } }] }] };
+  const file = join(dir, "made.scarlet-kit");
+  writeFileSync(file, Buffer.concat(await Readable.from(writeZip([textEntry("kit.json", JSON.stringify(manifest))])).toArray()));
+  await bring(there, file);
+  const guide = style(there, "bad")!;
+  expect(guide.shots).toEqual([shot]);
+
+  // One saved before kits were read this way, or sent straight to the style.
+  const { asset } = await saveStyleGuideAsset(ctx, guide.id, "still.jpg", bytes("still"));
+  const folder = ctx.paths.styleGuideAssets(guide.id);
+  await mkdir(join(folder, "sga_unlisted"));
+  const current = ctx.repos.styleGuides.get(guide.id)!;
+  const named = [up, "sga_unlisted", asset.id].map((pictureAssetId, i) => ({ ...shot, id: `shot_${i}`, pictureAssetId }));
+  const held = updateStyleGuide(ctx, user, current, { shots: named, assets: [...current.assets, { ...asset, id: up }] });
+  const removed = vi.spyOn(fs, "rm");
+  syncBuiltinESMExports();
+  try {
+    updateStyleGuide(ctx, user, held, { shots: [] });
+    await vi.waitFor(() => expect(existsSync(join(folder, asset.id))).toBe(false));
+    expect(removed.mock.calls.map(([path]) => path)).toEqual([join(folder, asset.id)]);
+  } finally {
+    removed.mockRestore();
+    syncBuiltinESMExports();
+  }
+  expect(existsSync(join(outside, "taxes.txt"))).toBe(true);
+  expect(existsSync(join(folder, "sga_unlisted"))).toBe(true);
 });
 
 it("finds nothing to do in a kit that is already here, and leaves the maker's own folders out of it", async () => {
