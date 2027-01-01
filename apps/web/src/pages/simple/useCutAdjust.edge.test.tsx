@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { applyOps, emptyTimeline, makeMediaClip, makeTrack, splitJoinOps, type Change, type MediaAsset, type TimeRange, type Timeline, type Transcript } from "@scarlet/timeline";
+import { applyOps, emptyTimeline, makeMediaClip, makeTrack, splitJoinOps, timelineFromKeepRanges, type Change, type MediaAsset, type TimeRange, type Timeline, type Transcript } from "@scarlet/timeline";
 import { ScarletApiError, type Task, type ThreadEdit } from "@scarlet/shared";
 import type { CutAdjustOptions } from "../../components/review/TimelineCutTrim";
 import { TimelineScrubber } from "../../components/review/TimelineScrubber";
@@ -462,6 +462,42 @@ describe("a timed edit's edges", () => {
       await render(editing({ shownChange: { id: "chg_cap", ops } as unknown as Change }));
       expect(adjust?.bounds.maxStart).toBe(14);
     }
+  });
+
+  describe("of an edit on dialogue", () => {
+    const cut = { ...timelineFromKeepRanges("prj_test", "med_a", [{ start: 0, end: 10 }, { start: 12, end: 20 }, { start: 25, end: 50 }], { audioMediaId: "med_mic" }), version: "v1" } as Timeline;
+    const range = { start: 10, end: 18 };
+    const louder = [{ op: "updateClip" as const, clipId: cut.tracks[1]!.clips[1]!.id, patch: { volume: 1.5 } }];
+    const raised = { ...applyOps(cut, louder), version: "v2" };
+    const change = (id: string, over: object = {}) => ({ id, fromVersion: "v1", toVersion: "v2", author: { type: "agent", name: "Scarlet" }, timelineEdits: [{ label: "Louder", range }], ...over }) as unknown as Change;
+    const edit = (changeId: string, kind = "audio") => ({ ...captionEdit, changeId, spot: 0, range, kind }) as ThreadEdit;
+
+    it("don't show when it only changed the level", async () => {
+      await render(editing({ timeline: raised, head: "v2", reviewingEdit: edit("chg_l"), shownChange: change("chg_l", { ops: louder }) }));
+      expect(adjust).toBeUndefined();
+    });
+
+    it("read the saves before this one, as the engine does", async () => {
+      const laid = change("chg_first", { ops: [{ op: "addClip", trackId: cut.tracks[1]!.id, clip: cut.tracks[1]!.clips[1] }] });
+      const revised = change("chg_l", { ops: louder, timelineEdits: [{ label: "Louder", range, replaces: { changeId: "chg_first", spot: 0 } }] });
+      useProjectStore.setState({ current: { id: "prj_test", changes: [laid, revised] } as unknown as ProjectData });
+      await render(editing({ timeline: raised, head: "v2", reviewingEdit: edit("chg_l"), shownChange: laid }));
+      expect(adjust?.bounds).toMatchObject({ mode: "overlay" });
+    });
+
+    it("compare the versions either side of a save of the whole video", async () => {
+      // The same line, in step with the camera, on a track that had nothing there before.
+      const lone = { ...cut, version: "v0", tracks: [cut.tracks[0]!, { ...cut.tracks[1]!, clips: [] }] };
+      const one = { ...cut, version: "v9", tracks: [cut.tracks[0]!, { ...cut.tracks[1]!, clips: [{ ...cut.tracks[1]!.clips[1]!, mediaId: "med_a" } as Timeline["tracks"][number]["clips"][number]] }] };
+      const read = vi.spyOn(api, "timeline").mockImplementation(async (_id, version) => ({ timeline: version === "v0" ? lone : version === "v1" ? cut : raised }) as never);
+      await render(editing({ timeline: raised, head: "v2", reviewingEdit: edit("chg_w"), shownChange: change("chg_w") }));
+      await act(async () => {});
+      expect(read).toHaveBeenCalledWith("prj_test", "v1");
+      expect(adjust).toBeUndefined();
+      await render(editing({ timeline: one, head: "v9", reviewingEdit: edit("chg_x"), shownChange: change("chg_x", { fromVersion: "v0", toVersion: "v9" }) }));
+      await act(async () => {});
+      expect(adjust?.bounds).toMatchObject({ mode: "overlay" });
+    });
   });
 
   it("don't move for a moment, a marked range, an edit at a point, or one Scarlet must rethink", async () => {

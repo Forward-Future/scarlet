@@ -2513,6 +2513,45 @@ it("keeps music that dips and B-roll that pushes in what they are once their sta
   }
 });
 
+it("refuses to trim dialogue for an edit that only changed its level, and still moves what an earlier save of the edit laid", () => {
+  const { ctx } = app;
+  const user = localUser(ctx);
+  for (const [id, kind] of [["camera", "video"], ["mic", "audio"]] as const) ctx.repos.projects.putMedia(project.id, { id, name: id, kind, path: id, duration: 60 }, "ready");
+  const cut = timelineFromKeepRanges(project.id, "camera", [{ start: 0, end: 10 }, { start: 12, end: 20 }, { start: 25, end: 50 }], { audioMediaId: "mic" });
+  cut.tracks.push(makeTrack("video", "Inset", "inset"));
+  let head = storeVersion(ctx, project.id, cut, { parent: null });
+  const range = { start: 10, end: 18 };
+  const save = (id: string, ops: TimelineOp[], { replaces, steps = true }: { replaces?: string; steps?: boolean } = {}) => {
+    const next = storeVersion(ctx, project.id, applyOps(head, ops), { parent: head.version, changeId: id });
+    ctx.repos.changes.put({ id, projectId: project.id, description: id, author: { type: "agent", name: "Scarlet" }, state: "approved", threadId: "thread", noteIds: [], renders: [], ranges: [range],
+      fromVersion: head.version, toVersion: next.version, appliedOnto: head.version, appliedVersion: next.version, ...(steps && { ops }),
+      timelineEdits: [{ label: id, range, ...(replaces && { replaces: { changeId: replaces, spot: 0 } }) }], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
+    ctx.repos.projects.update(project.id, { head: next.version });
+    head = next;
+  };
+  const branch = ctx.repos.projects.get(project.id)!.branch ?? "main";
+  const drag = (changeId: string, kind: string, to = { start: 10, end: 16 }, from = range) =>
+    adjustAppliedEdit(ctx, user, project.id, "thread", { changeId, spot: 0, label: changeId, range: from, kind }, to, head.version, branch);
+
+  const line = cut.tracks[1]!.clips[1]!.id;
+  save("chg_louder", [{ op: "updateClip", clipId: line, patch: { volume: 1.5 } }]);
+  expect(() => drag("chg_louder", "audio")).toThrow("Use Revise instead");
+  expect(() => drag("chg_louder", "audio", { start: 18, end: 18 })).toThrow("Use Revise instead");
+  save("chg_quieter", [{ op: "updateClip", clipId: line, patch: { volume: 0.5 } }], { steps: false });
+  expect(() => drag("chg_quieter", "audio")).toThrow("Use Revise instead");
+  expect(ctx.repos.projects.get(project.id)!.head).toBe(head.version);
+
+  // A copy of the camera in step with it, laid by the first save and only reframed by the revision.
+  save("chg_inset", [{ op: "addClip", trackId: "inset", clip: makeMediaClip("camera", 12, 20, 10, { id: "copy", volume: 0 }) }]);
+  save("chg_reframed", [{ op: "updateClip", clipId: "copy", patch: { opacity: 0.5 } }], { replaces: "chg_inset" });
+  const once = drag("chg_reframed", "overlay");
+  head = ctx.repos.versions.get(project.id, once.project.head!)!.timeline;
+  const twice = drag(once.change.id, "overlay", { start: 11, end: 16 }, { start: 10, end: 16 });
+  const after = ctx.repos.versions.get(project.id, twice.project.head!)!.timeline;
+  expect(after.tracks.at(-1)!.clips.map(c => [c.timelineIn, clipEnd(c)])).toEqual([[11, 16]]);
+  expect(after.tracks[1]!.clips.map(c => [c.timelineIn, clipEnd(c)])).toEqual(cut.tracks[1]!.clips.map(c => [c.timelineIn, clipEnd(c)]));
+});
+
 it("keeps unmoved non-frame-aligned cut edges intact, handles sub-ms video overlaps and picture-sync offsets, and preserves crossfades in proposeChange", async () => {
   const { proposeChange } = await import("./changes/propose.js");
   const { ctx } = app;

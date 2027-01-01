@@ -1,7 +1,8 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, type Dispatch, type SetStateAction } from "react";
-import { clipEnd, cutAdjustBounds, cutAdjustLock, editAdjustBounds, editAdjustmentClipIds, timelineDuration, withHandles, type Change, type CutLock, type MediaAsset, type TimeRange, type Timeline } from "@scarlet/timeline";
+import { clipEnd, cutAdjustBounds, cutAdjustLock, editAdjustBounds, editAdjustmentOptions, editAdjustmentVersions, timelineDuration, withHandles, type Change, type CutLock, type MediaAsset, type TimeRange, type Timeline } from "@scarlet/timeline";
 import { ScarletApiError, type ThreadEdit } from "@scarlet/shared";
 import type { CutAdjustOptions, CutEdgeReadout, CutStop } from "../../components/review/TimelineCutTrim";
+import { useReviewTimeline } from "../../components/review/useReviewTimeline";
 import { useTranscriptWindow } from "../../components/transcript/useTranscriptWindow";
 import { cutWords } from "../../lib/transcriptMap";
 import { api } from "../../lib/client";
@@ -335,11 +336,26 @@ export function useCutAdjust({
   }, [words, fps, appliedBounds]);
 
   // 2. Non-cut applied edit bounds (captions, B-roll, graphics, overlays, added audio, split zooms/reframes/voice, music dips, J/L split edits).
+  // The engine reads the same saves, from this one back to the one that first made the edit, in any request.
+  const adjusting = activeMode === "edit" ? reviewingEdit : undefined;
+  const projectChanges = useProjectStore(s => adjusting && s.current?.id === projectId ? s.current.changes : undefined);
+  const savedChange = useMemo(() => {
+    if (!adjusting) return () => undefined;
+    const known = new Map<string, Change>();
+    for (const list of [projectChanges, focusThread?.flagged, focusThread?.changes]) for (const change of list ?? []) known.set(change.id, change);
+    if (shownChange && !known.has(shownChange.id)) known.set(shownChange.id, shownChange);
+    return (id: string) => known.get(id) ?? (id === adjusting.changeId ? shownChange : undefined);
+  }, [adjusting, projectChanges, focusThread, shownChange]);
+  // A save of the whole video kept no steps: what it laid is read from the versions either side.
+  const compared = useMemo(() => adjusting && adjusting.kind !== "split" ? editAdjustmentVersions(adjusting, savedChange) : undefined, [adjusting, savedChange]);
+  const savedBefore = useReviewTimeline(projectId, compared?.before, timeline);
+  const savedAfter = useReviewTimeline(projectId, compared?.after, timeline);
+  const reading = !!compared && ((!savedBefore.timeline && !savedBefore.error) || (!savedAfter.timeline && !savedAfter.error));
   const editBounds = useMemo(() => {
-    if (activeMode !== "edit" || !timeline || !reviewingEdit) return;
-    const clipIds = editAdjustmentClipIds(shownChange);
-    return editAdjustBounds(timeline, reviewingEdit.range, fps, media, { kind: reviewingEdit.kind, clipIds });
-  }, [activeMode, timeline, reviewingEdit, shownChange, fps, media]);
+    if (!adjusting || !timeline || reading) return;
+    const read = (version: string) => version === compared?.before ? savedBefore.timeline : version === compared?.after ? savedAfter.timeline : undefined;
+    return editAdjustBounds(timeline, adjusting.range, fps, media, editAdjustmentOptions(adjusting, savedChange, read));
+  }, [adjusting, timeline, reading, compared, savedBefore.timeline, savedAfter.timeline, savedChange, fps, media]);
 
   // 3. Waiting dialogue pass call bounds (clamped between neighboring staged cuts and any already-applied cuts).
   const callBounds = useMemo(() => {

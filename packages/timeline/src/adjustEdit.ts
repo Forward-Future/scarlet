@@ -1,3 +1,4 @@
+import { editAdjustmentChain, editAdjustmentHistory, footageGuard, type EditAdjustmentHistory, type FootageGuard } from "./adjustEditHistory.js";
 import type { Change } from "./changeSchema.js";
 import type { MediaAsset } from "./mediaSchema.js";
 import { applyOps, type TimelineOp } from "./ops.js";
@@ -33,6 +34,8 @@ export interface AdjustEditOptions {
   kind?: string;
   /** Clip IDs touched by the change that made this edit, used to disambiguate matching clips on the timeline. */
   clipIds?: readonly string[];
+  /** What the edit's saves laid and changed (`editAdjustmentOptions`). With it, footage they only changed is rolled or left alone. */
+  history?: EditAdjustmentHistory;
 }
 
 /** Prefer the clips this change added or updated, both when showing drag bounds and when saving the move. */
@@ -46,6 +49,17 @@ export function editAdjustmentClipIds(change: Pick<Change, "ops"> | null | undef
     }
   }
   return ids.size ? [...ids] : undefined;
+}
+
+/**
+ * Everything `editAdjustBounds` and `adjustEdit` read about one edit, so the handles shown and the move saved agree.
+ * `find` looks up the saves this one took the place of, and `read` the versions `editAdjustmentVersions` names.
+ */
+export function editAdjustmentOptions(edit: { changeId: string; spot: number; kind?: string },
+  find: Parameters<typeof editAdjustmentHistory>[1], read?: (version: string) => Timeline | undefined): AdjustEditOptions {
+  const ids = [...new Set(editAdjustmentChain(edit, find).flatMap(change => editAdjustmentClipIds(change) ?? []))];
+  const history = editAdjustmentHistory(edit, find, read);
+  return { kind: edit.kind, clipIds: ids.length ? ids : undefined, ...(history && { history }) };
 }
 
 export interface AdjustEditResult {
@@ -263,14 +277,37 @@ function spareFootage(clip: MediaClip, duration: number | undefined): { earlier:
   };
 }
 
-function findOverlayMatch(head: Timeline, range: TimeRange, fps: number, media?: readonly MediaAsset[], opts?: AdjustEditOptions): OverlayMatch | undefined {
+type Run = { track: Track; clips: Clip[] };
+
+/**
+ * The runs a drag may trim once it is known what the edit laid. Where it laid clips here, those move, with any other
+ * laid-over clip it changed beside them. Where it only changed footage that was there, nothing is trimmed: the clips
+ * that share the range are other tracks cut at the same points, or some other edit's.
+ */
+function guardedRuns(head: Timeline, range: TimeRange, near: number, runs: Run[], guard: FootageGuard, preferred?: ReadonlySet<string>): { runs: Run[]; preferred?: Set<string> } {
+  const free = runs.filter(run => !run.clips.some(c => guard.keeps(run.track, c)));
+  const own = (c: Clip) => !!preferred?.has(c.id) || guard.changed(c);
+  const laid = free.filter(run => run.clips.some(c => guard.added(run.track, c)));
+  if (laid.length) {
+    const beside = free.filter(run => !laid.includes(run) && run.clips.some(c => preferred?.has(c.id)));
+    const kept = free.filter(run => laid.includes(run) || beside.includes(run));
+    return { runs: kept, ...(preferred && { preferred: new Set(preferred) }) };
+  }
+  const mine = free.filter(run => run.clips.some(own));
+  if (mine.length) return { runs: free, preferred: new Set(mine.flatMap(run => run.clips.map(c => c.id))) };
+  const onFootage = head.tracks.some(track => track.clips.some(c => own(c)
+    && Math.min(range.end, clipEnd(c)) - Math.max(range.start, c.timelineIn) > near && guard.keeps(track, c)));
+  return { runs: onFootage ? [] : free, ...(preferred && { preferred: new Set(preferred) }) };
+}
+
+function findOverlayMatch(head: Timeline, range: TimeRange, fps: number, media?: readonly MediaAsset[], opts?: AdjustEditOptions, guard?: FootageGuard): OverlayMatch | undefined {
   const near = 1.5 / fps;
   const baseVideo = head.tracks.find(t => t.kind === "video")?.id;
-  const preferred = opts?.clipIds?.length ? new Set(opts.clipIds) : undefined;
+  let preferred = opts?.clipIds?.length ? new Set(opts.clipIds) : undefined;
   // A zoom or reframe is the look of a picture on screen: never a hidden camera angle, a sound or a caption that only
   // shares its range, as every track cut at the same points does.
   const pictureOnly = opts?.kind === "zoom" || opts?.kind === "reframe";
-  const allMatches: { track: Track; clips: Clip[] }[] = [];
+  let allMatches: Run[] = [];
   for (const track of head.tracks) {
     if (track.id === baseVideo) continue;
     if (pictureOnly && (track.kind !== "video" || track.hidden)) continue;
@@ -299,6 +336,7 @@ function findOverlayMatch(head: Timeline, range: TimeRange, fps: number, media?:
       }
     }
   }
+  if (guard && allMatches.length) ({ runs: allMatches, preferred } = guardedRuns(head, range, near, allMatches, guard, preferred));
   if (!allMatches.length) return undefined;
   let items = preferred ? allMatches.filter(m => m.clips.some(c => preferred.has(c.id))) : [];
   if (!items.length) {
@@ -384,13 +422,17 @@ interface RollMatch {
   bounds: EditAdjustBounds;
 }
 
-function findRollMatch(head: Timeline, range: TimeRange, fps: number, opts?: AdjustEditOptions): RollMatch | undefined {
-  if (opts?.kind && !ROLL_KINDS.has(opts.kind)) return undefined;
+function findRollMatch(head: Timeline, range: TimeRange, fps: number, opts?: AdjustEditOptions, guard?: FootageGuard): RollMatch | undefined {
   const near = 1.5 / fps;
   const baseVideo = head.tracks.find(t => t.kind === "video")?.id;
-  const candidateTracks = head.tracks.filter(t =>
-    t.id === baseVideo || ((opts?.kind === "audio" || opts?.kind === "voice") && t.kind === "audio"),
-  );
+  const usual = !opts?.kind || ROLL_KINDS.has(opts.kind);
+  const rolls = (t: Track) => usual && (t.id === baseVideo || ((opts?.kind === "audio" || opts?.kind === "voice") && t.kind === "audio"));
+  // Footage on another track that the edit only changed, such as a synced inset, rolls as the main picture does. A
+  // look on an inset is often listed as B-roll.
+  const changedFootage = (t: Track, c: Clip) => !!guard && guard.changed(c) && guard.keeps(t, c);
+  const kept = (t: Track) => !!guard && !t.hidden && (usual || opts?.kind === "broll" || opts?.kind === "other")
+    && t.clips.some(c => Math.min(range.end, clipEnd(c)) - Math.max(range.start, c.timelineIn) > near && changedFootage(t, c));
+  const candidateTracks = head.tracks.filter(t => rolls(t) || kept(t));
   const preferred = opts?.clipIds?.length ? new Set(opts.clipIds) : undefined;
 
   for (const track of candidateTracks) {
@@ -412,6 +454,7 @@ function findRollMatch(head: Timeline, range: TimeRange, fps: number, opts?: Adj
     }
     if (endIdx < 0 || !mid.length) continue;
     if (preferred && !mid.some(c => preferred.has(c.id))) continue;
+    if (!rolls(track) && !mid.some(c => changedFootage(track, c))) continue;
     const first = mid[0]!;
     const last = mid.at(-1)!;
     if (!canRollKeyframes(first) || !canRollKeyframes(last)) continue;
@@ -470,6 +513,7 @@ function hasAnyMovement(bounds: EditAdjustBounds, range: TimeRange, fps: number)
 function resolveEditTarget(head: Timeline, range: TimeRange, fps: number, media?: readonly MediaAsset[], opts?: AdjustEditOptions) {
   if (!(range.end > range.start + 0.5 / fps)) return undefined;
   if (opts?.kind && DISALLOWED_KINDS.has(opts.kind)) return undefined;
+  const guard = opts?.history && opts.kind !== "split" ? footageGuard(head, opts.history, fps, media, opts.kind) : undefined;
   if (opts?.kind === "split") {
     const split = findSplitMatch(head, range, fps, media);
     return split && hasAnyMovement(split.bounds, range, fps) ? { kind: "split" as const, match: split } : undefined;
@@ -482,19 +526,19 @@ function resolveEditTarget(head: Timeline, range: TimeRange, fps: number, media?
     const near = 1.5 / fps;
     const quiet = head.tracks.flatMap(t => t.kind === "audio" ? t.clips : []).filter(c => c.kind === "media" && c.volumeKeyframes?.some(k => k.db <= -3)
       && c.timelineIn < range.end - near && clipEnd(c) > range.start + near && (!opts.clipIds?.length || opts.clipIds.includes(c.id)));
-    const bed = quiet.length ? findOverlayMatch(head, range, fps, media, { ...opts, clipIds: quiet.map(c => c.id) }) : undefined;
+    const bed = quiet.length ? findOverlayMatch(head, range, fps, media, { ...opts, clipIds: quiet.map(c => c.id) }, guard) : undefined;
     return bed && quiet.every(c => bed.items.some(item => item.clips.includes(c))) && hasAnyMovement(bed.bounds, range, fps)
       ? { kind: "overlay" as const, match: bed } : undefined;
   }
   // A voice or audio edit split out of continuous sound on an audio track rolls into its neighbours, as on the main
   // video; an overlay match there would always win (a lone clip can always move) and leave a gap instead.
   if (opts?.kind === "audio" || opts?.kind === "voice") {
-    const audioRoll = findRollMatch(head, range, fps, opts);
+    const audioRoll = findRollMatch(head, range, fps, opts, guard);
     if (audioRoll?.track.kind === "audio" && hasAnyMovement(audioRoll.bounds, range, fps)) return { kind: "roll" as const, match: audioRoll };
   }
-  const overlay = findOverlayMatch(head, range, fps, media, opts);
+  const overlay = findOverlayMatch(head, range, fps, media, opts, guard);
   if (overlay && hasAnyMovement(overlay.bounds, range, fps)) return { kind: "overlay" as const, match: overlay };
-  const roll = findRollMatch(head, range, fps, opts);
+  const roll = findRollMatch(head, range, fps, opts, guard);
   if (roll && hasAnyMovement(roll.bounds, range, fps)) return { kind: "roll" as const, match: roll };
   if (!opts?.kind) {
     const dip = findDipMatch(head, range, fps, opts?.clipIds);

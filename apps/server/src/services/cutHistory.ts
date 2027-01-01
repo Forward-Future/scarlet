@@ -1,5 +1,5 @@
 import { changeEdits, cutTook, collapsedSweep, editPlacedClips, playsSame, unlistedTodoMarkers, unlistedTodos, type EditRef, type User } from "@scarlet/shared";
-import { adjustCut, adjustEdit, applyOps, clipEnd, cutAdjustBounds, diffTimelines, editAdjustmentClipIds, followLooks, frameAligned, HistoryConflict, historyLineage, laidByUndone, mainFootage, makeTimeMap, mergeSave, newId, OpError, planRevert, playedAtJoin, playsAsBefore, putBackCut, putBackLooks, putBackMarkers, putBackSplit, removedJoins, sameClock, sameContent, sameLook, sourceAt, subtractRanges, timelineDuration, undoneSince, unplayedRanges, withoutUndone, type Change, type Clip, type CutNeighbours, type Project, type TimeRange, type Timeline } from "@scarlet/timeline";
+import { adjustCut, adjustEdit, applyOps, clipEnd, cutAdjustBounds, diffTimelines, editAdjustmentOptions, followLooks, frameAligned, HistoryConflict, historyLineage, laidByUndone, mainFootage, makeTimeMap, mergeSave, newId, OpError, planRevert, playedAtJoin, playsAsBefore, putBackCut, putBackLooks, putBackMarkers, putBackSplit, removedJoins, sameClock, sameContent, sameLook, sourceAt, subtractRanges, timelineDuration, undoneSince, unplayedRanges, withoutUndone, type Change, type Clip, type CutNeighbours, type Project, type TimeRange, type Timeline } from "@scarlet/timeline";
 import type { Ctx } from "../context.js";
 import { now } from "../db.js";
 import { conflict, notFound } from "../errors.js";
@@ -1130,8 +1130,11 @@ export function adjustAppliedEdit(ctx: Ctx, user: User, projectId: string, threa
     const media = ctx.repos.projects.get(projectId)?.media;
     const prior = ctx.repos.changes.get(edit.changeId);
     const priorNamed = prior?.timelineEdits?.[edit.spot];
-    const clipIds = editAdjustmentClipIds(prior);
-    const result = adjustEdit(timeline, edit.range, target, rate, media, { kind: edit.kind, clipIds });
+    const savedAs = (id: string) => {
+      const change = id === edit.changeId ? prior : ctx.repos.changes.get(id);
+      return change?.projectId === projectId ? change : undefined;
+    };
+    const result = adjustEdit(timeline, edit.range, target, rate, media, editAdjustmentOptions(edit, savedAs, sharedVersions(ctx.repos.versions, projectId)));
     if (!result) throw unclear();
 
     const author = actorFor(user);

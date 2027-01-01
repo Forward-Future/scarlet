@@ -44,7 +44,7 @@ import type {
   VersionSummary,
 } from "@scarlet/shared";
 import type { AudioTrackSelection, Change, MediaAsset, Note, Project, Timeline, TimelineDiff, TimeRange, Transcript } from "@scarlet/timeline";
-import { adjustCut, adjustEdit, applyOps, aspectSize, diffTimelines, frameAligned, newId, putBackCut, timelineDuration, createProject } from "@scarlet/timeline";
+import { adjustCut, adjustEdit, applyOps, editAdjustmentOptions, aspectSize, diffTimelines, frameAligned, newId, putBackCut, timelineDuration, createProject } from "@scarlet/timeline";
 import type { ApproveResponse, FilesOnTheWay, HandoffResponse, StagedCutRevision, TrashedProject } from "@scarlet/shared";
 import type { ScarletApi } from "../api";
 import { isMacPlatform } from "../shortcutLabels";
@@ -476,11 +476,6 @@ export class MockClient implements ScarletApi {
     if (!head) throw notFound("Timeline");
     const fps = project.settings.fps;
     const prior = this.store.db.changes.find(c => c.id === body.edit.changeId);
-    const clipIds = prior?.ops?.flatMap(op => {
-      if (op.op === "addClip" && op.clip && typeof op.clip === "object" && typeof (op.clip as { id?: unknown }).id === "string") return [(op.clip as { id: string }).id];
-      if (op.op === "updateClip" && typeof op.clipId === "string") return [op.clipId];
-      return [];
-    });
     const half = 0.5 / fps;
     const aligned = frameAligned(body.nextRange, fps);
     const target = body.nextRange.end - body.nextRange.start <= half
@@ -489,10 +484,8 @@ export class MockClient implements ScarletApi {
         start: Math.abs(body.nextRange.start - body.edit.range.start) >= half ? aligned.start : body.edit.range.start,
         end: Math.abs(body.nextRange.end - body.edit.range.end) >= half ? aligned.end : body.edit.range.end,
       };
-    const result = adjustEdit(head, body.edit.range, target, fps, this.store.db.media[projectId] ?? project.media, {
-      kind: body.edit.kind,
-      ...(clipIds?.length && { clipIds }),
-    });
+    const result = adjustEdit(head, body.edit.range, target, fps, this.store.db.media[projectId] ?? project.media, editAdjustmentOptions(
+      body.edit, id => this.store.db.changes.find(c => c.id === id), version => this.store.db.timelines[version]));
     if (!result) throw new ScarletApiError(409, "needs_scarlet", "This edit can’t be adjusted directly. Use Revise instead.");
     const version = newId("ver");
     const createdAt = now();

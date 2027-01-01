@@ -34,6 +34,7 @@ export * from "./putBack.js";
 export * from "./cutEditOps.js";
 export * from "./reviewCopy.js";
 export * from "./adjustEdit.js";
+export * from "./adjustEditHistory.js";
 export * from "./volume.js";
 
 export * from "./history.js";
