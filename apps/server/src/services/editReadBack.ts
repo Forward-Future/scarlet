@@ -209,12 +209,18 @@ export async function readBackJoins(ctx: Ctx, project: Project, joins: ReadonlyA
   const mediaOf = (id: string) => project.media.find(m => m.id === id);
   const label = provider.modelLabel ?? provider.localModel ?? provider.name;
   const configuredLang = ctx.settings().transcription.language;
-  const languageOf = (media: MediaAsset) => {
+  const readLanguage = (media: MediaAsset) => {
     const lang = transcriptLanguage(ctx, project.id, media) || (configuredLang === "auto" ? undefined : configuredLang);
     if (!lang || lang === "auto") return undefined;
     // Transcripts from ElevenLabs were saved with three letters (“deu”), which Whisper refuses.
     const code = lang.length === 3 ? canonicalTranscriptionLanguage(lang) : lang;
     return WHISPER_CODES[code] ?? code;
+  };
+  // Finding it reads through the whole transcript, and hundreds of joins share a few recordings.
+  const languages = new Map<string, string | undefined>();
+  const languageOf = (media: MediaAsset) => {
+    if (!languages.has(media.id)) languages.set(media.id, readLanguage(media));
+    return languages.get(media.id);
   };
   const stamp = (m: MediaAsset) => m.hash ?? m.path;
   const windows: Window[] = [];

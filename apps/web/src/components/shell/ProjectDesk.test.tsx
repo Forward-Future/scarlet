@@ -49,11 +49,15 @@ const initialPlayer = usePlayerStore.getState();
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 
+const desks = new Set<unknown>();
+let shownDesk: unknown;
 function Rail() {
   const current = useProjectStore(s => s.current!);
   const { search } = useLocation();
   const desk = useContext(ProjectDeskContext);
   const expand = desk?.expandGrid;
+  desks.add(desk);
+  shownDesk = desk;
   useLayoutEffect(() => useUiStore.getState().openDraft(current.id), [current.id]);
   return <>
     {desk?.singleProjectMenu}
@@ -626,6 +630,22 @@ it("can add another preview from a single project in Grid and expand back to bot
   await click(monitors()[1]?.querySelector('[aria-label^="Expand "]'));
   expect(tabs()).toHaveLength(2);
   expect(tabs()[1]?.getAttribute("aria-selected")).toBe("true");
+});
+
+it.each([1, 2])("hands the editor the same desk while only a tab's status changes (%i open)", async count => {
+  await open(count);
+  desks.clear();
+  desks.add(shownDesk);
+  await click(byText("Update review"));
+  await act(async () => useProjectStore.setState(s => ({ list: s.list.map(p => ({ ...p })) })));
+  expect(desks.size).toBe(1);
+  if (count === 1) expectNoTabRow();
+  else {
+    expect(tabs()[0]?.querySelector(".project-tab-review")?.textContent).toBe("12");
+    await click(byText("Grid"));
+    await click(byText("Review"));
+    expect(loadTabs()).toMatchObject({ grid: false, fromGrid: true });
+  }
 });
 
 it("shows the live rail count in the active tab and monitor while another edit is running", async () => {

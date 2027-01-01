@@ -264,8 +264,21 @@ export function buildLoudnessPlan(timeline: Timeline | null | undefined, media: 
 
   const tasks: LoudnessTask[] = [];
   const cacheKeyByTarget = new Map<string, string>();
-  const refOf = (effect: LevelEffect) => effect.kind === "loudnorm" && effect.targetKey
-    ? cacheKeyByTarget.get(effect.targetKey) ?? stripTarget(effect) : effect;
+  // A track's key is named by every clip under the mix's, so each key holds the ones it builds on once.
+  let builtOn: string[] = [];
+  const refOf = (effect: LevelEffect) => {
+    if (effect.kind !== "loudnorm" || !effect.targetKey) return effect;
+    const known = cacheKeyByTarget.get(effect.targetKey);
+    if (known === undefined) return stripTarget(effect);
+    let at = builtOn.indexOf(known);
+    if (at < 0) at = builtOn.push(known) - 1;
+    return at;
+  };
+  const keyOf = (parts: unknown[]) => {
+    const key = JSON.stringify(builtOn.length ? [...parts, builtOn] : parts);
+    builtOn = [];
+    return key;
+  };
 
   for (const clipGroup of wantedClipGroups) {
     const entries = clipGroups.get(clipGroup)!;
@@ -278,7 +291,7 @@ export function buildLoudnessPlan(timeline: Timeline | null | undefined, media: 
           ...clipTiming(clip), gain: 1, fadeIn: 0, fadeOut: 0,
           ...(pre.length && { effects: [...pre] }), ingesting: asset.status === "ingesting",
         }));
-        const cacheKey = JSON.stringify(["c", entries.map(({ asset }, i) => cacheSpan(spans[i]!, asset.hash, false)), pre.map(refOf)]);
+        const cacheKey = keyOf(["c", entries.map(({ asset }, i) => cacheSpan(spans[i]!, asset.hash, false)), pre.map(refOf)]);
         cacheKeyByTarget.set(effect.targetKey, cacheKey);
         tasks.push({ targetKey: effect.targetKey, cacheKey, kind: "clip", spans });
       }
@@ -304,7 +317,7 @@ export function buildLoudnessPlan(timeline: Timeline | null | undefined, media: 
           cacheSpan(spans[i]!, asset.hash, false),
           clip.effects.length ? spans[i]!.effects?.map(refOf) : null,
         ]);
-        const cacheKey = JSON.stringify(["t", refs, pre.map(refOf)]);
+        const cacheKey = keyOf(["t", refs, pre.map(refOf)]);
         cacheKeyByTarget.set(effect.targetKey, cacheKey);
         tasks.push({ targetKey: effect.targetKey, cacheKey, kind: "track", spans });
       }
@@ -324,9 +337,11 @@ export function buildLoudnessPlan(timeline: Timeline | null | undefined, media: 
       cacheSpan(spans[i]!, asset.hash, true),
       spans[i]!.effects?.map(refOf) ?? null,
     ]);
+    const shared = builtOn;
     for (const effect of masterParsed) {
       if (isUnmeasuredLoudnorm(effect) && effect.targetKey) {
-        const cacheKey = JSON.stringify(["m", refs, pre.map(refOf)]);
+        builtOn = [...shared];
+        const cacheKey = keyOf(["m", refs, pre.map(refOf)]);
         cacheKeyByTarget.set(effect.targetKey, cacheKey);
         tasks.push({ targetKey: effect.targetKey, cacheKey, kind: "master", spans, ...(pre.length && { preEffects: [...pre] }) });
       }

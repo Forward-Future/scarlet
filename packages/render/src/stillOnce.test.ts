@@ -40,7 +40,8 @@ async function nowAndBefore(fps: number, clips: MediaClip[], range: { start: num
   const graph = await buildFilterGraph(project, timeline, range, { mediaRoot: dir, pictureOnly: true, singleFrame });
   const repeat = repeatAt(fps);
   try {
-    const frames = async () => (await runCapture(resolveFfmpeg(), ["-v", "error", ...graph.args, "-pix_fmt", "rgba", "-f", "rawvideo", "-"])).stdout;
+    // With several threads even two runs of one shadow can differ by a level.
+    const frames = async () => (await runCapture(resolveFfmpeg(), ["-v", "error", "-filter_complex_threads", "1", ...graph.args, "-pix_fmt", "rgba", "-f", "rawvideo", "-"])).stdout;
     const now = await frames();
     const script = graph.args[graph.args.findIndex(arg => /filter_complex/.test(arg)) + 1]!;
     expect(graph.args).not.toContain("-loop");
@@ -56,7 +57,7 @@ async function nowAndBefore(fps: number, clips: MediaClip[], range: { start: num
       args.splice(t, 0, "-loop", "1", "-framerate", fnum(fps));
       i += 4;
     }
-    const old = (await runCapture(resolveFfmpeg(), ["-v", "error", ...args, "-pix_fmt", "rgba", "-f", "rawvideo", "-"])).stdout;
+    const old = (await runCapture(resolveFfmpeg(), ["-v", "error", "-filter_complex_threads", "1", ...args, "-pix_fmt", "rgba", "-f", "rawvideo", "-"])).stdout;
     return { graph: graph.graph, now, before: old, frames: now.length / (320 * 180 * 4) };
   } finally { await graph.cleanup(); }
 }
@@ -103,16 +104,52 @@ it("filters a stationary photo once and keeps its fades on the clip clock", asyn
   expect(result.now.equals(result.before)).toBe(true);
 });
 
-it("keeps a still's changing effects and drop shadow on every frame, reading the file once", async () => {
+it.each([
+  { scale: 0.6, shadow: true },
+  { scale: 0.55, x: 0.1, shadow: { blur: 30, opacity: 0.7 }, borderWidth: 10, borderColor: "#F2EFEA", cornerRadius: 0.05 },
+  { scale: 0.7, shadow: { color: "#334455", offsetX: -8 }, cornerRadius: 0.1, cropLeft: 0.1 },
+])("draws an opaque photo's shadow once, as it was drawn on every frame: %o", async transform => {
+  const photo = makeMediaClip("photo", 0, 1.5, 0.37, { id: "shadow", videoFadeIn: 0.3, videoFadeOut: 0.4, transform });
+  for (const range of [{ start: 0, end: 2 }, { start: 0.8, end: 1.9 }]) {
+    const result = await nowAndBefore(30000 / 1001, [photo], range);
+    expect(result.graph).toMatch(/gblur=.*loop=loop=-1/s);
+    expect(result.now.equals(result.before)).toBe(true);
+  }
+});
+
+it("poses a keyframed still once in a section where it holds still, and on every frame where it moves", async () => {
+  for (const [id, transform] of [["photo", { shadow: true, cornerRadius: 0.1 }], ["logo", { rotation: 5 }]] as const) {
+    const { project, timeline } = edit(30, [makeMediaClip(id, 0, 3, 0.37, { transform, videoFadeOut: 1.5, keyframes: [
+      { time: 0, transform: { x: 0.3, scale: 0.5 }, ease: [0.3, 0, 0.2, 1] }, { time: 0.6, transform: { x: 0.1, scale: 0.7 }, ease: "linear" },
+    ] })]);
+    const build = (start: number) => buildFilterGraph(project, timeline, { start, end: start + 0.6 }, { mediaRoot: dir, pictureOnly: true });
+    const moving = await build(0.5), held = await build(1.8);
+    try {
+      expect(moving.graph).toMatch(/loop=loop=-1.*perspective=/s);
+      expect(held.graph).toMatch(/perspective=.*loop=loop=-1/s);
+      const frames = async () => (await runCapture(resolveFfmpeg(), ["-v", "error", "-filter_complex_threads", "1", ...held.args, "-pix_fmt", "rgba", "-f", "rawvideo", "-"])).stdout;
+      const once = await frames();
+      const each = held.graph.replace(/(perspective=.*?,format=yuva420p),(loop=loop=-1:size=1:start=0,settb=AVTB,setpts=[^,]+,fps=[^,]+,trim=[^,]+,setpts=[^,]+)/, "$2,$1");
+      expect(each).toMatch(/loop=loop=-1.*perspective=/s);
+      await fs.writeFile(held.scriptPath, each);
+      expect(once.length).toBeGreaterThan(0);
+      expect(once.equals(await frames())).toBe(true);
+    } finally { await moving.cleanup(); await held.cleanup(); }
+  }
+});
+
+it("keeps a still's changing effects and a see-through picture's drop shadow on every frame, reading the file once", async () => {
   const grain = makeMediaClip("photo", 0, 1, 0, { id: "grain", effects: [{ id: "e", type: "grain", params: { amount: 0.3 } }] });
   const result = await nowAndBefore(30, [grain], { start: 0, end: 1 });
   // Grain moves every frame, so the picture is repeated before it. Only the way into the video's colours comes first.
   expect(result.graph).toMatch(/\[0:v\]scale=[^;]*?,loop=loop=-1.*noise=/);
   expect(result.now.equals(result.before)).toBe(true);
-  // A shadow is drawn on each frame as it was. (On a layer with see-through edges FFmpeg's shadow isn't the same twice.)
-  const { project, timeline } = edit(30, [makeMediaClip("photo", 0, 1, 0, { id: "shadow", transform: { scale: 0.6, shadow: true } })]);
-  const graph = await buildFilterGraph(project, timeline, { start: 0, end: 1 }, { mediaRoot: dir, pictureOnly: true });
-  try { expect(graph.graph).toMatch(/\[0:v\]scale=[^;]*?,loop=loop=-1.*gblur/); } finally { await graph.cleanup(); }
+  // On a layer with see-through edges FFmpeg's shadow isn't the same twice, so it is drawn on each frame as it was.
+  for (const [id, rotation] of [["logo", 0], ["photo", 8]] as const) {
+    const { project, timeline } = edit(30, [makeMediaClip(id, 0, 1, 0, { id: "shadow", transform: { scale: 0.6, rotation, shadow: true } })]);
+    const graph = await buildFilterGraph(project, timeline, { start: 0, end: 1 }, { mediaRoot: dir, pictureOnly: true });
+    try { expect(graph.graph).toMatch(/\[0:v\]scale=[^;]*?,loop=loop=-1.*gblur/); } finally { await graph.cleanup(); }
+  }
 });
 
 it("decodes a moving transparent graphic once inside a recorded static hold, matching full-frame decode pixel for pixel", async () => {

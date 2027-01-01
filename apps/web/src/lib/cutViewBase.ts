@@ -1,7 +1,7 @@
 import type { ThreadEdit } from "@scarlet/shared";
-import { makeTimeMap, type Timeline, type TimeRange } from "@scarlet/timeline";
+import { type Timeline, type TimeRange } from "@scarlet/timeline";
 import { verifiedJoinClock } from "./joinClock";
-import { removedSince } from "./removedSince";
+import { removedSince, timeMapBack } from "./removedSince";
 
 /**
  * An applied cut plays on the version before its own batch. A cut an earlier batch made near it is already out of that
@@ -34,7 +34,7 @@ export function cutViewBase(edit: ThreadEdit, edits: readonly ThreadEdit[], made
 export function rebaseCut(own: Timeline, base: Timeline, cut: TimeRange, fps: number): TimeRange | undefined {
   const removals = removedSince(base, own, fps).map(r => r.removed);
   if (!removals.length) return;
-  const toBase = makeTimeMap(own, base, fps);
+  const toBase = timeMapBack(base, own, fps);
   const start = toBase(cut.start, "right"), end = toBase(cut.end, "left");
   if (start === null || end === null || Math.abs(end - start - (cut.end - cut.start)) > 1 / fps) return;
   const near = removals.filter(r => r.end > start - 30 && r.start < end + 30).flatMap(r => [r.start - 1 / fps, r.end + 1 / fps]);

@@ -14,6 +14,17 @@ const base = {
 } as unknown as Timeline;
 
 describe("removedSince", () => {
+  it("answers each asker for itself, and anew for another version", () => {
+    const now = applyOps(base, [{ op: "rippleDelete", start: 10, end: 12 }]);
+    const later = applyOps(base, [{ op: "rippleDelete", start: 30, end: 33 }]);
+    const first = removedSince(base, now, 30);
+    first[0]!.removed.end = 99;
+    first.pop();
+    expect(removedSince(base, now, 30)).toEqual([{ removed: { start: 10, end: 12 }, at: 10 }]);
+    expect(removedSince(base, later, 30)).toEqual([{ removed: { start: 30, end: 33 }, at: 30 }]);
+    expect(removedSince(base, now, 30)).toEqual([{ removed: { start: 10, end: 12 }, at: 10 }]);
+  });
+
   it("finds every passage a later version jumps over, in the earlier clock, with its join", () => {
     const now = applyOps(base, [
       { op: "rippleDelete", start: 40, end: 45 },

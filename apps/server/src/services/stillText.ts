@@ -24,6 +24,7 @@ const WIDE = 1920, TALL = 1280;
 /** A tall page is read a piece at a time. Each piece shows again more than a line of the one above, so no line is only ever seen cut. */
 const PIECE = 1088, AGAIN = 160;
 const KEPT = 40;
+const DECODED_TOGETHER = 4;
 
 const even = (n: number) => Math.max(2, Math.round(n / 2) * 2);
 
@@ -98,11 +99,16 @@ export async function framesText(ctx: Ctx, frames: readonly Buffer[], { width, h
   try {
     const out = await open(rgb, "wx", 0o600);
     try {
-      for (const frame of frames) {
-        const { stdout } = await runCapture(resolveFfmpeg(), ["-hide_banner", "-nostdin", "-v", "error", "-f", "image2pipe", "-c:v", "mjpeg", "-i", "pipe:0",
-          "-vf", `scale=${width}:${height}:flags=area,format=rgb24`, "-frames:v", "1", "-f", "rawvideo", "pipe:1"], { signal, stdin: frame });
-        if (stdout.length !== width * height * 3) throw new Error("A frame of the edit couldn't be read.");
-        await out.write(stdout);
+      const decode = (frame: Buffer) => runCapture(resolveFfmpeg(), ["-hide_banner", "-nostdin", "-v", "error", "-f", "image2pipe", "-c:v", "mjpeg", "-i", "pipe:0",
+        "-vf", `scale=${width}:${height}:flags=area,format=rgb24`, "-frames:v", "1", "-f", "rawvideo", "pipe:1"], { signal, stdin: frame });
+      // Starting FFmpeg is most of what one frame costs, so a few are decoded together and written in order.
+      for (let i = 0; i < frames.length; i += DECODED_TOGETHER) {
+        for (const read of await Promise.allSettled(frames.slice(i, i + DECODED_TOGETHER).map(decode))) {
+          if (read.status === "rejected") throw read.reason;
+          const { stdout } = read.value;
+          if (stdout.length !== width * height * 3) throw new Error("A frame of the edit couldn't be read.");
+          await out.write(stdout);
+        }
       }
     } finally { await out.close(); }
     const [finder, reader, letters] = await screenTextModels(ctx, signal);

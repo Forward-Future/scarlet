@@ -247,7 +247,8 @@ export function inspectionRoutes(ctx: Ctx) {
   });
 
   // A dialogue scan asks about every silence on a page, so the answers are numbers and stay small.
-  const activity = new AnalysisCache<PictureActivity>(() => 96, 1024 * 1024);
+  // As many at once as the picture lane decodes on this computer.
+  const activity = new AnalysisCache<PictureActivity>(() => 96, 1024 * 1024, pictureLane(ctx).slots);
   // Color comparisons revisit the same original frames across references, crops and candidate
   // looks. Coalesce pending reads too. The picture lane alone owns the per-machine concurrency limit.
   const colorFrames = new AnalysisCache<Buffer>(png => png.length, 24 * 1024 * 1024, Infinity);

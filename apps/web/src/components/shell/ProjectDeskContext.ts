@@ -13,3 +13,6 @@ export const ProjectDeskContext = createContext<{
   leavingForLibrary: () => void;
   reportStatus: (status: RailStatus) => void;
 } | null>(null);
+
+/** The menu `singleProjectMenu` stands for. It changes with every tab, so only the place it is drawn follows it. */
+export const ProjectMenuContext = createContext<ReactNode>(null);

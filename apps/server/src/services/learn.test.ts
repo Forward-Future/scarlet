@@ -80,6 +80,40 @@ describe("Learn reference frames", () => {
     return study.id;
   }
 
+  it("hears a video while its pictures are read, and is ready only once both are done", async () => {
+    const study = createLearnSession(ctx(), editor);
+    ctx().render = {
+      ...ctx().render,
+      probeMedia: async () => ({ kind: "video", duration: 40, hasAudio: true }),
+      extractFrame: async () => Buffer.from("frame"),
+    };
+    const heard = Promise.withResolvers<void>(), loudness = Promise.withResolvers<void>(), speech = Promise.withResolvers<void>();
+    vi.mocked(ffmpeg.run).mockImplementation(async (_bin, args, opts) => {
+      if (args.includes("ebur128=peak=true")) {
+        for (const line of ["Summary:", "I: -16.2 LUFS", "LRA: 5.0 LU", "Peak: -1.5 dBFS"]) opts?.onStderrLine?.(line);
+        loudness.resolve();
+      } else if (args.includes("0:s:0")) {
+        heard.resolve();
+        await speech.promise;
+        return Buffer.from("1\n00:00:01,000 --> 00:00:03,000\nHello there\n\n2\n00:00:05,000 --> 00:00:08,000\nAnd again\n");
+      } else if (args.some(arg => arg.includes("showinfo"))) {
+        // Finding the cuts ends only once the sound is being read too.
+        await Promise.all([heard.promise, loudness.promise]);
+        opts?.onStderrLine?.("n: 0 pts: 1 pts_time:12.5");
+      }
+      return Buffer.alloc(0);
+    });
+    await addLearnVideoFromStream(ctx(), study.id, "reference.mp4", Buffer.from("sample"));
+    await heard.promise;
+    expect(session(study.id).videos[0]!.status).toBe("preparing");
+    speech.resolve();
+    await waitForLearnPrep(ctx(), study.id);
+    expect(session(study.id).videos[0]).toMatchObject({ status: "ready", measurements: {
+      sceneCount: 1, integratedLufs: -16.2, loudnessRangeLu: 5, truePeakDbfs: -1.5,
+      speechGaps: { source: "captions", windows: [{ start: 3, end: 5 }] },
+    } });
+  });
+
   it("publishes just the chosen still once, independent of the source video, and refuses other frames", async () => {
     const id = await prepare(async time => Buffer.from(String(time)));
     await waitForLearnPrep(ctx(), id);

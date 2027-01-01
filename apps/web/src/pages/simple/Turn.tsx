@@ -202,8 +202,11 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
   };
   const continueWhenReady = useProjectStore(s => s.continueWhenReady);
   const handOffs = useProjectStore(s => s.current?.handOffs);
-  // The tokens each run reported.
-  const usage = useProjectStore(s => s.current?.taskUsage);
+  // The tokens each of this thread's runs reported. A working run reports every few seconds.
+  const usage = useProjectStore(useShallow(s => Object.fromEntries(thread.tasks.flatMap(t => {
+    const own = s.current?.taskUsage?.[t.id];
+    return own ? [[t.id, own] as const] : [];
+  }))));
   // The changes a request about one cut or edit can name, to tell which edit it is across its revisions (`requestTargetKey`).
   const threadChanges = useMemo(() => [...thread.changes, ...thread.flagged ?? []], [thread.changes, thread.flagged]);
   const threadHandOffs = useMemo(() => {

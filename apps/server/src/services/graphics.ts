@@ -1156,6 +1156,8 @@ async function collectGraphicChecks(
   taskId: string | undefined,
   signal: AbortSignal,
   plan = planGraphicChecks(ctx, project, o, dims),
+  /** Work that needs only the coverage starts while the text and pictures are still being read. */
+  measured?: (coverage: GraphicCoverage[]) => void,
 ) {
   const { timeline, checkAt, checkVersion, timingNotices, checkTimes } = plan;
   const { width, height } = project.settings;
@@ -1164,10 +1166,18 @@ async function collectGraphicChecks(
   // the edit behind it and for the caller, independent of the movie container's time base.
   const total = Math.max(1, Math.round(dims.duration * dims.fps));
   const graphicTimes = graphicSampleFrames(checkTimes, total, dims.fps).map(frame => frame / dims.fps);
-  const coverage = typeof artifact === "string"
-    ? (await measure(artifact, graphicTimes)).map((row, i) => ({ ...row, time: checkTimes[i]! }))
-    : await Promise.all(checkTimes.map(async (t, i) => (await measure(artifact[i]!, [t]))[0]!));
-  const reading = drawnText(ctx, project, artifact, graphicTimes, signal);
+  // Coverage, text and pictures each read the drawn graphic for themselves, so they are read together.
+  const measuring = (async (): Promise<GraphicCoverage[]> => {
+    const coverage = typeof artifact === "string"
+      ? (await measure(artifact, graphicTimes)).map((row, i) => ({ ...row, time: checkTimes[i]! }))
+      : await Promise.all(checkTimes.map(async (t, i) => (await measure(artifact[i]!, [t]))[0]!));
+    measured?.(coverage);
+    return coverage;
+  })();
+  const failed = new AbortController();
+  const beside = AbortSignal.any([signal, failed.signal]);
+  measuring.catch(error => failed.abort(error));
+  const reading = drawnText(ctx, project, artifact, graphicTimes, beside);
   let pictures: Array<{ jpeg?: string; backgroundJpeg?: string } | undefined> = [];
   if (o.pictures) {
     // Match renderTimelineFrame's longest side so the same camera area is visible in both pictures.
@@ -1202,34 +1212,94 @@ async function collectGraphicChecks(
       });
       if (!composite) return undefined;
       // Reuse the very frame we just composited, including the planned camera move.
-      const sample = coverage[i];
+      const sample = (await measuring)[i];
       const compare = sample?.box && sample.opaqueShare !== 1;
       return { jpeg: composite.toString("base64"), ...(compare && background && { backgroundJpeg: background.toString("base64") }) };
     };
     const missed: number[] = [];
     // All background samples share the same budget as timeline inspections, across requests. The graphic itself is drawn:
     // after a moment without memory it goes on without the picture, so it's added and the graphics in line get their turn.
-    pictures = await Promise.all(checkTimes.map((t, i) => lane.run(async active => {
+    const drawing = checkTimes.map((t, i) => lane.run(async active => {
       const picture = await drawPicture(t, i, active);
       // A missing picture is optional. Retry a check that paused for memory while its caller is still waiting.
-      if (!signal.aborted) active.throwIfAborted();
+      if (!beside.aborted) active.throwIfAborted();
       return picture;
-    }, { signal, composite: timeline ? project.settings : undefined, thumbnail: true }).catch((error: unknown) => {
+    }, { signal: beside, composite: timeline ? project.settings : undefined, thumbnail: true }).catch((error: unknown) => {
       if (!(error instanceof HttpError) || error.code !== "low_memory") throw error;
       checkPictureFailed("memory", t, error);
       missed.push(t);
       return undefined;
-    })));
+    }));
+    try {
+      pictures = await Promise.all(drawing);
+    } catch (error) {
+      // A graphic that couldn't be measured says so, as it did when that was read first.
+      await measuring.catch(async (cause: unknown) => {
+        await Promise.allSettled([reading, ...drawing]);
+        throw cause;
+      });
+      throw error;
+    }
     if (missed.length) {
       const times = missed.sort((a, b) => a - b).map(t => `+${t.toFixed(3)} s`).join(", ");
       timingNotices.push(`This computer is low on memory, so the check pictures at ${times} weren't drawn.`);
     }
   }
+  const coverage = await measuring.catch(async (error: unknown) => {
+    await reading;
+    throw error;
+  });
   const text = await reading, heights = text?.map(textTall) ?? [];
   const checks = coverage.map(({ time, box, opaqueBox, coveredPercent }, i) => ({
     time, box, ...(opaqueBox && { opaqueBox }), ...(coveredPercent && { coveredPercent }), ...(heights[i] && { textTall: heights[i] }), ...pictures[i],
   }));
   return { checkTimes, coverage, checkAt, checkVersion, checks, timingNotices, text };
+}
+
+/** Where a finished graphic sits once settled and how it comes and goes, from its checks and a few more frames. */
+async function settledGraphic(artifact: string, format: string, coverage: GraphicCoverage[], checkTimes: number[],
+  { duration, fps, holds, askedTimes, resolvedHtml, size }: { duration: number; fps: number; holds?: Still[]; askedTimes?: number[]; resolvedHtml: string; size: { width: number; height: number } },
+  signal: AbortSignal) {
+  // Measure whether the rendered graphic covers the full frame once settled, and whether either edge fades.
+  const lastFrame = lastGraphicFrame(duration, fps);
+  // Even a completely opaque asset can leave the camera visible beside it when fitted.
+  let fullFrame = coverage.some(c => (c.opaqueShare ?? 0) >= 0.85);
+  const sampled = [...coverage];
+  const findSample = (t: number) => sampled.find(c => Math.abs(c.time - t) <= 1e-3);
+  if (!fullFrame && format === "mov" && askedTimes?.length && !checkTimes.some(t => t >= duration * 0.2 && t <= duration * 0.8)) {
+    const mid = await graphicCoverage(artifact, [Math.min(duration / 2, lastFrame)], size, { signal }).catch(() => []);
+    sampled.push(...mid);
+    fullFrame = mid.some(c => (c.opaqueShare ?? 0) >= 0.85);
+  }
+  const exitSlot = extractGraphicSlots(resolvedHtml).find(s => s.name === "exitDuration");
+  const hasScriptExit = format !== "png" && typeof exitSlot?.sample === "number" && exitSlot.sample > 0;
+  let fadesIn = false, fadesOut = hasScriptExit;
+  if (format === "mov") {
+    const inset = Math.min(0.85, duration * 0.25);
+    const afterStart = Math.max(1 / fps, inset);
+    const beforeEnd = Math.min(lastFrame - 1 / fps, duration - inset);
+    const compareEdges = !fullFrame && duration > 2 / fps;
+    const needed = compareEdges ? [0, afterStart, beforeEnd, lastFrame] : [0, lastFrame];
+    const missingEnds = needed.filter((t, i, arr) => !findSample(t) && arr.findIndex(x => Math.abs(x - t) <= 1e-3) === i);
+    if (missingEnds.length) {
+      const ends = await graphicCoverage(artifact, missingEnds, size, { signal }).catch(() => []);
+      sampled.push(...ends);
+    }
+    const atStart = findSample(0), atEnd = findSample(lastFrame);
+    if (fullFrame) {
+      fadesIn = atStart !== undefined && (atStart.opaqueShare ?? 0) < 0.5;
+      fadesOut = fadesOut || (atEnd !== undefined && (atEnd.opaqueShare ?? 0) < 0.5);
+    } else {
+      fadesIn = overlayFadesAt(atStart, compareEdges ? findSample(afterStart) : undefined, sampled);
+      fadesOut = fadesOut || overlayFadesAt(atEnd, compareEdges ? findSample(beforeEnd) : undefined, sampled);
+    }
+  }
+
+  const more = fullFrame || format === "png" ? [] : stillMoments(holds, sampled.map(c => c.time));
+  if (more.length) sampled.push(...await graphicCoverage(artifact, more, size, { signal }).catch(() => []));
+  const box = fullFrame ? undefined : settledBox(sampled, holds);
+  const opaqueShares = sampled.flatMap(c => c.opaqueShare === undefined ? [] : [c.opaqueShare]);
+  return { fullFrame, box, opaqueShares, fadesIn, fadesOut };
 }
 
 interface PreparedProjectGraphic {
@@ -1412,6 +1482,9 @@ function executePreparedGraphic(
     await mkdir(work, { recursive: true, mode: 0o700 });
     let kept = false;
     let releaseDrawing: (() => void) | undefined;
+    const besideChecks = new AbortController();
+    const besideWork: Promise<unknown>[] = [];
+    const early = AbortSignal.any([signal, besideChecks.signal]);
     try {
       await mkdir(folder, { recursive: true, mode: 0o700 });
       if (based) await copyFiles(dirname(based.page), folder);
@@ -1523,8 +1596,22 @@ function executePreparedGraphic(
       const slicing: ReturnType<typeof slicedText> = drawn.missingFonts.length ? Promise.resolve({ notes: [] }) : slicedText(ctx, project, folder, parts.held(duration, fewFrames), marks, duration, fewFrames, signal);
       const identicalFrames = Boolean(drawn.identicalFrames && (design || drawn.hasAnimationHook) && drawn.frames > 1);
       const format = drawn.format ?? "mov";
-      const { checkTimes, coverage, checkAt, checkVersion, checks, timingNotices, text } =
-        await collectGraphicChecks(ctx, project, drawn.output, o, { fps, duration }, input.taskId, signal, samplePlan);
+      samplePlan ??= planGraphicChecks(ctx, project, o, { fps, duration });
+      const planned = samplePlan.checkTimes;
+      // What adding the graphic needs doesn't wait for its text or check pictures.
+      let settling: ReturnType<typeof settledGraphic> | undefined;
+      let movieReady: ReturnType<typeof prepareGraphicMovie> | undefined;
+      const adding = !input.previewOnly && drawn.format !== "checks" && !drawn.missingFonts.length ? drawn.output : undefined;
+      if (adding !== undefined && format === "mov") {
+        movieReady = prepareGraphicMovie(adding, work, early);
+        besideWork.push(movieReady.catch(() => undefined));
+      }
+      const { checkAt, checkVersion, checks, timingNotices, text } =
+        await collectGraphicChecks(ctx, project, drawn.output, o, { fps, duration }, input.taskId, signal, samplePlan, adding === undefined ? undefined : coverage => {
+          settling = settledGraphic(adding, format, coverage, planned,
+            { duration, fps, holds: drawn.holds, askedTimes: o.checkTimes, resolvedHtml, size: project.settings }, early);
+          besideWork.push(settling.catch(() => undefined));
+        });
       const sliced = await slicing;
       const readabilityWarnings = drawn.missingFonts.length ? [] : [
         ...pictureCheck.warnings(), ...noticed.values(), ...(text ? smallTextNotes(text, own, project.settings, o.shownAt) : []),
@@ -1556,48 +1643,10 @@ function executePreparedGraphic(
       }
 
       const artifact = drawn.output;
-      // Measure whether the rendered graphic covers the full frame once settled, and whether either edge fades.
-      const lastFrame = lastGraphicFrame(duration, fps);
-      // Even a completely opaque asset can leave the camera visible beside it when fitted.
-      let fullFrame = coverage.some(c => (c.opaqueShare ?? 0) >= 0.85);
-      const sampled = [...coverage];
-      const findSample = (t: number) => sampled.find(c => Math.abs(c.time - t) <= 1e-3);
-      if (!fullFrame && format === "mov" && o.checkTimes?.length && !checkTimes.some(t => t >= duration * 0.2 && t <= duration * 0.8)) {
-        const mid = await graphicCoverage(artifact, [Math.min(duration / 2, lastFrame)], project.settings, { signal }).catch(() => []);
-        sampled.push(...mid);
-        fullFrame = mid.some(c => (c.opaqueShare ?? 0) >= 0.85);
-      }
-      const exitSlot = extractGraphicSlots(resolvedHtml).find(s => s.name === "exitDuration");
-      const hasScriptExit = format !== "png" && typeof exitSlot?.sample === "number" && exitSlot.sample > 0;
-      let fadesIn = false, fadesOut = hasScriptExit;
-      if (format === "mov") {
-        const inset = Math.min(0.85, duration * 0.25);
-        const afterStart = Math.max(1 / fps, inset);
-        const beforeEnd = Math.min(lastFrame - 1 / fps, duration - inset);
-        const compareEdges = !fullFrame && duration > 2 / fps;
-        const needed = compareEdges ? [0, afterStart, beforeEnd, lastFrame] : [0, lastFrame];
-        const missingEnds = needed.filter((t, i, arr) => !findSample(t) && arr.findIndex(x => Math.abs(x - t) <= 1e-3) === i);
-        if (missingEnds.length) {
-          const ends = await graphicCoverage(artifact, missingEnds, project.settings, { signal }).catch(() => []);
-          sampled.push(...ends);
-        }
-        const atStart = findSample(0), atEnd = findSample(lastFrame);
-        if (fullFrame) {
-          fadesIn = atStart !== undefined && (atStart.opaqueShare ?? 0) < 0.5;
-          fadesOut = fadesOut || (atEnd !== undefined && (atEnd.opaqueShare ?? 0) < 0.5);
-        } else {
-          fadesIn = overlayFadesAt(atStart, compareEdges ? findSample(afterStart) : undefined, sampled);
-          fadesOut = fadesOut || overlayFadesAt(atEnd, compareEdges ? findSample(beforeEnd) : undefined, sampled);
-        }
-      }
-
-      const more = fullFrame || format === "png" ? [] : stillMoments(drawn.holds, sampled.map(c => c.time));
-      if (more.length) sampled.push(...await graphicCoverage(artifact, more, project.settings, { signal }).catch(() => []));
-      const box = fullFrame ? undefined : settledBox(sampled, drawn.holds);
-      const opaqueShares = sampled.flatMap(c => c.opaqueShare === undefined ? [] : [c.opaqueShare]);
+      const { fullFrame, box, opaqueShares, fadesIn, fadesOut } = await settling!;
       const source = relative(ctx.paths.project(project.id), page).split(sep).join("/");
       const mediaName = `${name}.${format}`;
-      const movie = format === "mov" ? await prepareGraphicMovie(artifact, work, signal) : undefined;
+      const movie = await movieReady;
       const hash = movie?.hash ?? await ctx.render.hashFile(artifact, undefined, signal);
       const media = await ingestMedia(ctx, project, { type: "upload", path: movie?.path ?? artifact, hash }, {
         name: mediaName, kind: "graphic", checkAttempt,
@@ -1640,6 +1689,11 @@ function executePreparedGraphic(
       if (isOutOfDiskError(error)) throw outOfDiskError("render this graphic");
       throw error;
     } finally {
+      // Nothing may still be reading or writing in `work` when it goes.
+      if (besideWork.length) {
+        besideChecks.abort();
+        await Promise.all(besideWork);
+      }
       releaseDrawing?.();
       if (!kept && !input.previewOnly) await removeTemporary(folder);
       await removeTemporary(work);
