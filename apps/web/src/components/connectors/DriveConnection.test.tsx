@@ -54,6 +54,7 @@ it("connects just the selected Photos account locally without a linked-computers
   await act(async () => root.render(<GooglePhotosConnection />));
   expect(el.textContent).toContain("Google Photos");
   expect(el.textContent).toContain("Not connected");
+  expect(el.textContent).toContain("Imported files can be shared with the models you choose.");
   expect(el.querySelector(".card > :first-child > .btn-primary")?.textContent).toBe("Connect Google Photos");
   await click("Connect Google Photos");
   expect(desktop.openUrl).toHaveBeenCalledWith(authUrl);
@@ -197,4 +198,10 @@ it("never reapplies an old selection and waits for the current picker even while
   await advance(1200);
   expect(el.textContent).toContain("cancelled");
   expect(ready).toHaveBeenCalledOnce();
+});
+
+it("says imported files can reach the editor’s models before connecting Google Photos in Media", async () => {
+  await act(async () => root.render(<GooglePhotosConnection onConnected={() => {}} />));
+  expect(el.textContent).toContain("Connect Google Photos");
+  expect(el.textContent).toContain("Imported files can be shared with the models you choose.");
 });

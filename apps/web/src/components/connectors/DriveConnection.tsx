@@ -129,7 +129,7 @@ function GoogleConnection({ photos, onConnected, chooseMore, link, disabled, onP
             : !status && <button type="button" className="btn-ghost" onClick={() => void act(() => connector().status())}>Retry</button>}
     </div>
     {photos && status?.configured && !status.connecting && <p className={`text-description text-muted${onConnected ? "" : " ml-9"}`}>
-      Scarlet can read only the files you choose. Imports are available for projects on this computer.
+      Scarlet can read only the files you choose. Imports are available for projects on this computer. Imported files can be shared with the models you choose.
     </p>}
     {!photos && status?.connected && !onConnected ? <div className="flex items-center justify-between gap-4 border-t border-line pt-4">
       <div><p className="text-[13px]">Allow imports from linked computers</p>
