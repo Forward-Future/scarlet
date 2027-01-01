@@ -652,8 +652,12 @@ impl HostRuntime {
         let tasks_root = self.paths.work_dir.join(TASKS_DIR);
         let pids = self.paths.work_dir.join("agent-pids");
         let claude_dir = self.claude_dir.clone();
+        // Before detection starts Codex on the user's sign-in, which may be waiting for a renewal a crash left behind.
+        let left = tasks_root.clone();
+        let _ = tokio::task::spawn_blocking(move || runner_codex::settle_sign_ins(&left)).await;
         let cleanup = tokio::task::spawn_blocking(move || {
             spawn::stop_orphans(&pids);
+            runner_codex::settle_sign_ins(&tasks_root);
             prune_task_dirs(&tasks_root, std::time::SystemTime::now(), claude_dir.as_deref());
         });
         let (detected, detection) = self.clone().detect_at_launch(env);

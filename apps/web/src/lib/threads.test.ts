@@ -508,6 +508,16 @@ describe("requestTarget", () => {
     expect(requestTarget(card, made, [waited, made], [], [stopped, card])).toEqual({ note: "Starts after the breath", changeId: "made", call: 2 });
   });
 
+  it("follows a later card revision past one taken back with Undo", () => {
+    const cutReasons = cuts([10, 12, "Repeat"]);
+    const waited = change("pass", "revising", { cutReasons });
+    const undone = change("undone", "rejected", { taskId: "t1", cutReasons, rejectReason: "Taken back with Undo." });
+    const made = change("made", "ready", { taskId: "t2", cutReasons });
+    const asked = revise("t0", { cutIndex: 0 });
+    expect(requestTarget(asked, undefined, [waited, undone, made], [], [revise("t1", { cutIndex: 0 }), revise("t2", { cutIndex: 0 })]))
+      .toEqual({ note: undefined, changeId: "made", call: 0 });
+  });
+
   it("follows a cut named in one part of a running pass into the pass that carried it on", () => {
     const part = change("part", "rejected", { replacedBy: "whole", cutReasons: cuts([40, 46, "Stumble"]) });
     const whole = change("whole", "approved", { cutReasons: cuts([10, 12, "Repeat"], [40, 46, "Stumble"]) });

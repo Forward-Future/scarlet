@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { Change } from "@scarlet/timeline";
 import type { Render } from "./api.js";
 import { Task } from "./tasks.js";
-import { beginRevision, restoredReviewState } from "./revisionState.js";
+import { cutInPass } from "./passCalls.js";
+import { beginRevision, restoredReviewState, TAKEN_BACK, takenBack } from "./revisionState.js";
 
 const change = (fields: Record<string, unknown> = {}): Change => Change.parse({ id: "chg", projectId: "p", fromVersion: "v0", toVersion: "v1", description: "Cuts",
   author: { type: "agent", name: "Scarlet" }, state: "ready", ...fields });
@@ -45,5 +46,32 @@ describe("restoredReviewState", () => {
     expect(restoredReviewState(change({ renders, error: "could not apply" }), "rendering", () => "done")).toBe("failed");
     // A change with no previews to wait for is ready.
     expect(restoredReviewState(change(), "rendering", () => undefined)).toBe("ready");
+  });
+});
+
+describe("takenBack", () => {
+  const undone = change({ id: "b", taskId: "rev", state: "rejected", rejectReason: TAKEN_BACK });
+  const find = (id: string) => id === "b" ? undone : undefined;
+
+  it("counts what Undo withdrew, and the same request's earlier save it replaced", () => {
+    expect(takenBack(undone, find)).toBe(true);
+    expect(takenBack(change({ id: "a", taskId: "rev", state: "rejected", replacedBy: "b" }), find)).toBe(true);
+  });
+
+  it("leaves a rejection, a waiting proposal and one another request replaced standing", () => {
+    expect(takenBack(change({ state: "rejected", rejectReason: "Not wanted" }), find)).toBe(false);
+    expect(takenBack(change({ rejectReason: TAKEN_BACK }), find)).toBe(false);
+    expect(takenBack(change({ id: "a", taskId: "other", state: "rejected", replacedBy: "b" }), find)).toBe(false);
+    expect(takenBack(change({ id: "a", state: "rejected", replacedBy: "b" }), find)).toBe(false);
+    const loop = change({ id: "a", taskId: "rev", state: "rejected", replacedBy: "a" });
+    expect(takenBack(loop, () => loop)).toBe(false);
+  });
+
+  it("follows a later revision past one that was taken back", () => {
+    const cutReasons = [{ start: 1, end: 2, reason: "Pause" }];
+    const first = { ...task("one"), context: { changeId: "chg", cutIndex: 0 } }, second = { ...task("two"), context: { changeId: "chg", cutIndex: 0 } };
+    const live = change({ id: "live", taskId: "two", cutReasons });
+    const changes = [change({ state: "revising", cutReasons }), { ...undone, taskId: "one", cutReasons }, live];
+    expect(cutInPass(live, { changeId: "chg", cutIndex: 0 }, changes, [first, second])).toBe(0);
   });
 });

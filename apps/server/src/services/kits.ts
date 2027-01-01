@@ -227,6 +227,8 @@ async function withKit<T>(path: string, use: (kit: Kit) => Promise<T>): Promise<
       // Its files are written by these names, and what reads the style later joins them into paths.
       if (style.assets.some(a => !/^[a-zA-Z0-9_-]+$/.test(a.id) || basename(a.name) !== a.name || /^\.|[\\/:]/.test(a.name) || !held.has(`assets/${a.id}/${a.name}`)) ||
         style.files.some(f => !/^(?:assets\/[a-zA-Z0-9_-]+|preview(?:\/linked)?)\/[^./\\:][^/\\:]*$/.test(f.name))) throw unreadable();
+      // A kit never carries a shot's still or the video it came from, so one that names either is read without them.
+      if (style.shots) style.shots = portableShots(style.shots);
     }
     return await use({ zip, root: list.slice(0, -"kit.json".length), manifest: parsed.data, digest: sha(text) });
   } finally {

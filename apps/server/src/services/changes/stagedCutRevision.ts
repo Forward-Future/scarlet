@@ -10,6 +10,7 @@ import { resolveTimeline } from "../timeline.js";
 import { CALL_WITH_EDITOR, capitalized, editorsCut, putAway, REVISED, saveChange } from "./common.js";
 import { prepareCutReview } from "./cutReview.js";
 import { cutCrossfade, storeRevisedCutPreview } from "./joinCrossfades.js";
+import { changeBranch } from "./lifecycle.js";
 import { persistProposal } from "./propose.js";
 import { activeStagedCut, revisedPass, selectedStagedCut } from "./stagedCutLineage.js";
 
@@ -94,6 +95,8 @@ export function reviseStagedCut(ctx: Ctx, user: User, named: Change, namedIndex:
     if (change.intent !== "suggestion" || !change.ops?.length || (change.state !== "ready" && change.state !== "revising"))
       throw conflict("invalid_state", "Only a pending dialogue pass has staged cuts to revise.");
     if (task && FINISHED_TASK.has(task.state)) throw conflict("task_finished", "This task has already finished.");
+    // The replacement belongs to the mix of whoever made it, so another mix's pass would move there with all its cuts.
+    changeBranch(ctx, change, task ? task.context.branch ?? "main" : project.branch);
     const review = change === named ? namedReview : prepareCutReview(ctx, change).review;
     if (!review || review.firstCut) throw badRequest("cuts_unsupported", "This edit has no individual cuts.");
     if (change !== named && !target.carried && namedReview?.cuts.length !== review.cuts.length)
@@ -210,9 +213,12 @@ export function reviseStagedCut(ctx: Ctx, user: User, named: Change, namedIndex:
     const latest = ctx.repos.changes.get(change.id) ?? change;
     if (latest.state === "ready") {
       putAway(ctx, latest, REVISED, revised.id);
-    } else if (latest.state === "revising" && !selected && taskId && latest.revisionFrom?.taskId === taskId) {
+    } else if (latest.state === "revising" && (!selected || task?.kind !== "revise" || task.context.changeId !== latest.id)) {
       // A pass-wide revision can move several slots. Keep its review state and let the
       // next move find this successor with the preceding move and the editor’s calls.
+      // An edge the editor drags, or another request's move, while this pass's revision runs is linked the same way:
+      // unlinked, that revision built on the pass as it was and lost the move and the calls made after it. The pass
+      // stays marked as revising, so the run can still inspect the cut it was given.
       saveChange(ctx, { ...latest, replacedBy: revised.id });
     }
     const cutChoices = (latest.cutChoices ?? []).filter(c => c.index !== index);

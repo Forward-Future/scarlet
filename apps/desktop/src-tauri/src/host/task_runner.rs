@@ -54,6 +54,7 @@ fn remove_cli_sessions(task_id: &str, dir: &Path, real: Option<&Path>, claude_di
     }
     let codex_home = runner_codex::codex_home_dir(dir);
     if std::fs::symlink_metadata(&codex_home).is_ok_and(|m| m.is_dir()) {
+        runner_codex::settle_sign_in(&codex_home);
         if let Err(e) = std::fs::remove_dir_all(&codex_home) {
             log::warn!("task {task_id}: could not remove its Codex home: {e}");
         }

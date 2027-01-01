@@ -703,14 +703,15 @@ fn links_codex_auth_files_into_an_isolated_home_and_replaces_stale_links() {
     let auth = user_home.join("auth.json");
     std::fs::write(&auth, r#"{"token":"first"}"#).unwrap();
 
-    link_codex_auth_file(&auth, &run_home.join("auth.json"), false, false).unwrap();
-    link_codex_auth_file(&user_home.join("auth.lock"), &run_home.join("auth.lock"), true, false).unwrap();
+    let held = share_codex_auth(&user_home, run_home.clone(), false).unwrap();
     assert_eq!(std::fs::read_to_string(run_home.join("auth.json")).unwrap(), r#"{"token":"first"}"#);
 
-    // Updating the user's auth file is immediately visible in the run's isolated home, and re-linking replaces cleanly.
+    // Updating the user's auth file is immediately visible through a link, and re-linking replaces cleanly.
     std::fs::write(&auth, r#"{"token":"refreshed"}"#).unwrap();
-    assert_eq!(std::fs::read_to_string(run_home.join("auth.json")).unwrap(), r#"{"token":"refreshed"}"#);
-    link_codex_auth_file(&auth, &run_home.join("auth.json"), false, true).unwrap();
+    if held._copy.is_none() {
+        assert_eq!(std::fs::read_to_string(run_home.join("auth.json")).unwrap(), r#"{"token":"refreshed"}"#);
+    }
+    drop(held);
+    let _held = share_codex_auth(&user_home, run_home.clone(), true).unwrap();
     assert_eq!(std::fs::read_to_string(run_home.join("auth.json")).unwrap(), r#"{"token":"refreshed"}"#);
 }
-

@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { useProjectStore } from "../stores/project";
 import { mergeSinceLoad } from "../stores/projectHelpers";
-import { ScarletApiError, type EditRef, type Task } from "@scarlet/shared";
+import { ScarletApiError, TAKEN_BACK, type EditRef, type Task } from "@scarlet/shared";
 import type { Change, TimeRange } from "@scarlet/timeline";
 import { appLog, errorName } from "./appLog";
 import { api, errorMessage } from "./client";
@@ -364,7 +364,7 @@ export async function undoLast(projectId: string, project: { changes: readonly C
       const made = project.changes.find(c => c.id === step.changeId);
       if (made?.state === "approved") throw new Error("its pass has been applied since.");
       if (made && (made.state === "ready" || made.state === "revising" || made.state === "failed")) {
-        await api.rejectChange(made.id, "Taken back with Undo.");
+        await api.rejectChange(made.id, TAKEN_BACK);
       }
       const prior = project.changes.find(c => c.id === step.replacedId);
       if (prior?.state === "rejected") await api.reopenChange(prior.id);
@@ -512,10 +512,11 @@ async function undoRevision(step: Extract<UndoStep, { kind: "revision" }>, proje
         throw error;
       }
     }
-    else if (change.state === "ready" || change.state === "revising" || change.state === "failed") await api.rejectChange(change.id, "Taken back with Undo.");
+    else if (change.state === "ready" || change.state === "revising" || change.state === "failed") await api.rejectChange(change.id, TAKEN_BACK);
   }
   // The version of a pass or suggestion that a landed revision replaced waits for the editor again. It may be a later
-  // version than the one the revision was sent about, when another revision landed ahead of it.
+  // version than the one the revision was sent about, when another revision landed ahead of it. One a revision sent
+  // from its card left marked as revising is put back by the engine as the new version is taken back.
   const replaced = replacedPass();
   if (replaced) await api.reopenChange(replaced.id);
 }

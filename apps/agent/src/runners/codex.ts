@@ -11,7 +11,7 @@
 import { copyFile, link, lstat, mkdir, open, readFile, realpath, rm, stat, symlink } from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { hasApiKey, stripVars } from "../detect.js";
 import { privateDirectory, writePrivateFile } from "../private-files.js";
 import { DEFAULT_STALL_MS, refreshPromptWithoutShell, workspaceEnv, type CodexFallbackReason, type RunAgentOptions, type RunAgentResult } from "./types.js";
@@ -19,6 +19,7 @@ import { errMsg, resolveCli, runnerLog, spawnLines } from "./spawn.js";
 import { clip } from "../logText.js";
 import { codexResult, newCodexState, parseCodexLine } from "./codexParse.js";
 import { isMxcUnavailable, runCodexServer } from "./codexAppServer.js";
+import { codexLinks, copyCodexSignIn, releaseCodexSignIn, settleCodexSignIn, settleCodexSignIns } from "./codexSignIn.js";
 
 /** TOML basic string. */
 export function tomlString(s: string): string {
@@ -133,11 +134,37 @@ function codexServerArgs(opts: RunAgentOptions, executable: string | undefined, 
     ...codexModelConfig({ effort: opts.effort })];
 }
 
+/** Ends the sharing of a copied sign-in, where the run has one. */
+interface Held { end?: () => Promise<void> }
+
 /**
- * Share a Codex auth/lock file into the isolated CODEX_HOME.
- * Uses a symlink where permitted; on standard Windows accounts (without symlink privilege / Developer Mode),
- * falls back to an NTFS hard link so Codex still shares token refreshes and lock files without admin rights,
- * and optionally copies for `codex exec` fallback when CODEX_HOME lives on a different drive.
+ * Share the user's Codex sign-in and its lock with the isolated CODEX_HOME through symbolic links. Standard Windows
+ * accounts (without symlink privilege / Developer Mode) can't make those, and Codex won't save a renewed sign-in to a
+ * hard-linked file, so there the run gets a copy kept in step with the user's.
+ */
+async function shareCodexAuth(userHome: string, home: string, allowCopy: boolean, held: Held, log: (msg: string) => void): Promise<void> {
+  const [auth, own] = [join(userHome, "auth.json"), join(home, "auth.json")];
+  await held.end?.();
+  held.end = undefined;
+  if (codexLinks.copyInstead) {
+    releaseCodexSignIn(home);
+    await rm(own, { force: true });
+    try {
+      await codexLinks.link(auth, own);
+    } catch {
+      held.end = copyCodexSignIn(userHome, home, log);
+      return;
+    }
+  } else {
+    settleCodexSignIn(home, log);
+    await linkCodexAuthFile(auth, own, false, allowCopy);
+  }
+  await linkCodexAuthFile(join(userHome, "auth.lock"), join(home, "auth.lock"), true, allowCopy);
+}
+
+/**
+ * Link a Codex auth/lock file into the isolated CODEX_HOME. Where Windows linked the sign-in but refuses to link its
+ * lock, the lock falls back to an NTFS hard link, and optionally a copy for `codex exec`.
  */
 async function linkCodexAuthFile(from: string, to: string, createIfMissing: boolean, allowCopy: boolean): Promise<void> {
   await rm(to, { force: true });
@@ -166,7 +193,7 @@ async function linkCodexAuthFile(from: string, to: string, createIfMissing: bool
   }
 }
 
-async function isolatedCodexHome(cwd: string, env: NodeJS.ProcessEnv, log: (msg: string) => void = () => undefined): Promise<{ home: string } | { reason: CodexFallbackReason }> {
+async function isolatedCodexHome(cwd: string, env: NodeJS.ProcessEnv, held: Held, log: (msg: string) => void = () => undefined): Promise<{ home: string } | { reason: CodexFallbackReason }> {
   // App Server cannot skip the user's config, rules or MCP servers. Share only
   // file-backed login, linked so Codex can still refresh that login.
   if (hasApiKey("codex", env)) return { reason: "api_key" };
@@ -189,9 +216,7 @@ async function isolatedCodexHome(cwd: string, env: NodeJS.ProcessEnv, log: (msg:
     }
     // Linked again on each run: the login may have moved since the last one. The store locks around refresh commits,
     // so the lock is the ordinary CLI's too.
-    for (const [from, name, createIfMissing] of [[authFile, "auth.json", false], [join(originalHome, "auth.lock"), "auth.lock", true]] as const) {
-      await linkCodexAuthFile(from, join(home, name), createIfMissing, false);
-    }
+    await shareCodexAuth(originalHome, home, false, held, log);
     return { home };
   } catch (err) {
     log(`could not share its sign-in with the run's own home: ${clip(errMsg(err))}`);
@@ -205,7 +230,7 @@ async function isolatedCodexHome(cwd: string, env: NodeJS.ProcessEnv, log: (msg:
  * run's own home too, with the file-backed login linked, wherever its login is an API key or that file: a login kept
  * anywhere else stays in the user's home, so the run still signs in.
  */
-async function execCodexHome(cwd: string, env: NodeJS.ProcessEnv, log: (msg: string) => void = () => undefined): Promise<string | undefined> {
+async function execCodexHome(cwd: string, env: NodeJS.ProcessEnv, held: Held, log: (msg: string) => void = () => undefined): Promise<string | undefined> {
   const configuredHome = Object.entries(env).find(([name]) => name.toUpperCase() === "CODEX_HOME")?.[1];
   const userHome = await realpath(resolve(cwd, configuredHome || join(homedir(), ".codex"))).catch(() => undefined);
   const authFile = userHome ? join(userHome, "auth.json") : undefined;
@@ -216,9 +241,7 @@ async function execCodexHome(cwd: string, env: NodeJS.ProcessEnv, log: (msg: str
   try {
     await privateDirectory(home);
     if (hasAuth && userHome && authFile) {
-      for (const [from, name, createIfMissing] of [[authFile, "auth.json", false], [join(userHome, "auth.lock"), "auth.lock", true]] as const) {
-        await linkCodexAuthFile(from, join(home, name), createIfMissing, true);
-      }
+      await shareCodexAuth(userHome, home, true, held, log);
     }
     return home;
   } catch (err) {
@@ -238,6 +261,16 @@ export function codexHomeDir(cwd: string): string {
 }
 
 export async function runCodex(opts: RunAgentOptions): Promise<RunAgentResult> {
+  const held: Held = {};
+  try {
+    return await runCodexHolding(opts, held);
+  } finally {
+    // However the run ended: done, failed, cancelled or paused on a question.
+    await held.end?.();
+  }
+}
+
+async function runCodexHolding(opts: RunAgentOptions, held: Held): Promise<RunAgentResult> {
   // Scarlet's server reads its variables from Codex's; the shell never gets them (`shell_environment_policy`).
   const env = { ...workspaceEnv(opts.env ?? process.env, opts.workspace), ...opts.mcp.env };
   const bin = await resolveCli("codex", opts.bin, opts.env ?? process.env);
@@ -250,7 +283,10 @@ export async function runCodex(opts: RunAgentOptions): Promise<RunAgentResult> {
       runLog(`kept its prompt, which says it has a shell: ${clip(errMsg(err))}`);
     });
   };
-  const isolation = await isolatedCodexHome(opts.cwd, env, runLog).catch((err) => {
+  // A hard link or an unsettled copy in another task's home would hold up this run's sign-in too.
+  const tasks = dirname(codexHomeDir(opts.cwd));
+  if (basename(tasks) === "tasks-v2") settleCodexSignIns(tasks, runLog);
+  const isolation = await isolatedCodexHome(opts.cwd, env, held, runLog).catch((err) => {
     runLog(`could not check for its own home: ${clip(errMsg(err))}`);
     return { reason: "isolation_unavailable" as const };
   });
@@ -270,7 +306,7 @@ export async function runCodex(opts: RunAgentOptions): Promise<RunAgentResult> {
 
   const tmpDir = join(opts.cwd, ".scarlet");
   await mkdir(tmpDir, { recursive: true });
-  const execHome = await execCodexHome(opts.cwd, env, runLog);
+  const execHome = await execCodexHome(opts.cwd, env, held, runLog);
   const execEnv = execHome ? { ...stripVars(env, ["CODEX_HOME", "CODEX_SQLITE_HOME"]), CODEX_HOME: execHome } : env;
 
   let execStarted = false;

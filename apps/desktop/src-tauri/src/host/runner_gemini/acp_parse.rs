@@ -7,6 +7,7 @@ use std::sync::LazyLock;
 
 use serde_json::{json, Value};
 
+use super::guard::{is_config_path, Helpers, HELPER_TOOLS};
 use super::super::runner::RunnerCommand;
 use super::super::types::{
     brief, brief_input, is_question_tool, non_empty_str, pretty_tool_name, question_words, record_plan, tool_call_target, tool_failed_text,
@@ -246,8 +247,17 @@ pub(super) fn names_path(v: &str, windows: bool) -> bool {
 const PATH_KEYS: &[&str] = &[
     "path", "paths", "file_path", "filepath", "absolute_path", "dir_path",
     "directory", "directorypath", "directory_path", "searchpath", "search_path",
-    "targetfile", "target_file", "source", "destination",
+    "targetfile", "target_file", "source", "destination", "absolutepath", "imagepaths", "image_paths",
 ];
+
+/// The path a `file:` address names, which agy's file and image tools open as they do a path. `~` when it names none here.
+fn from_file_url(value: &str) -> String {
+    if !value.get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:")) {
+        return value.to_string();
+    }
+    url::Url::parse(value).ok().and_then(|u| u.to_file_path().ok())
+        .map_or_else(|| "~".to_string(), |path| path.to_string_lossy().into_owned())
+}
 
 /// Every path a permission request names: its locations, any absolute path among its input's values, or any that climbs
 /// out of the folder it is read from (`../`), and any name at all under a key that holds where a file tool works.
@@ -258,7 +268,7 @@ fn named_paths(params: &Value) -> Vec<String> {
             Value::String(v) => {
                 let name = v.trim();
                 if names_path(v, cfg!(windows)) || (path_key && !name.is_empty() && name.len() < 4096 && !name.contains(['\n', '\r'])) {
-                    out.push(name.to_string());
+                    out.push(if path_key { from_file_url(name) } else { name.to_string() });
                 }
             }
             Value::Array(items) => items.iter().for_each(|v| visit(v, depth + 1, path_key, out)),
@@ -269,9 +279,11 @@ fn named_paths(params: &Value) -> Vec<String> {
     let mut out = Vec::new();
     let Some(tc) = params.get("toolCall") else { return out };
     if let Some(locations) = tc.get("locations").and_then(Value::as_array) {
-        out.extend(locations.iter().filter_map(|l| l.get("path").and_then(Value::as_str)).map(str::to_string));
+        out.extend(locations.iter().filter_map(|l| l.get("path").and_then(Value::as_str)).map(from_file_url));
     }
-    if let Some(input) = tc.get("rawInput") { visit(input, 0, false, &mut out); }
+    let input = tc.get("rawInput").filter(|v| !v.is_null());
+    if let Some(input) = input { visit(input, 0, false, &mut out); }
+    if let Some(args) = tc.get("args").filter(|args| Some(*args) != input) { visit(args, 0, false, &mut out); }
     out
 }
 
@@ -381,13 +393,95 @@ fn drive(v: &str) -> bool {
 
 /// ACP kinds of tool call that only look: they may reach the folders a request's programs live in, besides its own.
 const READ_KINDS: &[&str] = &["read", "search", "execute"];
-/// Built-in tool names that only look (or run in agy's sandboxed shell), for requests that leave `toolCall.kind` out.
+/// agy's own tools a request's agent may use, under the names agy 1.6 gives them and those earlier versions and other
+/// harnesses use. Any other is refused: `run_workflow` (agy 1.5.9) ran a Python script outside the sandbox, and agy
+/// asked for it as a call of no kind that named no path. These only look, or run in agy's sandboxed shell.
 const READ_TOOLS: &[&str] = &[
-    "read_file", "view_file", "view_file_outline", "view_code_item", "list_dir",
-    "find_by_name", "grep_search", "glob", "grep", "run_command", "run_shell_command", "bash",
+    "read_file", "view_file", "view_file_outline", "view_code_item", "list_dir", "list_directory", "read", "read_many_files",
+    "find_by_name", "grep_search", "search_file_content", "glob", "grep",
+    "run_command", "run_shell_command", "bash", "shell", "command_status", "send_command_input",
+];
+const WRITE_TOOLS: &[&str] = &[
+    "write_file", "write_to_file", "create_file", "write", "edit_file", "edit", "replace", "replace_file_content",
+    "multi_replace_file_content", "sed_file",
+];
+/// Web search and reading, and the model's own list of steps.
+const OTHER_TOOLS: &[&str] = &[
+    "search_web", "web_search", "websearch", "google_web_search", "read_url_content", "web_fetch", "webfetch",
+    "update_steps", "update_focus",
 ];
 
-/// Whether a request's agent may use one of agy's own tools: yes unless it names a path outside the folders it works in.
+/// Tools that only steer the run's own background commands, timers and helpers. What they carry is prose, never a path.
+const STEERING_TOOLS: &[&str] = &["manage_task", "schedule", "send_message", "manage_subagents"];
+/// Tools that read an MCP server's resources: only Scarlet's server's.
+const RESOURCE_TOOLS: &[&str] = &["list_resources", "read_resource"];
+
+fn plain_key(key: &str) -> String {
+    key.chars().filter(char::is_ascii_alphabetic).map(|c| c.to_ascii_lowercase()).collect()
+}
+
+/// Both copies of a call's input.
+fn inputs(tc: &Value) -> Vec<&Value> {
+    ["rawInput", "args"].iter().filter_map(|key| tc.get(*key)).collect()
+}
+
+/// The values a call's input holds under any spelling of this key.
+fn fields<'a>(input: &'a Value, key: &str) -> Vec<&'a Value> {
+    input.as_object().into_iter().flatten().filter(|(k, v)| plain_key(k) == key && !v.is_null()).map(|(_, v)| v).collect()
+}
+
+/// Whether every helper a call starts is `helper`, in the run's own folder. Earlier versions of agy took a list (`Subagents`).
+fn starts_only(helper: &str, tc: &Value) -> bool {
+    let copies = inputs(tc);
+    !copies.is_empty() && copies.into_iter().all(|input| {
+        let lists = fields(input, "subagents");
+        let mut specs = Vec::new();
+        for list in &lists {
+            match list.as_array() {
+                Some(items) if !items.is_empty() => specs.extend(items),
+                _ => return false,
+            }
+        }
+        if lists.is_empty() || !fields(input, "typename").is_empty() {
+            specs.push(input);
+        }
+        specs.into_iter().all(|spec| {
+            let types = fields(spec, "typename");
+            !types.is_empty() && types.iter().all(|t| t.as_str() == Some(helper))
+                && fields(spec, "workspace").iter().all(|w| matches!(w.as_str(), Some("inherit" | "")))
+        })
+    })
+}
+
+/// The pictures a `generate_image` call reads. Its prompt is prose and agy makes a plain file name of `ImageName`, so
+/// only what names a picture on the disk counts. A relative one is read from the task folder and from its `artifacts` both.
+fn image_paths(tc: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    for (key, value) in inputs(tc).into_iter().filter_map(Value::as_object).flatten() {
+        let key = plain_key(key);
+        let has = |words: &[&str]| words.iter().any(|w| key.contains(w));
+        if !has(&["path", "file", "uri", "url", "image", "ref"]) || has(&["name", "prompt", "ratio", "count", "num"]) { continue; }
+        let given = value.as_array().map_or(std::slice::from_ref(value), Vec::as_slice);
+        for text in given.iter().filter_map(Value::as_str).map(str::trim) {
+            let lower = text.to_ascii_lowercase();
+            if text.is_empty() || lower.starts_with("http://") || lower.starts_with("https://") { continue; }
+            let path = from_file_url(text);
+            let relative = !Path::new(&path).has_root() && !path.starts_with('~');
+            if relative { out.push(format!("artifacts/{path}")); }
+            out.push(path);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+pub fn workspace_permission(params: &Value, write_roots: &[String], read_roots: &[String]) -> bool {
+    run_permission(params, write_roots, read_roots, Helpers::Reader)
+}
+
+/// Whether a request's agent may use one of agy's own tools: yes for a known shell, file or web tool (`READ_TOOLS`,
+/// `WRITE_TOOLS`, `OTHER_TOOLS`) that names no path outside the folders it works in and writes nothing agy would load as
+/// configuration. A call that names no tool is judged by its kind. `helpers` says which one helper the run may start.
 /// It writes only in its task folder (`write_roots`); a call that only reads may also reach the folders its programs and
 /// certificates live in (`read_roots`), never writable, as Claude's and Codex's sandboxes have them. agy's sandbox
 /// restricts its terminal, so a shell command counts as a look here; its file tools reach as far as the user's files do,
@@ -397,7 +491,7 @@ const READ_TOOLS: &[&str] = &[
 /// Scarlet's token) is refused. A path with `..` in it is read both ways a tool may read it, tidied first and as the
 /// system walks it (`walked_path`): `d/../data/x` tidies to `data/x`, and opens above wherever a link `d` leads.
 /// A link swapped in between this check and the tool running still gets past it.
-pub fn workspace_permission(params: &Value, write_roots: &[String], read_roots: &[String]) -> bool {
+pub(super) fn run_permission(params: &Value, write_roots: &[String], read_roots: &[String], helpers: Helpers) -> bool {
     if is_scarlet_mcp_permission(params) {
         return true;
     }
@@ -413,15 +507,37 @@ pub fn workspace_permission(params: &Value, write_roots: &[String], read_roots: 
         return false;
     }
     let kind = tc.and_then(|tc| non_empty_str(tc.get("kind")));
-    let tool = tc.and_then(|tc| non_empty_str(tc.get("name")).or_else(|| non_empty_str(tc.get("toolName")))).map(|name| name.trim().to_lowercase());
-    let reads_only = match kind {
-        Some(kind) => READ_KINDS.contains(&kind),
-        None => tool.is_some_and(|tool| READ_TOOLS.contains(&tool.as_str())),
+    let names: Vec<String> = ["name", "toolName"].iter().filter_map(|key| trimmed_str(tc.and_then(|tc| tc.get(*key)))).map(|n| n.to_lowercase()).collect();
+    if names.windows(2).any(|pair| pair[0] != pair[1]) { return false; }
+    let (reads_only, writes, paths) = match (names.first().map(String::as_str), tc) {
+        (Some(tool), _) if STEERING_TOOLS.contains(&tool) => return true,
+        (Some(tool), Some(tc)) if RESOURCE_TOOLS.contains(&tool) => {
+            let copies = inputs(tc);
+            return !copies.is_empty() && copies.iter().all(|input| input.get("ServerName").and_then(Value::as_str) == Some("scarlet"));
+        }
+        (Some(tool), Some(tc)) if HELPER_TOOLS.contains(&tool) => {
+            let Some(helper) = helpers.helper() else { return false };
+            if tool == "invoke_subagent" { return starts_only(helper, tc); }
+            if helpers != Helpers::Images { return false; }
+            (true, false, image_paths(tc))
+        }
+        (Some(tool), _) => {
+            let (reads, writes) = (READ_TOOLS.contains(&tool), WRITE_TOOLS.contains(&tool));
+            if !reads && !writes && !OTHER_TOOLS.contains(&tool) { return false; }
+            (!writes && kind.map_or(reads, |kind| READ_KINDS.contains(&kind)), writes, named_paths(params))
+        }
+        (None, _) => match kind {
+            Some(kind) if READ_KINDS.contains(&kind) => (true, false, named_paths(params)),
+            Some("edit") => (false, true, named_paths(params)),
+            _ => return false,
+        },
     };
     let within: Vec<PathBuf> = writable.iter().cloned().chain(if reads_only { real(read_roots) } else { Vec::new() }).collect();
     let inside = |p: &Path, roots: &[PathBuf]| roots.iter().any(|root| p.starts_with(root));
     let task_folder = write_roots.iter().find(|r| !r.trim().is_empty());
-    named_paths(params).iter().all(|path| {
+    let given: Vec<PathBuf> = write_roots.iter().filter(|r| !r.trim().is_empty()).map(|r| resolved(Path::new(r))).collect();
+    let configures = |p: &Path, roots: &[PathBuf]| writes && roots.iter().any(|root| p.strip_prefix(root).is_ok_and(is_config_path));
+    paths.iter().all(|path| {
         if path.starts_with('~') { return false; }
         let relative = !Path::new(path).has_root() && !drive(path);
         // The path tidied, and the same path as written, from a root: the task folder for a relative one, the folder
@@ -431,11 +547,13 @@ pub fn workspace_permission(params: &Value, write_roots: &[String], read_roots: 
             (true, Some(folder)) => (resolved(&Path::new(folder).join(path)), resolved(Path::new(folder)).join(path)),
             (true, None) => return false,
         };
+        if configures(&p, &given) || configures(&p, &writable) { return false; }
         // Both readings have to stay inside: tidied first, as a tool that cleans a path reads it, and as the system walks it.
         [real_path(&p), walked_path(&written)].into_iter().all(|found| {
             let Some(found) = found else { return false };
             if !inside(&found, &within) { return false; }
             if !inside(&found, &writable) { return true; }
+            if configures(&found, &writable) { return false; }
             match std::fs::symlink_metadata(&found) {
                 Ok(meta) => !(meta.is_file() && has_another_name(&found, &meta)),
                 Err(e) => e.kind() == std::io::ErrorKind::NotFound,

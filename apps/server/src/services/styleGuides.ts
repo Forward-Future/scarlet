@@ -207,9 +207,11 @@ export function updateStyleGuide(
     : body.previewBackdrop !== undefined
       ? body.previewBackdrop
       : existing.previewBackdrop;
-  // A shot's picture goes with it: one taken out, or read again with a new picture.
+  // A shot's picture goes with it: one taken out, or read again with a new picture. Only a file of this style's own:
+  // whoever saved the shot chose that id, and joined into a path another one could name any folder on the computer.
   const pictured = new Set(body.shots?.map(s => s.pictureAssetId));
-  const dropped = new Set(body.shots ? (existing.shots ?? []).flatMap(s => s.pictureAssetId && !pictured.has(s.pictureAssetId) ? [s.pictureAssetId] : []) : []);
+  const owned = new Set(existing.assets.map(a => a.id).filter(id => SAFE_ID.test(id)));
+  const dropped = new Set(body.shots ? (existing.shots ?? []).flatMap(s => s.pictureAssetId && owned.has(s.pictureAssetId) && !pictured.has(s.pictureAssetId) ? [s.pictureAssetId] : []) : []);
   const nextAssets = (body.assets ?? existing.assets).filter(a => !dropped.has(a.id));
   validateColorReferences(nextColorLook, nextAssets);
   if (nextDefault && !existing.isDefault) clearOtherDefaults(ctx, existing.id);

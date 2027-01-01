@@ -1,5 +1,5 @@
 import { z } from "zod/v3";
-import { beginRevision, type ApproveResponse, type Task, type User } from "@scarlet/shared";
+import { beginRevision, TAKEN_BACK, type ApproveResponse, type Task, type User } from "@scarlet/shared";
 import {
   appliedCutReview,
   diffTimelines,
@@ -24,7 +24,7 @@ import { clip } from "../../logText.js";
 import type { VersionRow } from "../../repo/versions.js";
 import { errorMessage } from "../../util.js";
 import { actorFor, authorName, logActivity, quote } from "../activity.js";
-import { proposalAfterRevisions, resumeReviewState } from "../revisionState.js";
+import { proposalAfterRevisions, restoreWithdrawnFrom, resumeReviewState } from "../revisionState.js";
 import { reviewedCutsOnHead } from "../stagedCutRecovery.js";
 import { createTask } from "../tasks.js";
 import { startDecisionCheck } from "../learnings.js";
@@ -210,12 +210,17 @@ function resolvePlanApplyTarget(
   return { target: stored.version, outcome: plan.kind, appliedJoinFades };
 }
 
+/** The mix a change belongs to. An older change saved with neither a task nor a mix names none. */
+export function ownerBranch(ctx: Ctx, change: Change): string | undefined {
+  return change.taskId ? ctx.repos.tasks.get(change.taskId)?.context.branch ?? "main" : change.branch;
+}
+
 /** The desktop acts on its open mix. Background operations explicitly name the mix they own. */
 export function changeBranch(ctx: Ctx, change: Change, requested?: string): string {
   const active = ctx.repos.projects.header(change.projectId);
   if (!active) throw notFound("project");
   const target = requested ?? active.branch ?? "main";
-  const owner = change.taskId ? ctx.repos.tasks.get(change.taskId)?.context.branch ?? "main" : change.branch;
+  const owner = ownerBranch(ctx, change);
   if (owner && owner !== target) throw conflict("branch_changed", "This edit belongs to a different mix. Open that mix to review it.");
   return target;
 }
@@ -397,7 +402,7 @@ function sendBack(ctx: Ctx, user: User, change: Change, project: Project, reason
       `It was approved, but the timeline changed while you worked and the edit no longer fits: ${reason}.`,
       `Make the same edit on the current timeline.`,
     ].join(" "),
-    context: { changeId: change.id, noteIds: change.noteIds, version: head, threadId: change.threadId, branch: project.branch, message: "Redo on the current edit" },
+    context: { changeId: change.id, noteIds: change.noteIds, version: head, threadId: change.threadId, branch: project.branch, branchId: project.branchId, message: "Redo on the current edit" },
     createdBy: { type: "scarlet", name: "Scarlet" },
   });
   const saved = saveChange(ctx, { ...beginRevision(change, task), error: `Sent back: ${reason}` });
@@ -463,13 +468,16 @@ export function unapproveChange(ctx: Ctx, user: User, change: Change, opts: { br
 export function rejectChange(ctx: Ctx, user: User, change: Change, reason?: string): Change {
   if (change.state === "approved") throw conflict("invalid_state", "cannot reject an approved change");
   if (change.state === "rejected") return change;
-  const saved = saveChange(ctx, {
+  const rejected: Change = {
     ...change,
     state: "rejected",
     rejectedFrom: change.state,
     rejectReason: reason,
     decidedBy: actorFor(user),
-  });
+  };
+  // The version a withdrawn revision replaced waits again before the withdrawal is told, so the review never reads as gone.
+  if (reason === TAKEN_BACK) restoreWithdrawnFrom(ctx, ctx.repos.changes.put(rejected));
+  const saved = saveChange(ctx, rejected);
   logActivity(ctx, {
     projectId: saved.projectId,
     actor: actorFor(user),
