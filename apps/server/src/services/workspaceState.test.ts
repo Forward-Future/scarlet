@@ -847,6 +847,10 @@ describe("workspace state and edit control", () => {
     const counts = computeWorkspaceStateSummary(ctx, project.id).counts;
     expect(counts.needsReview).toBe(skipManualReview ? 0 : 1);
     expect(counts.done).toBe(skipManualReview ? 1 : 0);
+    // The same adjustment saved before this rule stays in Done.
+    const saved = ctx.repos.changes.get(adjusted.json.changeId!)!;
+    ctx.repos.changes.put({ ...saved, manualRevision: undefined });
+    expect(computeWorkspaceStateSummary(ctx, project.id).counts).toMatchObject({ needsReview: 0, done: 1 });
   });
 
   it.each(["revision", "both"] as const)("skips routine review only for the scope saved by the skill (%s)", async skipManualReview => {

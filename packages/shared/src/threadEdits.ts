@@ -122,15 +122,28 @@ export const isAddRequest = (task: { instruction?: string; context: { message?: 
   task.context.message === ADD_MESSAGE && task.instruction !== ADD_MESSAGE;
 
 /** Revise on an applied edit arrives as an edit with a target. A proposal has its own revise request. */
-export function isManualRevisionRequest(task: Thread["tasks"][number]): boolean {
+function isManualRevisionRequest(task: Thread["tasks"][number]): boolean {
   return task.createdBy?.type === "human" && !!task.context.changeId &&
     (task.kind === "revise" || task.context.editIndex !== undefined || task.context.cutIndex !== undefined) &&
     !task.context.finalReview && !isAddRequest(task) && !isRejectRequest(task);
 }
 
-/** Edge drags have no model run. Carry only the standing rule saved for this edit. */
-export function adjustmentReview(prior?: Pick<Change, "skipManualReview"> | null): Pick<Change, "skipManualReview"> {
+type ManualReview = Pick<Change, "manualRevision" | "skipManualReview">;
+
+// Edge drags have no model run. Carry only the standing rule saved for this edit.
+function standingRule(prior?: Pick<Change, "skipManualReview"> | null): ManualReview {
   return prior?.skipManualReview === "adjustments" || prior?.skipManualReview === "both" ? { skipManualReview: "adjustments" } : {};
+}
+
+/** What a new save records about automatic review. Only a manual revision can waive its own review. */
+export function revisionReview(task: Thread["tasks"][number] | null | undefined, asked: Pick<Change, "skipManualReview">): ManualReview {
+  if (!task || !isManualRevisionRequest(task)) return standingRule(asked);
+  return { manualRevision: true, ...(asked.skipManualReview && { skipManualReview: asked.skipManualReview }) };
+}
+
+/** What an edge the editor moved records about automatic review. */
+export function adjustmentReview(prior?: Pick<Change, "skipManualReview"> | null): ManualReview {
+  return { manualRevision: true, ...standingRule(prior) };
 }
 
 // A saved pass can omit the author. Only a known human working outside a task made a hand adjustment.
@@ -138,7 +151,7 @@ function isHandAdjustment(change: Change): boolean {
   return !change.taskId && change.author?.type === "human";
 }
 
-// Other conversations that flagged this edit see the saved change without its owning task.
+// Read from the save alone, so conversations that flagged this edit from elsewhere see the same.
 function skipsAutomaticReview(change: Change): boolean {
   return change.skipManualReview === "both" || change.skipManualReview === "revision" ||
     (change.skipManualReview === "adjustments" && isHandAdjustment(change));
@@ -697,7 +710,6 @@ export function* savedEditSteps(thread: Pick<Thread, "changes"> & Partial<Pick<T
   const runs = new Set(thread.tasks?.map(t => t.id));
   // A change that put a rejected edit back: the engine's own says so, and one Scarlet made was asked for by the ×.
   const rejections = new Set(thread.tasks?.filter(isRejectRequest).map(t => t.id));
-  const revisions = new Map(thread.tasks?.filter(isManualRevisionRequest).map(t => [t.id, t.context]));
   const rejects = (change: Change) => !!change.rejects || (!!change.taskId && rejections.has(change.taskId));
   const flagsOn = (change: Change, spot: number) => change.flags?.length ? editFlagGroup(change, spot, id => runs.has(id)) : undefined;
   const raise = (edit: SavedEdit, group: ReturnType<typeof flagsOn>, own = true) => {
@@ -834,18 +846,17 @@ export function* savedEditSteps(thread: Pick<Thread, "changes"> & Partial<Pick<T
     });
     // Prefer the explicit replacement so other edits in the same save stay as they were. Some requests
     // return just the new result without naming the earlier edit, including cuts read from the footage.
-    const revision = change.taskId && !change.rejects && !change.appliedReview && !change.approvedSpots
-      ? revisions.get(change.taskId) : undefined;
     const adjustment = isHandAdjustment(change) && !rejects(change);
+    const manual = !!change.manualRevision && !rejects(change) && !change.appliedReview && !change.approvedSpots;
     const skipReview = skipsAutomaticReview(change);
-    const manualReplacement = !skipReview && (!!revision || adjustment);
-    const unlinked = revision && !entries.some(e => e.replaces);
+    const manualReplacement = manual && !skipReview;
+    const unlinked = manual && !!change.taskId && !entries.some(e => e.replaces);
     const reviewResult = unlinked && !skipReview;
     // An unlinked save can fold back into the same row. Retire just the earlier automatic request
     // for this target, leaving explicit questions, flags and to-dos on the timeline.
-    if (unlinked && skipReview && revision.changeId && revision.editIndex !== undefined && (entries.length || cuts?.length)) {
-      const target = { changeId: revision.changeId, spot: revision.editIndex };
-      const previous = edits.find(edit => matchesEdit(edit, target));
+    if (unlinked && skipReview && (entries.length || cuts?.length)) {
+      const { changeId, editIndex } = thread.tasks?.find(t => t.id === change.taskId)?.context ?? {};
+      const previous = changeId && editIndex !== undefined ? edits.find(edit => matchesEdit(edit, { changeId, spot: editIndex })) : undefined;
       if (previous && automaticRevisionCheck(previous)) delete previous.check;
     }
     const ranges = entries.map(e => e.range);

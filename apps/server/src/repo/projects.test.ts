@@ -146,8 +146,11 @@ it("counts only the latest manual revision until it is kept, even in an otherwis
   expect(count()).toBe(0);
   repos.tasks.put(Task.parse({ id: "revision", projectId, kind: "edit", agent: "claude", instruction: "Hold it longer",
     context: { threadId: "request", changeId: original.id, editIndex: 0 }, state: "done", createdBy: author, createdAt: new Date(1000).toISOString() }));
-  const revised = repos.changes.put({ ...original, id: "revised", taskId: "revision", fromVersion: "v1", toVersion: "v2",
+  const earlier = repos.changes.put({ ...original, id: "revised", taskId: "revision", fromVersion: "v1", toVersion: "v2",
     createdAt: new Date(2000).toISOString(), timelineEdits: [{ ...caption, replaces: { changeId: original.id, spot: 0 } }] });
+  // Saved before manual revisions asked for review, it stays settled.
+  expect(count()).toBe(0);
+  const revised = repos.changes.put({ ...earlier, manualRevision: true });
   expect(count()).toBe(1);
   const keep = [{ threadId: "request", spot: 0, at: new Date(3000).toISOString() }];
   repos.changes.put({ ...revised, kept: keep });

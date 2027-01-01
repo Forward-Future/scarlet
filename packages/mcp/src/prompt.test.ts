@@ -25,6 +25,7 @@ it("gives the editor and applicable skill priority over the manual review defaul
   const content = "Manual edits don’t need review.";
   const prompt = buildSystemPrompt({ project: "Interview", skills: [skill({ content })] });
   expect(prompt).toContain(content);
+  expect(prompt).toContain("Follow explicit requests for checks.");
   expect(prompt).toContain("Manual revisions go to Needs review by default");
   expect(prompt).toContain("Follow the applicable skill’s review instructions");
   expect(prompt).toContain("The editor’s direct instructions take priority");

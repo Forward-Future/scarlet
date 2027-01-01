@@ -1,4 +1,4 @@
-import { AGENT_LABEL, beginRevision, ScarletApiError, isProjectEditTask, queueAdmission, type RunChoice, type AgentId, type Task, type ApproveResponse } from "@scarlet/shared";
+import { AGENT_LABEL, beginRevision, ScarletApiError, isProjectEditTask, queueAdmission, revisionReview, type RunChoice, type AgentId, type Task, type ApproveResponse } from "@scarlet/shared";
 import { appliedCutReview, canApproveSpots, clipEnd, withHandles, describeDiff, diffTimelines, formatTimecode, newId, planApply, timelineDuration, TimelineOp, type Change } from "@scarlet/timeline";
 import { reviewCuts } from "./cutReview";
 import { plausibleEdit } from "./simulatedEdit";
@@ -48,6 +48,7 @@ export async function runTask(store: MockStore, task: Task, opts: { fromVersion?
   const spots = diff.spots.length ? diff.spots : ranges.map((r) => ({ after: r, before: r }));
   const change: Change = { id: newId("chg"), projectId: task.projectId, fromVersion: base.version, toVersion: after.version, description: opts.description, author: agentAuthor(task), noteIds: opts.noteIds ?? [], ranges, state: "ready", renders: spots.map((sp) => ({ range: withHandles(sp.after, 1.5, diff.durationAfter), beforeRange: withHandles(sp.before, 1.5, diff.durationBefore), before: null, after: null })), taskId: task.id, threadId: task.context.threadId ?? task.id, ops: ops as unknown as Array<Record<string, unknown>> | undefined, createdAt: now(), updatedAt: now() };
   change.canApproveSpots = canApproveSpots(base, ops, ranges, fps);
+  Object.assign(change, revisionReview(task, {}));
   store.db.changes.unshift(change);
   store.refreshCounts(task.projectId);
   store.pushEvent(task, "tool", `timeline.propose description="${opts.description.slice(0, 60)}" → ${change.id}`);

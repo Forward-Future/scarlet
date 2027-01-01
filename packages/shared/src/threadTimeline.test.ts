@@ -3,7 +3,7 @@ import * as timeline from "@scarlet/timeline";
 import { adjustCut, adjustEdit, applyOps, Change, cutAdjustBounds, emptyTimeline, leftOutJoins, makeMediaClip, makeTrack, timelineDuration, timelineFromKeepRanges, type Timeline, type TimelineOp } from "@scarlet/timeline";
 import { buildThreads, type Thread } from "./threads.js";
 import { Task } from "./tasks.js";
-import { changeRemovals, editRevisionCount, editVersion, filterSupersededEdits, matchesEdit, namedTimelineEdits, REJECT_MESSAGE, REVISED_CHECK, threadEditList, unlistedTodoMarkers, unlistedTodos } from "./threadEdits.js";
+import { adjustmentReview, changeRemovals, editRevisionCount, editVersion, filterSupersededEdits, matchesEdit, namedTimelineEdits, REJECT_MESSAGE, REVISED_CHECK, revisionReview, threadEditList, unlistedTodoMarkers, unlistedTodos } from "./threadEdits.js";
 import { threadTimeline } from "./threadTimeline.js";
 
 const head = { ...timelineFromKeepRanges("project", "interview", [{ start: 0, end: 3468 }]), version: "v2" };
@@ -928,7 +928,7 @@ describe("listing a thread's edits in the chat", () => {
       createdBy: { type: "human", name: "Editor" }, instruction: "Hold it longer", createdAt: "2026-01-02T00:00:00Z",
       context: { threadId: "request", changeId: original.id, editIndex: 0 } });
     const revised = { ...caption, range: { start: 1, end: 4 }, replaces: { changeId: original.id, spot: 0 } };
-    const save = { ...change, id: "longer", taskId: request.id, fromVersion: "v1", toVersion: "v2", createdAt: request.createdAt,
+    const save: Change = { ...change, id: "longer", taskId: request.id, manualRevision: true, fromVersion: "v1", toVersion: "v2", createdAt: request.createdAt,
       timelineEdits: [revised, { label: "Other edit", range: { start: 10, end: 12 } }] };
     const review = { ...thread([original, save]), tasks: [request] };
     const listed = (changes: Change[], tasks = review.tasks) => threadEditList({ ...review, changes, tasks }, [], [original, save]);
@@ -937,7 +937,11 @@ describe("listing a thread's edits in the chat", () => {
     expect(listed([save])[0]!.check).toBe(REVISED_CHECK);
     expect(listed([original, { ...save, timelineEdits: [{ ...revised, check: "Check the last word." }] }])[0]!.check)
       .toBe("Check the last word.");
-    expect(listed([original, save], [{ ...request, createdBy: { type: "scarlet", name: "Scarlet" } }])[0]!.check).toBeUndefined();
+    expect(revisionReview(request, {})).toEqual({ manualRevision: true });
+    expect(revisionReview({ ...request, createdBy: { type: "scarlet", name: "Scarlet" } }, { skipManualReview: "both" }))
+      .toEqual({ skipManualReview: "adjustments" });
+    // A revision saved before this rule stays settled.
+    expect(listed([original, { ...save, manualRevision: undefined }])[0]!.check).toBeUndefined();
     const skip = { ...save, skipManualReview: "revision" as const };
     const flagged = { ...original, timelineEdits: [{ ...caption, check: "Check the timing." }] };
     expect(listed([flagged, skip])[0]!.check).toBeUndefined();
@@ -959,8 +963,8 @@ describe("listing a thread's edits in the chat", () => {
       createdBy: { type: "human", name: "Editor" }, instruction: "Revise the caption", createdAt: change.createdAt,
       context: { threadId: "request", changeId, editIndex: 0 } });
     const caption = { label: "Opening caption", range: { start: 1, end: 3 } };
-    const first = { ...change, taskId: "first", timelineEdits: [caption, { label: "Title", range: { start: 6, end: 8 } }] };
-    const second = { ...change, id: "again", taskId: "second", fromVersion: "v1", toVersion: "v2", createdAt: "2026-01-02T00:00:00Z",
+    const first: Change = { ...change, taskId: "first", manualRevision: true, timelineEdits: [caption, { label: "Title", range: { start: 6, end: 8 } }] };
+    const second: Change = { ...change, id: "again", taskId: "second", manualRevision: true, fromVersion: "v1", toVersion: "v2", createdAt: "2026-01-02T00:00:00Z",
       skipManualReview: "both" as const, timelineEdits: [caption] };
     const review = { ...thread([first, second]), tasks: [run("first", "initial"), run("second", first.id)] };
     expect(threadTimeline(review, head, links, () => earlier, 30).map(e => [e.label, e.check]))
@@ -1620,7 +1624,7 @@ describe("a doubt a later request raises about an edit already in the video", ()
       const edit = list()[spot]!, { start, end } = edit.range;
       const moved = adjustEdit(now, edit.range, { start: start + 1, end }, 30, media, { kind: edit.kind, clipIds: [spot ? "plant" : "song"] })!;
       const version = `v${versions.length + 1}`;
-      changes.push({ ...change, id: `drag-${version}`, taskId: undefined, author: { type: "human", name: "Editor" }, fromVersion: now.version, toVersion: version, appliedVersion: version,
+      changes.push({ ...change, ...adjustmentReview(), id: `drag-${version}`, taskId: undefined, author: { type: "human", name: "Editor" }, fromVersion: now.version, toVersion: version, appliedVersion: version,
         createdAt: `2026-01-0${versions.length + 1}T00:00:00Z`, ops: moved.ops, timelineEdits: [{ label: edit.label, range: moved.range, replaces: { changeId: edit.changeId, spot: edit.spot } }] });
       versions.push(now = { ...moved.timeline, version });
     };

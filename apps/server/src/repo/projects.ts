@@ -45,7 +45,7 @@ interface MediaRow {
 }
 
 // Advance when the rules for counting what needs review change.
-const REVIEW_COUNT_FORMAT = 3;
+const REVIEW_COUNT_FORMAT = 2;
 type ReviewCount = { revision: number; rowRevision?: number; count: number };
 
 export class ProjectsRepo {
