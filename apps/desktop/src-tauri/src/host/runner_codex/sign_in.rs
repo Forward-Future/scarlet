@@ -299,8 +299,15 @@ impl Copy {
 
 /// Other runs hold a spent token until they have the one just given back.
 fn tell_others(active: &mut [Copy]) {
-    for copy in active {
-        let _ = copy.share(false);
+    let mut gave = false;
+    for copy in active.iter_mut() {
+        gave |= copy.share(false).unwrap_or(false);
+    }
+    // Runs looked at before the one that gave it back haven't seen it.
+    if gave {
+        for copy in active {
+            let _ = copy.share(false);
+        }
     }
 }
 
