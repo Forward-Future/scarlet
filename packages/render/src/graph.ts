@@ -72,6 +72,8 @@ import {
   fillsFrames,
   holdsFrame,
   holdsSample,
+  holdsPose,
+  hasAnimatedCrop,
   isAnimatedTransform,
   keyframeExpr,
   needsPerspectiveStage,
@@ -719,17 +721,20 @@ async function writeFilterGraph(
         singleFrame: opts.singleFrame || staticStill,
         nextName: () => `tf${labelN++}`,
       });
+      // A picture that glides in and then rests has one pose through every later section. The same steps draw it once.
+      const posed = staticStill || (!opts.singleFrame && !tf.mask && !hasAnimatedCrop(tf) && !resizes &&
+        holdsPose(tf, smoothStart - 2 / fps, smoothStart + p.vis + 2 / fps));
       chain.push("trim=end_frame=1");
       chain.push(...colors, ...toneMap);
       chain.push(...pictureFilters, ...stillLook);
       // A still's pixel-aspect tag is ignored as image viewers do, so the fit and the cover check agree.
       if (still) chain.push("setsar=1");
       chain.push(...stages.prepare);
-      if (staticStill) chain.push(...stages.animate);
+      if (posed) chain.push(...stages.animate);
       chain.push("loop=loop=-1:size=1:start=0", "settb=AVTB", `setpts=N/${fnum(fps)}/TB`, `fps=${fnum(fps)}`);
       chain.push(loopTrim);
       chain.push(`setpts=(PTS-STARTPTS)${localStart > 0 ? offset(localStart) : ""}`);
-      if (!staticStill) chain.push(...stages.animate);
+      if (!posed) chain.push(...stages.animate);
     } else if (smooth) {
       // Video clip with animated zoom/pan: normalize to project frame rate before `perspective` so `on` advances
       // smoothly by `1/fps` per frame even for VFR, non-project-fps, or slow-motion sources.
@@ -779,9 +784,10 @@ async function writeFilterGraph(
       chain.push(`setpts=(PTS-STARTPTS)${localStart > 0 ? offset(localStart) : ""}`);
       if (!fittedOnce) chain.push(...fit);
     } else {
-      // Filter and fit a stationary photo once. Fades still run on the clock below. Keep shadows on
-      // every frame because FFmpeg can draw them differently on a layer with see-through edges.
-      const fittedOnce = held && !cudaScale && !reversed && !ramped && sharedStart === undefined && !tf.mask && !tf.base.shadow &&
+      // Filter and fit a stationary photo once. Fades still run on the clock below. Keep the shadow of a see-through
+      // picture on every frame because FFmpeg can draw it differently there.
+      const shadowOnce = !tf.base.shadow || (opaque && !hdrOutput && !tf.base.rotation);
+      const fittedOnce = held && !cudaScale && !reversed && !ramped && sharedStart === undefined && !tf.mask && shadowOnce &&
         !isAnimatedTransform(tf) && staticOnStill(clipEffects);
       const repeat = ["loop=loop=-1:size=1:start=0", "settb=AVTB", `setpts=N/${fnum(fps)}/TB`, `fps=${fnum(fps)}`];
       // Repeat the first picture on the clock the image demuxer's loop gives a still: one tick a frame.

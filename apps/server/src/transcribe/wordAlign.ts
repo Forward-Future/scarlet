@@ -76,12 +76,13 @@ const SHARED_BATCH_SECONDS = 120;
 export interface AlignRequest { language?: "es"; measure?: TimeRange[];
   /** `next`: the first words of the run after this one, read only as context (alignGroup). */
   groups: Array<{ start: number; end: number; words: AlignWord[]; next?: AlignWord[] }>; after?: number;
-  store?: { file: string; offset: number; duration?: number; ahead?: string } }
+  store?: { file: string; offset: number; duration?: number; ahead?: string; shared?: string } }
 /** Where a recording's emissions are kept, for audio that starts `offset` seconds into it and lasts `duration`
  * (by default, the whole recording). `wav` decodes the whole recording (16 kHz mono, as extractWav writes it) when
  * a window has to be inferred. `ahead`: a file of windows inferred before the words were known (emissionsAhead.ts).
- * One the words need is taken from there. */
-export interface EmissionSource { file: string; offset?: number; duration?: number; ahead?: string; wav: () => Promise<string> }
+ * One the words need is taken from there. `shared`: the store of the same recording in another project
+ * (sharedEmissions.ts), looked for only when a window is missing and taken from in the same way. */
+export interface EmissionSource { file: string; offset?: number; duration?: number; ahead?: string; shared?: () => Promise<string | undefined>; wav: () => Promise<string> }
 export type AlignResponse = Array<Array<WordTiming | null>>;
 type DispatchAlignment = (message: Extract<AudioRequest, { kind: "align" }>,
   options: { signal: AbortSignal; onProgress?: (fraction: number) => void }) => Promise<AlignResponse>;
@@ -135,7 +136,7 @@ export class WordAligner {
     const model = await this.model.get(signal);
     const request = `${source.file}.${randomUUID()}.part`;
     try {
-      await writeFile(request, JSON.stringify({ groups: [], measure: ranges, store: { file: source.file, offset: 0 } } satisfies AlignRequest));
+      await writeFile(request, JSON.stringify({ groups: [], measure: ranges, store: { file: source.file, offset: 0, shared: await source.shared?.() } } satisfies AlignRequest));
       await this.dispatch({ kind: "align", wav, model, request }, { signal });
     } finally { await removeTemporary(request); }
   }
@@ -223,6 +224,7 @@ export class WordAligner {
       // A recording is decoded before its turn joins the audio lane, so a pass's reading never waits behind the decode.
       const cached = emissions ? await storeCovers(emissions, runs, classes) : false;
       const audio = cached ? "" : emissions ? await emissions.wav() : await getWav();
+      const elsewhere = cached ? undefined : await emissions?.shared?.();
       opts.signal.throwIfAborted();
       const turn = async (signal: AbortSignal) => {
         const model = cached ? "" : await (spanish ? this.spanishModel : this.model).get(signal);
@@ -230,7 +232,7 @@ export class WordAligner {
         const request = emissions ? `${emissions.file}.${randomUUID()}.part` : `${audio}.${randomUUID()}.align.json`;
         try {
           await writeFile(request, JSON.stringify({ groups: runs, after, ...(spanish && { language: "es" as const }),
-            ...(emissions && { store: { file: emissions.file, offset: emissions.offset ?? 0, duration: emissions.duration, ahead: emissions.ahead } }) } satisfies AlignRequest));
+            ...(emissions && { store: { file: emissions.file, offset: emissions.offset ?? 0, duration: emissions.duration, ahead: emissions.ahead, ...(elsewhere && { shared: elsewhere + storeSuffix }) } }) } satisfies AlignRequest));
           const from = reached(first), to = last >= groups.length ? 1 : reached(last);
           return await this.dispatch({ kind: "align", wav: audio, model, request }, { signal,
             onProgress: done => { if (done >= 0 && done <= 1) report(from + (to - from) * done); } });
@@ -298,7 +300,7 @@ export async function alignTranscript(ctx: { paths: { root: string; tmp: string 
     /** Where this recording's emissions are kept, so its scan pages and a later transcript reuse them. */
     emissions?: string;
     /** A file of those read before the words were known. */
-    ahead?: string; resume?: AlignmentCheckpoint;
+    ahead?: string; shared?: EmissionSource["shared"]; resume?: AlignmentCheckpoint;
     /** Asked before each turn: something this alignment should let finish first, or nothing. */
     hold?: () => Promise<unknown> | undefined;
     onProgress?: (fraction: number) => void; onTurn?: AlignmentTurn; onFailure?: () => void }) {
@@ -322,7 +324,7 @@ export async function alignTranscript(ctx: { paths: { root: string; tmp: string 
   const onPlaced = (count: number, words: number) =>
     ctx.log(`[align] ${basename(source)}: placed ${count} of ${words} words in ${humanDuration(Date.now() - started)}`);
   try {
-    const emissions = input.emissions === undefined ? undefined : { file: input.emissions, ahead: input.ahead, wav: audio };
+    const emissions = input.emissions === undefined ? undefined : { file: input.emissions, ahead: input.ahead, shared: input.shared, wav: audio };
     return await alignWords(ctx, audio, segments, { language, signal, work, more, emissions, resume: input.resume, hold, onProgress, onTurn, onPlaced,
       log: message => ctx.log(`[align] ${basename(source)}: ${message}`) });
   } catch (error) {
@@ -527,7 +529,7 @@ function place(em: Emissions, groups: AlignRequest["groups"], indices: number[],
  * recording, and saved; when it has them all, no audio is read and the model is never loaded.
  */
 async function alignFromStore(wav: string, model: string, groups: AlignRequest["groups"], after: number | undefined,
-  { file, offset, duration, ahead }: NonNullable<AlignRequest["store"]>, lang: AlignLanguage, onProgress?: (done: number) => void, sessions?: Sessions, measure?: TimeRange[]): Promise<AlignResponse> {
+  { file, offset, duration, ahead, shared }: NonNullable<AlignRequest["store"]>, lang: AlignLanguage, onProgress?: (done: number) => void, sessions?: Sessions, measure?: TimeRange[]): Promise<AlignResponse> {
   const { classes } = lang;
   const audio = wav ? await openWav(wav) : undefined;
   let store: EmissionFile | null | undefined;
@@ -540,6 +542,7 @@ async function alignFromStore(wav: string, model: string, groups: AlignRequest["
     const frames = measure ? measure.map(r => saved.frameRange(r.start, r.end)) : regions.map(r => r.frames);
     let missing = [...new Set(frames.flatMap(range => saved.missing(...range)))].sort((a, b) => a - b);
     if (ahead && missing.length) missing = await saved.take(ahead, missing);
+    if (shared && missing.length) missing = await saved.take(shared, missing);
     if (missing.length) {
       if (!audio) throw new Error("The recording's alignment store lacks audio it was not given.");
       const ort = loadRuntime();

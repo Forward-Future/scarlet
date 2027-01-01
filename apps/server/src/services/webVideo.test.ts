@@ -8,7 +8,7 @@ import { createProject, type Project } from "@scarlet/timeline";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import { DOWNLOADERS } from "./videoDownloader.js";
-import { aboutWebVideo, captionLines, captionTrack, partTimeoutMs, saveWebVideoPart, searchWebVideos, webVideoCaptions } from "./webVideo.js";
+import { aboutWebVideo, captionLines, captionTrack, partTimeoutMs, saveWebVideoPart, searchWebVideos, webVideoCaptions, youtubeVideoOf } from "./webVideo.js";
 
 let directory: string;
 let workspace: ScarletApp;
@@ -47,6 +47,7 @@ if (args.includes("--flat-playlist") && args.includes("-J")) {
   if (url.includes("hung-page")) return setInterval(() => {}, 1000);
   // Read again once its addresses stopped working, the page takes a moment.
   if (url.includes("expired") && readFileSync(process.env.CALLS, "utf8").split('"-J"').length > 2) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
+  if (url.includes("SameVideo01")) { console.log(JSON.stringify({ title: "Shared", webpage_url: "https://www.youtube.com/watch?v=SameVideo01", duration: 90 })); process.exit(0); }
   if (url.includes("list")) { console.log(JSON.stringify({ _type: "playlist", entries: [] })); process.exit(0); }
   if (url.includes("inside-sub")) { console.log(JSON.stringify({ title: "Inside sub", webpage_url: url, formats: [{ url: "https://example.com/video.mp4" }], subtitles: { en: [{ url: "http://127.0.0.1:4317/sub.vtt" }] } })); process.exit(0); }
   if (url.includes("inside")) { console.log(JSON.stringify({ title: "Inside", webpage_url: url, formats: [{ url: "http://192.168.1.20/video.mp4" }] })); process.exit(0); }
@@ -215,6 +216,26 @@ describe("videos from the web", () => {
 
     const silent = await (await api("POST", `/projects/${project.id}/web-videos`, { url: "https://example.com/watch?v=silent" })).json() as { video: { title: string }; captions?: unknown };
     expect([silent.video.title, silent.captions]).toEqual(["Agents at work", undefined]);
+  });
+
+  it("knows a YouTube video by any of its links, and no other link", () => {
+    for (const link of ["https://youtu.be/SameVideo01?si=abc", "https://www.youtube.com/watch?v=SameVideo01&t=42s", "https://m.youtube.com/watch?v=SameVideo01",
+      "https://youtube.com/shorts/SameVideo01", "https://www.youtube.com/embed/SameVideo01/"]) expect(youtubeVideoOf(link), link).toBe("SameVideo01");
+    for (const link of ["https://www.youtube.com/clip/SameVideo01", "https://example.com/watch?v=SameVideo01", "https://notyoutube.com/watch?v=SameVideo01",
+      "https://www.youtube.com/watch?v=short", "not a link"]) expect(youtubeVideoOf(link), link).toBeUndefined();
+  });
+
+  it.skipIf(process.platform === "win32" || !!process.env.SCARLET_TEST_WEB_VIDEO)("finds a shared link's reading under the video's own address, and forgets both together", async () => {
+    const signal = new AbortController().signal, shared = "https://youtu.be/SameVideo01?si=abc";
+    const reads = () => calls().filter(args => args.includes("-J")).map(args => args.at(-1));
+    const { url } = await aboutWebVideo(workspace.ctx, shared, signal);
+    expect(url).toBe("https://www.youtube.com/watch?v=SameVideo01");
+    await aboutWebVideo(workspace.ctx, url, signal);
+    expect(reads()).toEqual([shared]);
+    await saveWebVideoPart(workspace.ctx, project.id, url, { from: 70, to: 72, height: 360 }, signal);
+    expect(reads()).toEqual([shared, url]);
+    await aboutWebVideo(workspace.ctx, shared, signal);
+    expect(reads()).toEqual([shared, url, shared]);
   });
 
   it.skipIf(process.platform === "win32" || !!process.env.SCARLET_TEST_WEB_VIDEO)("distinguishes failed web video results from missing captions and empty searches", async () => {

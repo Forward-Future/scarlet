@@ -1,4 +1,4 @@
-import { clipEnd, firstIndex, intervalCandidates, mainFootage, makeTimeMap, timelineDuration, type TimeRange, type Timeline } from "@scarlet/timeline";
+import { clipEnd, firstIndex, intervalCandidates, mainFootage, makeTimeMap, timelineDuration, type TimeMap, type TimeRange, type Timeline } from "@scarlet/timeline";
 
 export interface Removal {
   /** The footage that came out, in the clock of the earlier version. */
@@ -12,7 +12,28 @@ export interface Removal {
  * join on `now`. Footage `now` added or holds in another order isn't counted.
  */
 export function removedSince(before: Timeline, now: Timeline, fps: number): Removal[] {
-  const toBefore = makeTimeMap(now, before, fps);
+  return since(before, now, fps).removals.map(({ removed, at }) => ({ removed: { ...removed }, at }));
+}
+
+/** `makeTimeMap(now, before, fps)`, shared with `removedSince`. */
+export function timeMapBack(before: Timeline, now: Timeline, fps: number): TimeMap {
+  return since(before, now, fps).toBefore;
+}
+
+/** Every cut of a pass is prepared against the same two versions, so each earlier one keeps its last comparison. */
+const compared = new WeakMap<Timeline, { now: Timeline; fps: number; toBefore: TimeMap; removals: Removal[] }>();
+
+function since(before: Timeline, now: Timeline, fps: number) {
+  let pair = compared.get(before);
+  if (!pair || pair.now !== now || pair.fps !== fps) {
+    const toBefore = makeTimeMap(now, before, fps);
+    pair = { now, fps, toBefore, removals: readRemovals(before, now, fps, toBefore) };
+    compared.set(before, pair);
+  }
+  return pair;
+}
+
+function readRemovals(before: Timeline, now: Timeline, fps: number, toBefore: TimeMap): Removal[] {
   const end = timelineDuration(now), beforeEnd = timelineDuration(before);
   const points = new Set([0, end]);
   for (const track of now.tracks) for (const clip of track.clips) {

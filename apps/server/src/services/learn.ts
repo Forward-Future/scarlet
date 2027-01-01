@@ -368,6 +368,59 @@ async function speechGapSamples(ctx: Ctx, learnId: string, videoId: string, file
   return { source: "voice activity", through, windows: gapsBetween(spans) };
 }
 
+async function measureLoudness(filePath: string, analyzedSeconds: number, signal?: AbortSignal) {
+  const measurements: Partial<LearnVideoMeasurements> = {};
+  // Integrated loudness / LRA / true peak via ebur128 (parse strictly from Summary: block).
+  let inSummary = false;
+  let integratedLufs: number | undefined;
+  let loudnessRangeLu: number | undefined;
+  let truePeakDbfs: number | undefined;
+  try {
+    await run(
+      resolveFfmpeg(),
+      [
+        "-hide_banner",
+        "-nostdin",
+        "-loglevel",
+        "info",
+        ...LOCAL_MEDIA_INPUT,
+        "-t",
+        String(analyzedSeconds),
+        "-i",
+        filePath,
+        "-vn",
+        "-af",
+        "ebur128=peak=true",
+        "-f",
+        "null",
+        "-",
+      ],
+      {
+        signal,
+        onStderrLine(line) {
+          if (/\bSummary:\s*$/.test(line)) {
+            inSummary = true;
+            return;
+          }
+          if (!inSummary) return;
+          const iMatch = /\bI:\s*(-?[0-9]+(?:\.[0-9]+)?)\s*LUFS/.exec(line);
+          if (iMatch) integratedLufs = Number(iMatch[1]);
+          const lraMatch = /\bLRA:\s*([0-9]+(?:\.[0-9]+)?)\s*LU\b/.exec(line);
+          if (lraMatch) loudnessRangeLu = Number(lraMatch[1]);
+          const peakMatch = /\bPeak:\s*(-?[0-9]+(?:\.[0-9]+)?)\s*dBFS/.exec(line);
+          if (peakMatch) truePeakDbfs = Number(peakMatch[1]);
+        },
+      },
+    );
+    if (integratedLufs !== undefined && Number.isFinite(integratedLufs)) measurements.integratedLufs = round1(integratedLufs);
+    if (loudnessRangeLu !== undefined && Number.isFinite(loudnessRangeLu)) measurements.loudnessRangeLu = round1(loudnessRangeLu);
+    if (truePeakDbfs !== undefined && Number.isFinite(truePeakDbfs)) measurements.truePeakDbfs = round1(truePeakDbfs);
+  } catch {
+    // Best-effort loudness measurement.
+  }
+  return measurements;
+}
+
 async function measureReferenceVideo(
   filePath: string,
   analyzedSeconds: number,
@@ -375,6 +428,8 @@ async function measureReferenceVideo(
   signal?: AbortSignal,
 ): Promise<{ measurements: LearnVideoMeasurements; sceneTimes: number[] }> {
   const sceneTimes: number[] = [];
+  // The sound is one light pass beside the pictures, which take far longer to decode.
+  const loudness = hasAudio ? measureLoudness(filePath, analyzedSeconds, signal) : undefined;
 
   // 1. Scene cuts via downscaled select + showinfo (reads stderr line by line).
   try {
@@ -431,56 +486,7 @@ async function measureReferenceVideo(
     ...(shotLengths.length && { medianShotSeconds: round2(median(shotLengths)!) }),
   };
 
-  if (hasAudio) {
-    // 2. Integrated loudness / LRA / true peak via ebur128 (parse strictly from Summary: block).
-    let inSummary = false;
-    let integratedLufs: number | undefined;
-    let loudnessRangeLu: number | undefined;
-    let truePeakDbfs: number | undefined;
-    try {
-      await run(
-        resolveFfmpeg(),
-        [
-          "-hide_banner",
-          "-nostdin",
-          "-loglevel",
-          "info",
-          ...LOCAL_MEDIA_INPUT,
-          "-t",
-          String(analyzedSeconds),
-          "-i",
-          filePath,
-          "-vn",
-          "-af",
-          "ebur128=peak=true",
-          "-f",
-          "null",
-          "-",
-        ],
-        {
-          signal,
-          onStderrLine(line) {
-            if (/\bSummary:\s*$/.test(line)) {
-              inSummary = true;
-              return;
-            }
-            if (!inSummary) return;
-            const iMatch = /\bI:\s*(-?[0-9]+(?:\.[0-9]+)?)\s*LUFS/.exec(line);
-            if (iMatch) integratedLufs = Number(iMatch[1]);
-            const lraMatch = /\bLRA:\s*([0-9]+(?:\.[0-9]+)?)\s*LU\b/.exec(line);
-            if (lraMatch) loudnessRangeLu = Number(lraMatch[1]);
-            const peakMatch = /\bPeak:\s*(-?[0-9]+(?:\.[0-9]+)?)\s*dBFS/.exec(line);
-            if (peakMatch) truePeakDbfs = Number(peakMatch[1]);
-          },
-        },
-      );
-      if (integratedLufs !== undefined && Number.isFinite(integratedLufs)) measurements.integratedLufs = round1(integratedLufs);
-      if (loudnessRangeLu !== undefined && Number.isFinite(loudnessRangeLu)) measurements.loudnessRangeLu = round1(loudnessRangeLu);
-      if (truePeakDbfs !== undefined && Number.isFinite(truePeakDbfs)) measurements.truePeakDbfs = round1(truePeakDbfs);
-    } catch {
-      // Best-effort loudness measurement.
-    }
-  }
+  Object.assign(measurements, await loudness);
 
   return { measurements, sceneTimes: dedupedScenes };
 }
@@ -584,6 +590,8 @@ async function extractLearnKeyFrames(ctx: Ctx, filePath: string, frameDir: strin
 async function prepareLearnVideo(ctx: Ctx, learnId: string, videoId: string, filePath: string): Promise<void> {
   const signal = ctx.shutdown;
   const started = Date.now();
+  const stopSpeech = new AbortController();
+  let speech: Promise<LearnVideoMeasurements["speechGaps"]> | undefined;
   try {
     const lane = pictureLane(ctx);
     const probed = await lane.run(signal => ctx.render.probeMedia(filePath, signal), { priority: "background", signal });
@@ -612,21 +620,16 @@ async function prepareLearnVideo(ctx: Ctx, learnId: string, videoId: string, fil
 
     // 2. Measurements share the same bounded sample.
     const through = Math.max(0.1, Math.min(duration || MAX_ANALYSIS_SECONDS, MAX_ANALYSIS_SECONDS));
-    const { measurements, sceneTimes } = await lane.run(async signal => {
-      const measured = await measureReferenceVideo(filePath, through, hasAudio, signal);
-      signal.throwIfAborted();
+    const { measurements, sceneTimes } = await lane.run(async turn => {
+      // Speech needs nothing the pictures say, so it is heard while they are read. It starts with this video's turn,
+      // which keeps a study's other videos from all being heard at once.
+      if (hasAudio) speech ??= speechGapSamples(ctx, learnId, videoId, filePath, through, AbortSignal.any([signal, stopSpeech.signal]))
+        .catch(() => undefined);
+      const measured = await measureReferenceVideo(filePath, through, hasAudio, turn);
+      turn.throwIfAborted();
       return measured;
     }, { priority: "background", signal });
     if (signal.aborted) return;
-
-    // Let go of the picture lane before waiting for local recognition.
-    if (hasAudio) {
-      try {
-        measurements.speechGaps = await speechGapSamples(ctx, learnId, videoId, filePath, through, signal);
-      } catch {
-        if (signal.aborted) return;
-      }
-    }
 
     // 3. Smart key frames (for agent & Compare view)
     const frameDir = join(ctx.paths.learnFrames(learnId), videoId);
@@ -652,6 +655,10 @@ async function prepareLearnVideo(ctx: Ctx, learnId: string, videoId: string, fil
         // Stills and direct clip inspection remain available for unsupported media.
       }
     }
+    // The picture lane is free while local recognition finishes.
+    const speechGaps = await speech;
+    if (signal.aborted) return;
+    if (speechGaps) measurements.speechGaps = speechGaps;
     updateVideoInSession(ctx, learnId, videoId, v => ({
       ...v,
       closingSheet,
@@ -669,6 +676,8 @@ async function prepareLearnVideo(ctx: Ctx, learnId: string, videoId: string, fil
     }));
     ctx.log(`[learn] ${learnId}/${videoId} ready (${Math.round(duration)}s, ${keyFrames.length} frames) in ${humanDuration(Date.now() - started)}`);
   } catch (error) {
+    stopSpeech.abort();
+    await speech;
     if (signal.aborted) return;
     const msg = clip(errorMessage(error), 260) || "Couldn't read that video.";
     ctx.log(`[learn] ${learnId}/${videoId} failed: ${msg}`);
@@ -677,6 +686,9 @@ async function prepareLearnVideo(ctx: Ctx, learnId: string, videoId: string, fil
       status: "failed",
       error: msg,
     }));
+  } finally {
+    stopSpeech.abort();
+    await speech;
   }
 }
 

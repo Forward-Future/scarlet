@@ -26,6 +26,7 @@ import { computerCrowded } from "./computerLoad.js";
 import { editorFirst } from "./editorFirst.js";
 import { availableMemory, effectiveRenderLimits } from "./machine.js";
 import { emissionStore, emissionStorePaths, recordingWav } from "./recordingAudio.js";
+import { sharedEmissions } from "./sharedEmissions.js";
 import { VERBATIM_PROMPT as verbatim } from "../transcribe/saidWords.js";
 import { handOver, SEAM_CONTEXT, segmentsWithin } from "../transcribe/seams.js";
 import { alignerHeard, SAMPLE_RATE } from "../transcribe/ctcAlign.js";
@@ -387,7 +388,8 @@ export function dialogueDetector(ctx: Ctx) {
           // model's output for this audio is the recording's: what its transcript's alignment has saved is read, and
           // the rest is inferred from the whole recording's decode and saved for the transcript.
           try {
-            const emissions = { file: await emissionStore(ctx, projectId, file, pageAudio(media, stream)), offset: at.from, duration: at.to - at.from, wav: async () => recording.wav };
+            const emissions = { file: await emissionStore(ctx, projectId, file, pageAudio(media, stream)), offset: at.from, duration: at.to - at.from,
+              shared: sharedEmissions(ctx, projectId, media.id, file, pageAudio(media, stream)), wav: async () => recording.wav };
             const words = await alignWords(ctx, at.wav, speech.value.segments, { language: speech.value.language ?? policy.settings.language, signal, emissions });
             return { acoustic, activity, words, unaligned: false };
           } catch (err) {

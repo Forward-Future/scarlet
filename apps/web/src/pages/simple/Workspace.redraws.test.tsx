@@ -454,6 +454,20 @@ describe("a redraw of the workspace that has nothing to do with the requests", (
     expect(retryTask).not.toHaveBeenCalled();
   });
 
+  it("draws again only the request whose tokens were reported", async () => {
+    await open();
+    const report = (id: string, totalTokens: number) => act(async () => useProjectStore.setState(s => ({
+      current: s.current && { ...s.current, taskUsage: { ...s.current.taskUsage, [id]: { totalTokens } as never } },
+    })));
+    await report("task_words", 10);
+    const before = drawn.turns;
+    await report("task_words", 20);
+    expect(drawn.turns).toBe(before);
+    await report("task_3", 30);
+    expect(drawn.turns - before).toBeGreaterThan(0);
+    expect(drawn.turns - before).toBeLessThan(REQUESTS);
+  });
+
   it("still draws every request again when what they show changes", async () => {
     await open();
     const turnsBefore = drawn.turns;

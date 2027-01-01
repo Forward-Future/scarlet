@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -396,5 +396,34 @@ describe.skipIf(process.platform === "win32")("reading a recording's letters whi
     expect(windows.slice(3).sort()).toEqual(["0", "592", "missed"]);
     gate.resolve();
     expect(said(await two)).toHaveLength(9);
+  });
+
+  it.each([false, true])("takes the letters another project has of the same recording, with the same result (room for two: %s)", async room => {
+    const plain = await plainly();
+    const again = (id: string) => {
+      project = ctx.repos.projects.insert(createProject(id));
+      ctx.paths.ensureProject(project.id);
+      const file = join(ctx.paths.media(project.id), `${id}.wav`);
+      writeFileSync(file, "same recording");
+      const { size, mtimeMs, ctimeMs } = statSync(file);
+      return ctx.repos.projects.putMedia(project.id, { id, name: id, path: `${id}.wav`, kind: "audio", duration: SECONDS, hasAudio: true,
+        hash: createHash("sha256").update("same recording").digest("hex"), fingerprintStamp: { size, mtimeMs, ctimeMs } }, "ready");
+    };
+    crisperWorker.roomForTwo = false;
+    const first = again("first");
+    expect(said(await transcribeMedia(ctx, project.id, first))).toEqual(plain.words);
+    expect(aligner.runs.length).toBeGreaterThan(0);
+    aligner.runs.length = 0;
+    windows.length = 0;
+    asked.length = 0;
+    crisperWorker.roomForTwo = room;
+    const second = again("second");
+    expect(said(await transcribeMedia(ctx, project.id, second))).toEqual(plain.words);
+    expect(await letters(second)).toEqual(plain.letters);
+    expect(windows).toEqual(plain.windows);
+    // Only what no word needed is left to read ahead.
+    expect(aligner.runs).toHaveLength(room ? ahead().flat().length : 0);
+    expect(aligner.runs.length).toBeLessThan(47);
+    expect(logged.some(line => line.includes("reading_reused what=emissions"))).toBe(true);
   });
 });

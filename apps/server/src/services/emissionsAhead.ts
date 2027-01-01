@@ -26,6 +26,7 @@ import { errorMessage } from "../util.js";
 import { audioLane } from "./audioWork.js";
 import { editorFirst } from "./editorFirst.js";
 import { emissionStore } from "./recordingAudio.js";
+import { sharedEmissions } from "./sharedEmissions.js";
 
 /** Windows of at most 30 s read in one turn of the audio lane, so other work waits no longer than for a short turn of alignment. */
 const WINDOWS_A_TURN = 4;
@@ -54,8 +55,18 @@ export function readEmissionsAhead(ctx: Ctx, projectId: string, mediaId: string,
     const windows = planChunks(samples);
     // A recording transcribed before has the windows its words needed.
     const saved = await EmissionFile.open(await emissionStore(ctx, projectId, source, audio));
-    const missing = saved?.samples === samples ? saved.missing(0, saved.frames) : [...windows.keys()];
+    let missing = saved?.samples === samples ? saved.missing(0, saved.frames) : [...windows.keys()];
     await saved?.close();
+    // Alignment takes what another project has of the same recording.
+    const elsewhere = missing.length ? await sharedEmissions(ctx, projectId, mediaId, source, audio)() : undefined;
+    const shared = elsewhere && await EmissionFile.open(elsewhere).catch(() => null);
+    if (shared) {
+      if (shared.samples === samples) {
+        const lacking = new Set(shared.missing(0, shared.frames));
+        missing = missing.filter(index => lacking.has(index));
+      }
+      await shared.close();
+    }
     while (missing.length) {
       await ctx.renders.waitForMediaRoom(projectId, until);
       const began = await audioLane(ctx).run({ mediaId, kind: "alignment" }, until, async () => {

@@ -22,7 +22,7 @@ import { putBackTidiedWords, type SaidPage } from "../transcribe/saidWords.js";
 /** Backoff before automatically resuming a transcription interrupted by a transient network or provider drop. */
 const TRANSCRIBE_RETRY_MS = [10_000, 30_000, 90_000];
 import { fillTranscriptHoles } from "../transcribe/transcriptHoles.js";
-import { alignmentVersion, alignsLanguage, alignTranscript, measureInTurn, readsEnglishSpeech, type AlignmentCheckpoint } from "../transcribe/wordAlign.js";
+import { alignmentVersion, alignsLanguage, alignTranscript, measureInTurn, readsEnglishSpeech, type AlignmentCheckpoint, type EmissionSource } from "../transcribe/wordAlign.js";
 import { errorMessage } from "../util.js";
 import { audioLane, pageWhisperLane, whisperLane, type AudioLane, type AudioWork } from "./audioWork.js";
 import { scanAheadOfPasses } from "./dialoguePrefetch.js";
@@ -31,6 +31,7 @@ import { readPicturesAhead } from "./pictureAhead.js";
 import { runLocalRecognition } from "./localRecognition.js";
 import { quietProgress } from "./progressSave.js";
 import { emissionStore, keepDecode } from "./recordingAudio.js";
+import { sharedEmissions } from "./sharedEmissions.js";
 import { matchesSpeakerStream } from "./recordingSpeakers.js";
 import { createTask, hasTranscript, saveTask } from "./tasks.js";
 import { claimTranscriptionWork, ELEVENLABS_UPLOAD_INTERRUPTED, openTranscriptionWork, transcriptionIdentity, transcriptionInterruption, type TranscriptionResume } from "./transcriptionWork.js";
@@ -301,6 +302,7 @@ interface PostAlignContext {
   signal: AbortSignal;
   /** Emissions read before the words were known. */
   ahead: string | undefined;
+  shared: EmissionSource["shared"];
   /** Words were placed before a restart. */
   heardBefore: boolean;
   onHold: TranscribeInput["onHold"];
@@ -328,7 +330,7 @@ async function fillAlignedHoles(p: PostAlignContext, alignable: boolean, moreAft
       align: async found => alignTranscript(p.ctx, {
         source: p.src, wav: full, audio: heardAudio(p.asset),
         language: p.language, segments: found, signal: p.signal,
-        emissions, ahead: p.ahead, work: p.alignment,
+        emissions, ahead: p.ahead, shared: p.shared, work: p.alignment,
         more: moreAfter && p.lane === audioLane(p.ctx),
       }),
     });
@@ -383,7 +385,7 @@ async function restoreTidiedWords(
         if (!emissions) return undefined;
         const [from, to] = emissions.frameRange(start, end);
         if (emissions.missing(from, to).length) {
-          await measureInTurn(p.ctx, { file, wav: async () => full }, [{ start, end }], p.signal, p.alignment, p.lane === audioLane(p.ctx) && !p.lane.focusedOn(p.asset.id));
+          await measureInTurn(p.ctx, { file, shared: p.shared, wav: async () => full }, [{ start, end }], p.signal, p.alignment, p.lane === audioLane(p.ctx) && !p.lane.focusedOn(p.asset.id));
           await emissions.close();
           store = null;
           emissions = await opened();
@@ -589,8 +591,9 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
     const speakersFirst = () => ctx.speakers.beside && passReading() ? ctx.speakers.awaitedByPass(projectId) : undefined;
     let publishedThrough = saved.alignment?.through ?? 0;
     const finishedAlignment = saved.alignment?.complete;
+    const shared = sharedEmissions(ctx, projectId, asset.id, src, heardAudio(asset));
     const aligned = finishedAlignment ? result.segments : await alignTranscript(ctx, { source: src, wav, audio: heardAudio(asset), language, segments: result.segments, signal, resume: saved.alignment,
-      emissions: alignable ? await emissionStore(ctx, projectId, src, heardAudio(asset)) : undefined, ahead: ahead?.file, hold: speakersFirst,
+      emissions: alignable ? await emissionStore(ctx, projectId, src, heardAudio(asset)) : undefined, ahead: ahead?.file, shared, hold: speakersFirst,
       work: alignment, more: provider.name === "whispercpp" && lane === audioLane(ctx), onProgress: progress.aligning,
       onFailure: () => { alignmentFailed = true; },
       onTurn: (soFar, through, cursor) => {
@@ -601,7 +604,7 @@ async function runTranscription(ctx: Ctx, projectId: string, asset: MediaAsset, 
     // minute-by-minute verbatim reread so an interruption during reread resumes from the last completed minute.
     // CrisperWhisper's lane may have gone on to the next recording, which has it for minutes.
     const postCtx: PostAlignContext = { ctx, projectId, asset, src, wav, provider, language, lane: beside ? pageWhisperLane(ctx, provider.separateWhisperLane) : lane, work, alignment, signal,
-      ahead: ahead?.file, heardBefore: !!saved.alignment?.through, onHold };
+      ahead: ahead?.file, shared, heardBefore: !!saved.alignment?.through, onHold };
     const willReread = alignable && !alignmentFailed && rereadsTidiedWords(provider, language);
     const withHoles = finishedAlignment && saved.saidPages.length > 0
       ? aligned

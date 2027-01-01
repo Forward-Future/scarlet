@@ -774,6 +774,37 @@ describe("drawing a graphic", () => {
     expect((await card("red")).reused).toBe(true);
   });
 
+  it("measures a graphic's edges while its check pictures are drawn, and reports a failed measurement", async () => {
+    drawing.renderGraphic.mockImplementation(async (opts: { output: string }) => {
+      writeFileSync(opts.output, "fake-mov");
+      return { output: opts.output, frames: 90, missingFonts: [], installedFonts: [], problems: [], elapsedMs: 5 };
+    });
+    workspace.ctx.render.hashFile = async () => `hash_${Math.random()}`;
+    workspace.ctx.render.probeMedia = async () => ({ kind: "video", duration: 3, fps: 30, width: 1920, height: 1080, hasAudio: false, hasAlpha: true } as never);
+    const pictured = Promise.withResolvers<void>(), edges = Promise.withResolvers<void>();
+    drawing.graphicCoverage.mockImplementation(async (_movie: string, times: number[]) => {
+      if (times.includes(0)) edges.resolve();
+      else await pictured.promise;
+      return times.map(time => time <= 0.01 ? { time, box: null } : { time, box: { left: 0, top: 0, right: 1, bottom: 1 }, opaqueShare: 1 });
+    });
+    drawing.graphicOver.mockImplementation(async () => {
+      pictured.resolve();
+      await edges.promise;
+      return Buffer.from("over");
+    });
+    const added = await draw({ options: { duration: 3, checkTimes: [1.5], pictures: true } });
+    expect((added.media as { graphic?: unknown })?.graphic).toMatchObject({ fullFrame: true, fadesIn: true });
+    expect(added.checks).toMatchObject([{ time: 1.5, jpeg: Buffer.from("over").toString("base64") }]);
+
+    for (const pictures of [true, false]) {
+      drawing.graphicCoverage.mockRejectedValue(new Error("unreadable movie"));
+      drawing.graphicOver.mockImplementation((_f: string, _t: number, _b: unknown, _s: unknown, { signal }: { signal: AbortSignal }) =>
+        new Promise((_, reject) => signal.aborted ? reject(signal.reason) : signal.addEventListener("abort", () => reject(signal.reason))));
+      await expect(draw({ html: `<p>${pictures}</p>`, options: { duration: 3, pictures } })).rejects.toThrow("unreadable movie");
+    }
+    expect(readdirSync(workspace.ctx.paths.tmp).filter(name => name.startsWith("graphic-"))).toEqual([]);
+  });
+
   it("measures the opaque area and both animated edges of full-screen graphics and overlays", async () => {
     const mockMovie = async (opts: { output: string }) => {
       writeFileSync(opts.output, "fake-mov");

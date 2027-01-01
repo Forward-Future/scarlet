@@ -138,9 +138,31 @@ interface Reading { folder: string; info: string; about: WebVideoAbout; raw: Rec
 const readings = new Map<string, Promise<Reading>>();
 const parts = new Map<string, { folder: string; file: string; projectId: string }>();
 
-function forget(key: string, reading: Promise<Reading>) {
-  if (readings.get(key) === reading) readings.delete(key);
+function forget(reading: Promise<Reading>) {
+  for (const [key, kept] of readings) if (kept === reading) readings.delete(key);
   void reading.then(r => letGo(r.folder), () => {});
+}
+
+/** The YouTube video a link names, however the link is written. A clip of one, or any other site's link, names none. */
+export function youtubeVideoOf(link: string): string | undefined {
+  let url: URL;
+  try { url = new URL(link); } catch { return; }
+  const host = url.hostname.replace(/^(?:www|m|music)\./, "");
+  const id = host === "youtu.be" ? /^\/([^/]+)\/?$/.exec(url.pathname)?.[1]
+    : host !== "youtube.com" ? undefined
+    : url.pathname === "/watch" ? url.searchParams.get("v") ?? undefined
+    : /^\/(?:shorts|embed|live)\/([^/]+)\/?$/.exec(url.pathname)?.[1];
+  return id && YOUTUBE_ID_RE.test(id) ? id : undefined;
+}
+
+/**
+ * Keep a reading under the address it gives for itself too. That is the address callers are told and ask with next,
+ * so a shared link with its tracking or start time would otherwise have the same page read twice.
+ */
+function keepUnderOwnAddress(asked: string, own: string, reading: Promise<Reading>) {
+  const id = youtubeVideoOf(asked);
+  if (!id || own === asked || youtubeVideoOf(own) !== id || readings.get(asked) !== reading || readings.has(own)) return;
+  readings.set(own, reading);
 }
 
 /** yt-dlp's own last word on why it stopped, without its prefix. Includes ffmpeg's underlying input error when yt-dlp reports only a bare exit code. */
@@ -278,7 +300,7 @@ async function publicOnly(raw: Record<string, unknown>) {
 function read(ctx: Ctx, url: string, signal: AbortSignal): Promise<Reading> {
   const known = readings.get(url);
   if (known) {
-    return known.then(r => Date.now() - r.at < KEEP_MS ? r : (forget(url, known), read(ctx, url, signal)),
+    return known.then(r => Date.now() - r.at < KEEP_MS ? r : (forget(known), read(ctx, url, signal)),
       (error: unknown) => {
         // A caller who waited for a page that never came has waited long enough.
         if (error instanceof HttpError && error.code === "video_timeout") throw error;
@@ -312,9 +334,9 @@ function read(ctx: Ctx, url: string, signal: AbortSignal): Promise<Reading> {
     }
   })();
   readings.set(url, reading);
-  reading.then(r => { r.kept = reading; }, () => { if (readings.get(url) === reading) readings.delete(url); });
+  reading.then(r => { r.kept = reading; keepUnderOwnAddress(url, r.about.url, reading); }, () => { if (readings.get(url) === reading) readings.delete(url); });
   // Old readings go as new ones come: each holds only a page's worth of text.
-  for (const [key, old] of [...readings].slice(0, -16)) forget(key, old);
+  for (const old of [...new Set(readings.values())].slice(0, -16)) forget(old);
   return reading;
 }
 
@@ -454,7 +476,7 @@ export async function saveWebVideoPart(
   const deadline = AbortSignal.timeout(timeoutMs);
   const attemptSignal = AbortSignal.any([signal, deadline]);
   // Only the reading this part used: another part that failed on it may be downloading from a newer one by now.
-  const forgetReading = () => { if (reading.kept) forget(url, reading.kept); };
+  const forgetReading = () => { if (reading.kept) forget(reading.kept); };
   const timedOutError = () => {
     forgetReading();
     ctx.log(`[web-video] timed out downloading a ${Math.round(to - range.from)} s part for ${logId(projectId)} after ${took(began)}`);

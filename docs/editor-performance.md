@@ -891,3 +891,64 @@ The parts of a first encode add 27 MB for 10 minutes of speech or music, 110–1
 What comes after a trim is encoded again, so one near the start gains nothing. A packet is 1,024 samples, and a trim seldom moves the later sound by a whole number of them: of trims by 1 to 3,000 frames at 48 kHz, 0.1% at 29.97 frames a second, 6% at 30 and 12.5% at 25. The packets after any other are different ones in a fresh encode too.
 
 There is no gain with two encoders (8 to 11 cores, or a busy computer): their soundtrack is cut in two, not in parts of 30 s, and is another file. It took the same time before and after with 8 cores, which was set in the code on the same Mac; with 12 set so, a volume change went from 7.1 to 1.0 s for 10 minutes of speech. Nor is there any for 16 clips or fewer, for effects on the whole mix, or for sound with too little in common (8.1 and 7.7 s for 10 minutes that never matches at its start).
+
+## Seventh pass: masks, stills, sync and work done side by side
+
+This pass went through rendering, the engine, Scarlet's tools and the workspace for work that was done twice or waited for something it didn't need. Each change gives the same pictures, measurements and answers as before.
+
+| What waited | Cause | After |
+| --- | --- | --- |
+| A split screen that glides in and out again, and any moving mask or crop | The edges' keyframes and easing were worked out for every pixel | Once a row. A rectangle's pixels clearly inside or outside it skip the distance to its edge |
+| A still or freeze frame that moves in and then rests | It was placed anew on every frame of every later section | Once in a section where it doesn't move. Masks and moving crops keep the old way |
+| A still with a drop shadow | The shadow was drawn on every frame | Once for an opaque, unturned picture in SDR. See-through pictures keep the old way, where FFmpeg can draw it differently |
+| Syncing long recordings by their sound | Every offset was summed exactly | From about 80 s of offsets on, a Fourier transform finds those that could matter and only they are summed exactly |
+| A recording that another project already has | The letters heard in its sound, which place the words, were read again | The windows needed are copied from that project, and not read ahead |
+| A Learn reference video | Cuts, loudness, speech and key frames came one after another | Loudness and speech are read beside the pictures |
+| A new graphic | Coverage, text, check pictures, its edges and compacting its file came one after another | They run side by side. Frames for reading text are decoded four at a time |
+| A YouTube link with a start time, a tracking tag or a `youtu.be` address | Its page was read again under the plain address | The first reading serves both |
+| The closing check of many joins | The language was looked up in the whole transcript for each join | Once a recording |
+| Pictures of the silences on a page of dialogue | Two at a time, also where the computer decodes three or four | As many as it decodes (18 cores or more) |
+| Getting the cuts of a long pass ready | The two versions were compared again for every cut | Once for the pair |
+| The waveform with loudness leveling on a track and on the mix | The track's whole key was repeated for every clip | It is held once |
+| The chat while a request works | Each report of its tokens redrew every request | Only that request |
+| The workspace when a tab's status or the library changed | What the tabs offer the editor was new each time | It stays the same while what it offers does |
+
+Measured on December 31, 2026 on a Linux computer with 4 cores, main `b26c3039` against this branch, with made-up footage, sound and projects. Renders are FFmpeg 9.1 drawing the picture without encoding it, medians of three taken in turn unless marked. The workspace ran in a simulated page with 600 clips, 40 requests and about 690 edits, without layout or paint. Other rows are single runs.
+
+| Operation | Before | After |
+| --- | ---: | ---: |
+| Split screen held between two glides, 0.5 s at 1080p (once) | 6.2 s | 3.1 s |
+| Split screen gliding, 0.5 s at 540p | 3.2 s | 1.1 s |
+| One 1080p frame of that glide | 827 ms | 344 ms |
+| Moving circle mask, 0.3 s at 540p | 1,458 ms | 412 ms |
+| Moving crop, 0.3 s at 540p | 913 ms | 368 ms |
+| Still resting after a glide, 2 s at 1080p | 2.9 s | 0.5 s |
+| Still with a shadow, 4 s at 1080p | 1.5 s | 0.7 s |
+| The same with a rounded border | 2.0 s | 0.9 s |
+| Sync of two 1-hour recordings that match | 285 ms | 79 ms |
+| Of two that don't | 655 ms | 158 ms |
+| Passages found along two that mostly don't | 2.1 s | 0.6 s |
+| The same three for 30 minutes | 119; 239; 518 ms | 55; 85; 157 ms |
+| A 10-minute 720p Learn reference, without Whisper (two runs) | 26.0–26.9 s | 21.9–22.0 s |
+| Eight frames decoded for reading text | 614 ms | 218 ms |
+| Getting 300 cuts ready; 600 | 300 ms; 904 ms | 96 ms; 143 ms |
+| A frame of the waveform, leveling on a track and the mix, 200 clips | 25 ms | 0.9 ms |
+| A report of a working request's tokens | 26 ms | 6.5 ms |
+
+Not measured here: placing words from another project's reading, which an earlier measurement on an M3 Ultra put at 17.4 s for 16 minutes of speech and 0.4 s with the letters at hand (the sound is still decoded first); the rest of a graphic's checks; the second reading of a YouTube page; and more than two silence pictures at a time. With Whisper, a Learn reference can save up to the shorter of its speech and picture work.
+
+What comes out is what came out before. Every render above has the same hash in both builds, and so do 60 random stills with shadows and held poses on FFmpeg 6.1 and again on 9.1. That comparison used one filter thread, since with several two runs of one shadow can differ by a level in the old build too. Sixty made-up pairs of recordings, with noise, silence, skips or nothing in common, gave the same sync, and the Learn reference the same measurements and frames.
+
+What it costs:
+
+- Graphics and Learn references use more of the computer at once. A graphic's text still has 20 s to be read, now beside the other checks. Speech for a Learn reference starts with that video's turn at the pictures, so a study's videos aren't all heard at once.
+- The sync search holds about 1.5 MB for each hour of sound it searches, while it runs.
+- Only one other project is taken from for a recording's letters. What it lacks is read as before.
+
+Seen and left:
+
+- Reusing whole transcripts and dialogue pages from another project. Those saved so far don't record everything that made them, so it needs a record kept from now on.
+- Reading a first cut's boundaries ahead. Later pages can change an earlier edge, and it would need the dialogue checks.
+- Leaving out the rows of a folded Done list. Some of them are looked up while folded, and opening the list would pay later.
+- Building Before copies only for the edits `edits_list` returns. It gains nothing when one request holds all the cuts.
+- Letting the next Gemini run start before the quota is asked for. The wait couldn't be measured here and the desktop host would need the same change.

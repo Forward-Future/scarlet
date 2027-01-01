@@ -97,6 +97,9 @@ export class EmissionFile {
     await this.handle.write(this.flags, index, 1, HEADER + index);
   }
 
+  /** Whether any window is saved. */
+  get holdsAny() { return this.flags.some(Boolean); }
+
   /** Save the windows in `indices` that `path` holds, a file like this one of the same recording. Returns the rest. */
   async take(path: string, indices: number[]): Promise<number[]> {
     const other = await EmissionFile.open(path, undefined, this.classes).catch(() => null);
@@ -104,7 +107,7 @@ export class EmissionFile {
     try {
       const left: number[] = [];
       for (const index of indices) {
-        const rows = other.samples === this.samples ? await other.read(...this.chunks[index]!.keep).catch(() => undefined) : undefined;
+        const rows = other.samples === this.samples ? await other.read(...this.chunks[index]!.keep, true).catch(() => undefined) : undefined;
         if (rows) await this.write(index, rows);
         else left.push(index);
       }
@@ -112,11 +115,14 @@ export class EmissionFile {
     } finally { await other.close(); }
   }
 
-  /** Log-probabilities of frames [from, to). Every window holding them must be saved. */
-  async read(from: number, to: number): Promise<Float32Array> {
+  /** Log-probabilities of frames [from, to). Every window holding them must be saved. `whole` refuses a file cut short. */
+  async read(from: number, to: number, whole = false): Promise<Float32Array> {
     if (this.missing(from, to).length) throw new Error("Alignment frames were read before they were saved.");
     const bytes = Buffer.alloc(Math.max(0, to - from) * this.classes * 4);
-    if (bytes.length) await this.handle.read(bytes, 0, bytes.length, this.data + from * this.classes * 4);
+    if (bytes.length) {
+      const { bytesRead } = await this.handle.read(bytes, 0, bytes.length, this.data + from * this.classes * 4);
+      if (whole && bytesRead < bytes.length) throw new Error("The recording's alignment store is cut short.");
+    }
     return new Float32Array(bytes.buffer, bytes.byteOffset, bytes.length / 4);
   }
 

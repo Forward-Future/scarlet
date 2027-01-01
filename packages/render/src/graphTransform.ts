@@ -453,6 +453,8 @@ export interface AnimatedTransform {
   usesExtendedEase: boolean;
   /** Maximum scale reached across base and all keyframes (including cubic-bezier overshoot). */
   maxScale: number;
+  /** Clip-local stretches in which x, y, scale, rotation or a crop changes. Outside them the pose holds. */
+  moving?: Array<{ start: number; end: number }>;
   /** Every resolved keyframe (or base) pose, for canvas-coverage checks. */
   poses: Array<{ x: number; y: number; scale: number; rotation: number }>;
 }
@@ -584,6 +586,12 @@ export function resolveTransform(
       continue;
     }
     out[prop] = keyframeExpr(points, T);
+    for (let i = 0; i + 1 < points.length; i++) {
+      const a = points[i]!, b = points[i + 1]!;
+      if (a.value === b.value) continue;
+      // As `keyframeExpr` has it: a hold jumps at its end, and the first move's value is held before it.
+      (out.moving ??= []).push({ start: a.ease === "hold" ? b.time : a.time, end: b.time });
+    }
   }
   return out;
 }
@@ -603,6 +611,11 @@ export function isAnimatedTransform(tf: AnimatedTransform): boolean {
     hasAnimatedCrop(tf) ||
     tf.mask?.animated === true
   );
+}
+
+/** Whether an animated transform keeps one pose from `start` to `end`, in clip-local seconds. */
+export function holdsPose(tf: AnimatedTransform, start: number, end: number): boolean {
+  return !!tf.moving?.length && !tf.mask?.animated && tf.moving.every(move => move.end < start || move.start > end);
 }
 
 /** True when this clip uses canvas-aligned rendering via `smoothTransformStages` (any animation or mask). */
@@ -709,6 +722,12 @@ export function colorToRgba(input: string, fallback: [number, number, number] = 
 }
 
 /**
+ * `setup` worked out at the first pixel of each row and kept for the rest of it. `geq` gives each thread whole rows and
+ * registers of its own. A moving edge's keyframes, with their easing, were otherwise worked out again for every pixel.
+ */
+const perRow = (setup: string, cov: string) => `ifnot(X,${setup});${cov}`;
+
+/**
  * Per-frame subpixel-antialiased crop filter operating in the clip's own image coordinates `(W x H)`.
  * Trims edges in place (keeping picture steady) and optionally rounds the corners of the dynamic cropped rectangle.
  */
@@ -717,18 +736,17 @@ export function animatedCropFilter(tf: AnimatedTransform, tVar = "T"): string {
   const cR = tf.cropRight ? `clip(${tf.cropRight.replaceAll(T, tVar)},0,1)` : fnum(tf.base.cropRight);
   const cT = tf.cropTop ? `clip(${tf.cropTop.replaceAll(T, tVar)},0,1)` : fnum(tf.base.cropTop);
   const cB = tf.cropBottom ? `clip(${tf.cropBottom.replaceAll(T, tVar)},0,1)` : fnum(tf.base.cropBottom);
-  const setup = `st(0,W*(${cL}));st(1,W*(1-(${cR})));st(2,H*(${cT}));st(3,H*(1-(${cB})))`;
+  const setup = `st(0,W*(${cL}));st(1,W*(1-(${cR})));st(2,H*(${cT}));st(3,H*(1-(${cB})));st(7,gt(ld(1),ld(0))*gt(ld(3),ld(2)))`;
   const cr = tf.base.cornerRadius ?? 0;
   let cov: string;
   if (cr > 0) {
-    cov =
-      `${setup};st(4,min(X+0.5-ld(0),ld(1)-(X+0.5)));st(5,min(Y+0.5-ld(2),ld(3)-(Y+0.5)));` +
-      `st(6,min(max(0,ld(1)-ld(0)),max(0,ld(3)-ld(2)))*${fnum(cr)});` +
-      `if(gt(ld(1),ld(0))*gt(ld(3),ld(2)),if(lt(ld(4),ld(6))*lt(ld(5),ld(6)),clip(ld(6)+0.5-hypot(ld(6)-ld(4),ld(6)-ld(5)),0,1),clip(ld(4),0,1)*clip(ld(5),0,1)),0)`;
+    cov = perRow(
+      `${setup};st(5,min(Y+0.5-ld(2),ld(3)-(Y+0.5)));st(6,min(max(0,ld(1)-ld(0)),max(0,ld(3)-ld(2)))*${fnum(cr)})`,
+      `st(4,min(X+0.5-ld(0),ld(1)-(X+0.5)));` +
+      `if(ld(7),if(lt(ld(4),ld(6))*lt(ld(5),ld(6)),clip(ld(6)+0.5-hypot(ld(6)-ld(4),ld(6)-ld(5)),0,1),clip(ld(4),0,1)*clip(ld(5),0,1)),0)`);
   } else {
-    cov =
-      `${setup};if(gt(ld(1),ld(0))*gt(ld(3),ld(2)),` +
-      `clip(X+0.5-ld(0),0,1)*clip(ld(1)-(X+0.5),0,1)*clip(Y+0.5-ld(2),0,1)*clip(ld(3)-(Y+0.5),0,1),0)`;
+    cov = perRow(setup,
+      `if(ld(7),clip(X+0.5-ld(0),0,1)*clip(ld(1)-(X+0.5),0,1)*clip(Y+0.5-ld(2),0,1)*clip(ld(3)-(Y+0.5),0,1),0)`);
   }
   return `geq=lum='p(X,Y)':a='alpha(X,Y)*(${cov})':i=nearest`;
 }
@@ -766,7 +784,7 @@ function maskCoverageExpr(mask: AnimatedMask, tVar = "T"): string {
       proj = `((X+0.5-0.5*W)*ld(3)+(Y+0.5-0.5*H)*ld(4))`;
     }
     const cov = wrapInvert(`clip((ld(2)-${proj})/ld(1)+0.5,0,1)`);
-    return `(${setup};${cov})`;
+    return `(${perRow(setup, cov)})`;
   }
 
   if (mask.shape === "circle") {
@@ -776,10 +794,10 @@ function maskCoverageExpr(mask: AnimatedMask, tVar = "T"): string {
     const feather = numOrExpr(mask.feather, [0, 0.5]);
     const setup =
       `st(0,0.5*hypot(W,H));st(1,max(1,(${feather})*ld(0)));st(2,${rad});` +
-      `st(3,ld(2)*(ld(0)+ld(1))-0.5*ld(1))`;
-    const dist = `hypot(X+0.5-W*(${cx}),Y+0.5-H*(${cy}))`;
+      `st(3,ld(2)*(ld(0)+ld(1))-0.5*ld(1));st(4,W*(${cx}));st(5,Y+0.5-H*(${cy}))`;
+    const dist = "hypot(X+0.5-ld(4),ld(5))";
     const cov = wrapInvert(`if(lte(ld(2),0),0,clip((ld(3)-${dist})/ld(1)+0.5,0,1))`);
-    return `(${setup};${cov})`;
+    return `(${perRow(setup, cov)})`;
   }
 
   // shape === "rect"
@@ -789,12 +807,17 @@ function maskCoverageExpr(mask: AnimatedMask, tVar = "T"): string {
   const rh = numOrExpr(mask.height, [0, 2]);
   const cr = numOrExpr(mask.cornerRadius, [0, 0.5]);
   const feather = numOrExpr(mask.feather, [0, 0.5]);
+  // Most pixels are clearly outside the rectangle or clearly inside it, and only those near its edge need the distance
+  // to it. The distance is never less than the larger of the two offsets less the corner, nor more than that plus the
+  // part of the larger offset past zero. Both limits keep a hundredth of a pixel and a millionth of the picture clear.
   const setup =
     `st(0,0.5*W*(${rw}));st(1,0.5*H*(${rh}));st(2,min(ld(0),ld(1))*2*(${cr}));` +
-    `st(3,abs(X+0.5-W*(${rx}))-(ld(0)-ld(2)));st(4,abs(Y+0.5-H*(${ry}))-(ld(1)-ld(2)));` +
-    `st(5,hypot(max(ld(3),0),max(ld(4),0))+min(max(ld(3),ld(4)),0)-ld(2));st(6,max(1,(${feather})*min(W,H)))`;
-  const cov = wrapInvert(`if(lte(min(ld(0),ld(1)),0),0,clip(-ld(5)/ld(6)+0.5,0,1))`);
-  return `(${setup};${cov})`;
+    `st(7,W*(${rx}));st(4,abs(Y+0.5-H*(${ry}))-(ld(1)-ld(2)));st(6,max(1,(${feather})*min(W,H)));` +
+    `st(8,ld(6)/2+0.01+0.000001*max(W,H));st(9,if(lte(min(ld(0),ld(1)),0),-1e300,ld(8)))`;
+  const edge = `st(5,hypot(max(ld(3),0),max(ld(4),0))+min(max(ld(3),ld(4)),0)-ld(2));${wrapInvert("clip(-ld(5)/ld(6)+0.5,0,1)")}`;
+  const cov = `st(3,abs(X+0.5-ld(7))-(ld(0)-ld(2)));st(5,max(ld(3),ld(4)));` +
+    `if(gt(ld(5)-ld(2),ld(9)),${wrapInvert("0")},if(lt(ld(5)+max(ld(5),0)-ld(2),-ld(8)),${wrapInvert("1")},${edge}))`;
+  return `(${perRow(setup, cov)})`;
 }
 
 /**

@@ -1,6 +1,7 @@
 // Scarlet's waveform cache has one bucket per 20 ms. Compare landmarks across
 // the recordings with every possible offset on the other source clock.
 import { round3 } from "./analysis.js";
+import { syncScreen, type SyncScreen } from "./sync-screen.js";
 
 export const syncRate = 50;
 
@@ -26,6 +27,31 @@ interface Recording {
   peaks: Float64Array;
   variance: Float64Array;
   scores: Float32Array;
+  /** Built at the first search; null where every offset has to be summed. */
+  screen?: SyncScreen | null;
+}
+
+/** Below this many offsets, summing each one directly is as quick. */
+const SCREEN_FROM = 4096;
+/** Under any score that can decide a match: a runner-up this far below the weakest match changes nothing. */
+const SCREEN_FLOOR = 0.69;
+
+function screened(window: Float64Array, centered: Float64Array, energy: number, { peaks, variance, screen }: Recording) {
+  let best = -1, top = -Infinity;
+  const found: number[] = [], scores: number[] = [];
+  screen!(centered, energy, SCREEN_FLOOR, i => {
+    let dot = 0;
+    for (let j = 0; j < window.length; j++) dot += centered[j]! * peaks[i + j]!;
+    const score = Math.fround(dot / Math.sqrt(variance[i]! * energy));
+    found.push(i); scores.push(score);
+    if (score > top) { top = score; best = i; }
+  });
+  if (best < 0 || top < 0.78) return;
+  let runnerUp = 0;
+  for (let n = 0; n < found.length; n++) {
+    if (Math.abs(found[n]! - best) > 2) runnerUp = Math.max(runnerUp, scores[n]!);
+  }
+  if (top - runnerUp > 0.08) return best;
 }
 
 function indexRecording(samples: ArrayLike<number>, width: number): Recording {
@@ -35,12 +61,15 @@ function indexRecording(samples: ArrayLike<number>, width: number): Recording {
 }
 
 /** Start of the one distinct match for this window in the other recording, if there is one. */
-function locate(window: Float64Array, { peaks, variance, scores }: Recording): number | undefined {
+function locate(window: Float64Array, recording: Recording): number | undefined {
+  const { peaks, variance, scores } = recording;
   const width = window.length, count = variance.length;
   const mean = window.reduce((sum, n) => sum + n, 0) / width;
   const centered = window.map(n => n - mean);
   const energy = centered.reduce((sum, n) => sum + n * n, 0);
   if (energy < 1e-8) return;
+  if (recording.screen === undefined) recording.screen = (count >= SCREEN_FROM && syncScreen(peaks, variance, width)) || null;
+  if (recording.screen && energy <= 1e15) return screened(window, centered, energy, recording);
   // Independent neighboring offsets can accumulate together. Each correlation
   // retains its original summation order and float32 confidence rounding.
   const score = (dot: number, v: number) => v > 1e-8 ? dot / Math.sqrt(v * energy) : 0;

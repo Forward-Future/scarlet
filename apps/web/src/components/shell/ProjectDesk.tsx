@@ -23,7 +23,7 @@ import { matchesShortcut } from "../../stores/shortcuts";
 import { GridPreview } from "../player/GridPreview";
 import type { Workspace } from "../player/GridPreviewPlayback";
 import { Icon } from "../ui/primitives";
-import { ProjectDeskContext, type RailStatus } from "./ProjectDeskContext";
+import { ProjectDeskContext, ProjectMenuContext, type RailStatus } from "./ProjectDeskContext";
 import { LibraryOpen, type openFromLibrary } from "./openFromLibrary";
 import { ProjectLayout } from "./ProjectLayout";
 import { ProjectTabs } from "./ProjectTabs";
@@ -103,6 +103,11 @@ function afterPaint(run: () => void) {
   requestAnimationFrame(() => window.setTimeout(once));
   return () => { waiting = false; window.clearTimeout(timer); };
 }
+
+function ProjectMenu() {
+  return useContext(ProjectMenuContext);
+}
+const projectMenu = <ProjectMenu />;
 
 export function ProjectRoute() {
   const prepared = useLoaderData<typeof openFromLibrary>();
@@ -489,6 +494,31 @@ export function ProjectDesk() {
       leavingForLibrary();
       void navigate("/", { state: { newProject: action === "new" } });
     }} />;
+  // The whole editor reads this, and the desk redraws whenever a tab's status or the library changes. So it stays the
+  // same while what it offers does, and its actions run against the desk as it is when they are used.
+  const now = {
+    leavingForLibrary,
+    expandGrid: () => change({ ...session, grid: false, fromGrid: true }),
+    returnToGrid: () => { if (active) select(active, true); },
+  };
+  // Set while drawing: the workspace can expand the grid in a layout effect, before any of the desk's own.
+  const actions = useRef(now);
+  actions.current = now;
+  const [stable] = useState(() => ({
+    leavingForLibrary: () => actions.current.leavingForLibrary(),
+    expandGrid: () => actions.current.expandGrid(),
+    returnToGrid: () => actions.current.returnToGrid(),
+  }));
+  const menu = tabbed && !grid && !showTabs;
+  const canReturn = !grid && !!saved.fromGrid && !!active;
+  const toolsHost = showTabs ? playerToolsHost : null;
+  const desk = useMemo(() => tabbed ? {
+    playerToolsHost: toolsHost,
+    singleProjectMenu: menu && projectMenu,
+    expandGrid: grid ? stable.expandGrid : undefined,
+    returnToGrid: canReturn ? stable.returnToGrid : undefined,
+    cache, leavingForLibrary: stable.leavingForLibrary, reportStatus,
+  } : null, [tabbed, toolsHost, menu, grid, canReturn, stable, cache]);
   // Only the tab controls and grid come and go. Keeping the editor in the same
   // slot preserves its player and project subscription when the preference changes.
   return <>
@@ -496,14 +526,10 @@ export function ProjectDesk() {
     {speaking && showVoiceNotice && <div className="project-voice-notice" role="status">Finish or cancel dictation before switching projects.</div>}
     <div className={tabbed ? "project-desk-body" : "contents"} data-grid={grid || undefined}>
       <div className={tabbed ? "project-desk-editor" : "contents"}>
-        <ProjectDeskContext.Provider value={tabbed ? {
-          playerToolsHost: showTabs ? playerToolsHost : null,
-          singleProjectMenu: !grid && !showTabs && controls,
-          expandGrid: grid ? () => change({ ...session, grid: false, fromGrid: true }) : undefined,
-          returnToGrid: !grid && saved.fromGrid && active ? () => select(active, true) : undefined,
-          cache, leavingForLibrary, reportStatus,
-        } : null}>
-          {!closeMissing && left !== key && <ProjectLayout tabbed={tabbed} />}
+        <ProjectDeskContext.Provider value={desk}>
+          <ProjectMenuContext.Provider value={menu && controls}>
+            {!closeMissing && left !== key && <ProjectLayout tabbed={tabbed} />}
+          </ProjectMenuContext.Provider>
         </ProjectDeskContext.Provider>
         {tabbed && <div ref={slot} className="project-tab-still" data-tab-cover aria-hidden="true" />}
       </div>

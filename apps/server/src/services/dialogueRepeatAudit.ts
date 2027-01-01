@@ -15,6 +15,7 @@ import { round3 } from "../util.js";
 import { linkedTranscript, transcriptLanguage } from "./transcriptReader.js";
 import { sharedDialogueDetector, wordsFromPages } from "./dialogueDetections.js";
 import { emissionStore, recordingWav, type RecordingAudio } from "./recordingAudio.js";
+import { sharedEmissions } from "./sharedEmissions.js";
 import { readBackJoins } from "./editReadBack.js";
 import { joinOf } from "./joinsHeard.js";
 import { getWaveform, waveformKey } from "./waveforms.js";
@@ -814,7 +815,7 @@ export async function auditDialogueAudio(ctx: Ctx, project: Project, tl: Timelin
         if (!store || ranges.some(r => store!.missing(...store!.frameRange(r.start, r.end)).length)) {
           await store?.close(); store = null;
           const wav = async () => (recording ??= await recordingWav(ctx, project.id, mediaId, file, signal, heardAudio(media))).wav;
-          await measureRecordingWords(ctx, mediaId, { file: path, wav }, ranges, signal);
+          await measureRecordingWords(ctx, mediaId, { file: path, shared: sharedEmissions(ctx, project.id, mediaId, file, heardAudio(media)), wav }, ranges, signal);
           store = await EmissionFile.open(path);
         }
         if (!store) throw new Error("The recording's speech measurements are unavailable.");
