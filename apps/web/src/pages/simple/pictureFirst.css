@@ -69,6 +69,8 @@
 }
 .project-tab-tools .project-info-menu { left: auto; right: 0; transform: none; white-space: normal; }
 .project-tab-tools .version-menu { white-space: normal; }
+/* Dialogs opened from these tools read as they do anywhere else. */
+.project-tab-tools dialog { white-space: normal; font-size: 13px; font-weight: 400; }
 .project-tab-tools .version-pill { max-width: 180px; }
 .stage-topbar :is(.version-pill, .picture-mark-tools, .project-info-trigger, .project-add) {
   border-color: transparent;

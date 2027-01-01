@@ -571,10 +571,12 @@
 .activity-panel-head {
   display: flex;
   align-items: baseline;
+  flex-wrap: wrap;
   justify-content: space-between;
-  gap: 8px;
+  gap: 2px 8px;
 }
 .activity-panel-head strong {
+  white-space: nowrap;
   font-size: 12.5px;
   font-weight: 600;
   letter-spacing: -.01em;
