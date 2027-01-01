@@ -1669,8 +1669,8 @@ describe("dialogue plan", () => {
     tl.tracks[1]!.clips = [makeMediaClip("mic", 0, 1.6, 0), makeMediaClip("mic", 3, 4.4, 1.6), makeMediaClip("mic", 1.6, 3, 3)];
     expect((await saved()).line).toMatchObject({ words: "finish first", removes: "finish next first",
       evidence: expect.stringContaining("Between these words the video plays 1.40 s of mic (1.60–3.00 s), and the cut takes that out too.") });
-    // A second microphone running under the mic is under these words, not between them.
-    tl.tracks[0]!.clips = [makeMediaClip("second", 0, 5, 0)];
+    // A second microphone running under the mic is under these words, not between them: “we baked” plays at 1.05–1.85 s.
+    tl.tracks[0]!.clips = [makeMediaClip("second", 0, 1.15, .75)];
     tl.tracks[1]!.clips = [makeMediaClip("mic", 0, 1.6, 0), makeMediaClip("mic", 1.6, 5, 1.6)];
     const beside = (await saved()).line;
     expect(beside).toMatchObject({ words: "finish first", outcome: "cut" });
@@ -1732,8 +1732,8 @@ describe("dialogue plan", () => {
       cuts: [cut({ mediaId: "mic", fromWord: 1, toWord: 1 }), cut({ mediaId, fromWord: word, toWord: word, decision: "keep" })] }, sources);
     // An earlier join faded over twelve frames: “next” sounds from 2.4 s, and the clip that plays “first” runs on to 2.55 s.
     await expect(plan(laidOut([take(0, 2.55, 0), take(3.15, 5, 2.15, 1, 0)]), "mic", 2)).rejects.toThrow("overlaps");
-    // Someone speaks on a second mic while the first is silent.
-    const sure = [{ start: 2.6, end: 3, text: "sure" }], second = await withSecond(t => t >= 2.6 && t < 3 ? .12 : .001, sure, sure);
+    // Someone speaks on a second mic over the word to cut.
+    const sure = [{ start: 1.85, end: 2.2, text: "sure" }], second = await withSecond(t => t >= 1.85 && t < 2.2 ? .12 : .001, sure, sure);
     second.sources.words = async id => id === "second" ? sure : words;
     await expect(plan(second, "second", 0)).rejects.toThrow("overlaps");
   });

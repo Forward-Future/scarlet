@@ -3,6 +3,7 @@ import type { DialogueCutKind, Task } from "@scarlet/shared";
 import type { TimeRange, Timeline } from "@scarlet/timeline";
 import type { DialogueCutInput } from "./dialogue-cut-resolve.js";
 import type { JoinAir } from "./dialogue-join.js";
+import type { BesideInWord } from "./dialogue-other-mics.js";
 
 export type ResolvedCut = Omit<DialogueCutInput, "mediaId" | "fromWord" | "toWord" | "afterWord" | "leave"> & {
   start: number;
@@ -21,6 +22,8 @@ export type ResolvedCut = Omit<DialogueCutInput, "mediaId" | "fromWord" | "toWor
   soundHeld?: string;
   /** Where a word reference's words play. Its edges were placed by Scarlet in the silence beyond them. */
   spoken?: TimeRange;
+  /** Edges of a word reference left inside a word said on another recording. */
+  besideInWord?: BesideInWord[];
   /** Other word ranges that leave the same words playing and found measured quiet at both edges. */
   cleanAlternatives?: Array<{ fromWord: number; toWord: number }>;
   /** The room tone a range in seconds asked its join to leave, with `leave` or `voiceIn`. */
