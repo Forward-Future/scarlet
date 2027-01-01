@@ -7,7 +7,7 @@ import { useProjectStore } from "../../stores/project";
 import { closeTrashedTab, tabKey } from "../../stores/projectTabs";
 import { peerStatus } from "../../lib/deviceScope";
 import { changeFileSend, removeCachedProject } from "../../lib/linkedDevices";
-import { expandDroppedPaths, folderMessage, limitedFolderMessage } from "../../lib/expandMediaPaths";
+import { expandDroppedPaths, folderMessage } from "../../lib/expandMediaPaths";
 import { refusedFiles } from "../../lib/requestError";
 
 export type LibraryProject = ProjectSummary & { device?: DeviceIdentity; offline?: boolean; reconnecting?: boolean };
@@ -95,5 +95,5 @@ export async function addDeviceFiles(device:string,project:string,paths:string[]
     }
   }
   const references = sources.length < files.length ? "Add reference files on the computer that holds the project." : "";
-  return [...unreadable, references, limitedFolderMessage(limitedFolders)].filter(Boolean).join(" ");
+  return [...unreadable, references, said].filter(Boolean).join(" ");
 }

@@ -454,7 +454,9 @@ export function editDetail(change: Partial<Change> | undefined, edit: DetailEdit
       }
       // Voice cleanup is named only where this edit put it on or changed it, read against the version the edit was made
       // on: an edit to another effect of a clip already cleaned didn't. Until that version is read, only a voice edit did.
-      const was = before?.tracks.flatMap(t => t.clips).find(c => c.id === op.clipId);
+      // A piece the edit split off had what the clip it came from had.
+      const source = splitFrom.get(op.clipId as string) ?? op.clipId;
+      const was = before?.tracks.flatMap(t => t.clips).find(c => c.id === source);
       const cleanupChanged = before ? JSON.stringify(cleanupOf(patch.effects)) !== JSON.stringify(cleanupOf(was?.kind === "media" ? was.effects : undefined))
         : edit.kind === "voice";
       if ("effects" in patch && cleanupChanged) {

@@ -436,6 +436,16 @@ it("lets a 1080p project switch up to 4K or down to 720p via the Resolution pick
   }));
 });
 
+it("lets a project matched to footage of an unusual size go back to that size after another is picked", async () => {
+  seedProject({ aspect: "16:9", width: 1600, height: 900 });
+  useUiStore.setState({ projectSettingsOpen: true });
+  await mount(<ProjectSettingsDrawer />);
+  await selectOption(el.querySelector("#ps-resolution")!, "1080p · 1920×1080");
+  await selectOption(el.querySelector("#ps-resolution")!, "900p · 1600×900");
+  expect(el.querySelector("#ps-resolution")!.textContent).toBe("900p · 1600×900");
+  expect(el.textContent).not.toContain("Scarlet prepares the video again the next time it plays.");
+});
+
 it("keeps an existing custom-aspect project as-is without showing Resolution until a preset aspect is picked", async () => {
   const updateProject = vi.fn().mockResolvedValue(undefined);
   const { project } = seedProject({ aspect: "custom", width: 2560, height: 1080 }, { updateProject });
@@ -857,4 +867,26 @@ it("falls back to the active-jobs warning if a job starts mid-flight and shows a
   await click([...dialog().querySelectorAll("button")].find(b => b.textContent?.trim() === "Delete anyway")!);
   expect(clean).toHaveBeenNthCalledWith(2, { kind: "trash", projects: [{ id: "prj_race", deletedAt }], force: true });
   expect(el.querySelector("dialog[open]")).toBeNull();
+});
+
+it("keeps the sizes of a linked computer's trashed projects when emptying the Trash fails", async () => {
+  const deletedAt = new Date().toISOString();
+  const purgeAt = new Date(Date.now() + 30 * 86_400_000).toISOString();
+  const studio = { id: "dev_busy_studio", name: "Mac Studio" };
+  const remote = clientForDevice(studio.id);
+  vi.spyOn(api, "trash").mockResolvedValue({ projects: [] });
+  vi.spyOn(remote, "trash").mockImplementation(async (opts) => ({
+    projects: [{ id: "prj_s1", name: "Studio interview", deletedAt, purgeAt, ...(opts?.sizes && { bytes: 2 * 1024 ** 3 }) }],
+  }));
+  vi.spyOn(remote, "cleanStorage").mockRejectedValue(new ScarletApiError(409, "storage_busy", "Scarlet is working."));
+
+  await mount(<TrashHarness others={[studio]} />);
+  await click(named("Trash (1)"));
+  expect(el.querySelector(".trash-row-size")?.textContent).toBe("Frees 2.00 GB");
+  await click([...el.querySelectorAll("button")].find(b => b.textContent?.trim() === "Empty Trash")!);
+  await click([...el.querySelectorAll("button")].find(b => b.textContent?.trim() === "Delete permanently")!);
+  const dialog = el.querySelector("dialog[open]")!;
+  expect(dialog.textContent).toContain("Delete anyway");
+  expect(dialog.querySelector(".empty-trash-summary-value")?.textContent).toBe("2.00 GB");
+  expect(el.querySelector(".trash-row-size")?.textContent).toBe("Frees 2.00 GB");
 });

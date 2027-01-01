@@ -399,9 +399,10 @@ export function useRangeSelect({ slider, drag, from, span, start, end, fps, edge
         first={Math.min(lastFrameBefore(end, fps), Math.max(0, Math.ceil(start * fps - 1e-6)))} last={lastFrameBefore(end, fps)}
         inside={live.moving === "end" ? "before" : "after"} snapped={live.snapped} edges={edges} frameAt={frameAt} sheet={sheet}
         pictureAspect={pictureAspect} containerWidth={containerWidth} displayClock={displayClock} />}
-      {menu && !live && range && <RangeMenu at={menu} onClear={() => { setMenu(undefined); onRange(undefined); }} onClose={() => setMenu(undefined)} />}
     </>;
   }
+  // The ruler opens the menu even while the range is out of view, so it shows at once.
+  if (menu && !live && range) layer = <>{layer}<RangeMenu at={menu} onClear={() => { setMenu(undefined); onRange(undefined); }} onClose={() => setMenu(undefined)} /></>;
   const precise = live?.precise !== undefined && live.at !== undefined
     ? { time: live.at, at: Math.max(0, Math.min(100, percent(live.at))) }
     : undefined;

@@ -14,5 +14,6 @@
 .project-copy-total { margin-right: auto; font-size: 13px; }
 .project-copy-total strong { margin-left: 4px; font-weight: 500; color: var(--color-fg); font-variant-numeric: tabular-nums; }
 .project-copy-progress { display: grid; gap: 12px; }
-.project-copy-progress progress { width: 100%; height: 6px; accent-color: var(--color-fg); }
+.project-copy-progress progress { height: 6px; margin-top: 0; border-radius: 3px; }
+.project-copy-progress progress::-webkit-progress-value { border-radius: 3px; }
 .project-copy-progress button { justify-self: end; }

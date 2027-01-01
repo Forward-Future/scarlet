@@ -83,6 +83,7 @@ export function LinkedVideos({
   const client = isDirect && directClient ? directClient : peerClient;
   const here = selected.filter(video => video.device.id === device?.id);
   const elsewhere = selected.filter(video => video.device.id !== device?.id);
+  const showsIssue = !!device && !!client && (isDirect || !directDeviceId);
   const remove = (item: LinkedVideo) => onChange(selected.filter(video => video !== item));
   const toggle = (video: RemoteVideoItem, canCheckFolderVideos?: boolean) => {
     if (disabled || video.alreadyInProject || !device) return;
@@ -103,7 +104,7 @@ export function LinkedVideos({
       device={device}
       client={client}
       selected={here}
-      issue={isDirect || !directDeviceId ? issue : undefined}
+      issue={showsIssue ? issue : undefined}
       onToggle={toggle}
       onRemove={importId => onChange(selected.filter(video => video.importId !== importId))}
       onClear={() => onChange(elsewhere)}
@@ -117,6 +118,13 @@ export function LinkedVideos({
           disabled={disabled} options={devices.map(d => computerChoice(d.id, d, { connected: true }))} onChange={setChosen} />
       </> : undefined}
     />}
+    {/* Another computer's videos are in view, so the one that failed is named below them, as when a filter hides it. */}
+    {issue && !showsIssue && (
+      <div className="remote-video-issue px-3 py-2" role="alert">
+        <Icon name="warning" size={12} />
+        <span>{issue.video.name} · {issue.label}</span>
+      </div>
+    )}
   </>;
 }
 

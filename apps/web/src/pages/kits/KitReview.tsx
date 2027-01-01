@@ -61,7 +61,7 @@ export function KitReview({ path, plan, onClose, onDone }: { path: string; plan:
           {control}
           <span className="kit-row-words">
             <span className="kit-row-name">{label}</span>
-            <span className="kit-row-about">{note ?? item.description ?? kinds[item.kind].one}</span>
+            <span className="kit-row-about">{note || item.description || kinds[item.kind].one}</span>
           </span>
           {comparable && <button type="button" className="btn-quiet" aria-label={`Compare ${label}`} aria-expanded={comparing === item.id}
             onClick={() => setComparing(comparing === item.id ? "" : item.id)}>Compare</button>}

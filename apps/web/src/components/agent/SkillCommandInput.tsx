@@ -77,7 +77,12 @@ export function SkillCommandInput({ inputRef, value, skills, id, placeholder, su
     : [];
   const styleMatches = open && mode === "style"
     ? styleGuides.filter(g => g.name.includes(query) || g.description.toLowerCase().includes(query))
-      .sort((a, b) => Number(b.name.startsWith(query)) - Number(a.name.startsWith(query)) || Number(b.isDefault) - Number(a.isDefault))
+      .sort((a, b) =>
+        // A style typed in full comes before the default that only starts with it, so Enter sends the one typed.
+        Number(!!query && b.name === query) - Number(!!query && a.name === query) ||
+        Number(b.name.startsWith(query)) - Number(a.name.startsWith(query)) ||
+        Number(b.isDefault) - Number(a.isDefault)
+      )
     : [];
   // Saved LUTs sit under the skills in the same list: typing after / filters both, and the rows are stepped as one.
   const lutMatches = open && mode === "skill" ? luts.filter(l => l.name.toLowerCase().includes(query)) : [];

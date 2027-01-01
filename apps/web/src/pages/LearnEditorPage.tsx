@@ -37,7 +37,7 @@ import { useSkillsStore } from "../stores/skills";
 import { useStyleGuidesStore } from "../stores/styleGuides";
 import { useUiStore } from "../stores/ui";
 import { chatFailure } from "./skills/chatFailure";
-import { LearnOverview } from "./LearnOverview";
+import { failedVideoMessage, LearnOverview } from "./LearnOverview";
 import "../simple.css";
 
 interface LearnLocationState {
@@ -573,7 +573,7 @@ function LearnEditorView() {
       }
       if (waiting.signal.aborted) return;
       const failed = latest.videos.find(v => v.status === "failed");
-      if (failed) throw new Error(`${failed.name} · ${failed.error || "Couldn’t read video"}. Remove it to continue.`);
+      if (failed) throw new Error(failedVideoMessage(failed));
       report(id, { waiting: undefined });
       const { task } = await trackSave(client.runLearn(id, {
         prompt: remainingText,
@@ -648,7 +648,8 @@ function LearnEditorView() {
   useEscapeToLeave(() => {
     if (lightboxOpen) { setLightboxOpen(false); return; }
     if (selectedGraphic) { setSelectedGraphic(null); return; }
-    if (showDetails && compareOpen) { setCompareOpen(false); return; }
+    // Compare stays on behind the Skill tab, where there is nothing for Esc to close.
+    if (showDetails && compareOpen && tab === "style" && compareFrames.length > 0 && session && hasLearnDraftContent(session)) { setCompareOpen(false); return; }
     if (showDetails && ask.trim()) { (sendButton.current ?? boxRef.current)?.focus(); return; }
     navigate("/settings/learn");
   });

@@ -156,6 +156,24 @@ describe("LearnEditorPage", () => {
     }
   });
 
+  it("ends the reason a video failed with one full stop", async () => {
+    const demo = buildDb().learnSessions[0]!;
+    const video = { ...demo.videos[0]!, name: "a.mov", status: "failed" as const, error: "Couldn't read that video." };
+    const study: LearnSession = { ...demo, id: "lrn_stop", videos: [video], needsStudy: true };
+    vi.spyOn(api, "learnSession").mockResolvedValue({ learnSession: study, edits: [] });
+    const view = mountLearn(`/settings/learn/${study.id}`);
+    try {
+      await view.render();
+      expect(alerts(view)).toEqual(["a.mov · Couldn't read that video. Remove it to continue."]);
+      await openDetails(view);
+      await act(async () => button(view, "Send").click());
+      await settle();
+      expect(alerts(view)).toEqual(["a.mov · Couldn't read that video. Remove it to continue."]);
+    } finally {
+      await view.unmount();
+    }
+  });
+
   it("shows the calm empty drop canvas before studying and extracts pasted URLs on send", async () => {
     const now = "2026-12-03T12:00:00.000Z";
     const created: LearnSession = {
@@ -304,6 +322,26 @@ describe("LearnEditorPage", () => {
       await act(async () => saveBtn.click());
       expect(saveSpy).toHaveBeenCalledWith(demo.id, { name: "studio-commentary" });
       expect(view.el.textContent).toContain("Saved @studio-commentary and /studio-commentary");
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  it("closes Compare on Esc only while it is in view", async () => {
+    const demo = buildDb().learnSessions[0]!;
+    vi.spyOn(api, "learnSession").mockResolvedValue({ learnSession: demo, edits: [] });
+    const view = mountLearn(`/settings/learn/${demo.id}?compare=1`);
+    const escape = () => act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+    try {
+      await view.render();
+      expect(view.el.textContent).toContain("Recreated Style");
+      await escape();
+      expect(view.el.textContent).not.toContain("Recreated Style");
+      expect(view.router.state.location.pathname).toBe(`/settings/learn/${demo.id}`);
+      await act(async () => view.el.querySelector<HTMLButtonElement>(".learn-compare-btn")!.click());
+      await act(async () => action(view, "Skill")!.click());
+      await escape();
+      expect(view.router.state.location.pathname).toBe("/settings/learn");
     } finally {
       await view.unmount();
     }

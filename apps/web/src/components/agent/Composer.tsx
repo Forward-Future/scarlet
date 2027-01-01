@@ -1081,13 +1081,15 @@ function ComposerBox({ project, conversation, transfer, newRequestHint, thread, 
           e.preventDefault();
           rangeTakenOff.current = takeOffRange();
         }
-        if (matchesClearRangeKey(e) && emptyBox && (shownRange || marked) && !document.querySelector("[data-escape-owner]")) {
+        // The conversation this box is in holds Esc to close itself, and has no use for Option/Alt+X.
+        if (matchesClearRangeKey(e) && emptyBox && (shownRange || marked) && !document.querySelector("[data-escape-owner]:not(#conversation-panel)")) {
           e.preventDefault();
           rangeTakenOff.current = takeOffRange();
         }
         if (e.key === "Delete" && !e.repeat && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && emptyBox && (shownRange || marked)) {
           e.preventDefault();
-          if (shownRange && aimItem) aimItem.onClear(); else rangeTakenOff.current = takeOffRange();
+          // A note's tag would send the message as an edit: Delete takes only the range off.
+          if (shownRange && aimItem && !noteAim) aimItem.onClear(); else rangeTakenOff.current = takeOffRange();
         }
         if (e.key === "Backspace" && !e.repeat && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && emptyBox && (aimItem || wordTag || asked || marked?.fromComposer)) {
           e.preventDefault();

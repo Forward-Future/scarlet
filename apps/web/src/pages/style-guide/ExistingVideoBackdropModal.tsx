@@ -17,6 +17,7 @@ export function ExistingVideoBackdropModal({
   currentMediaId,
   currentProjectId,
   currentTime,
+  currentKind,
   onClose,
   onApplied,
   onUploadInstead,
@@ -26,6 +27,7 @@ export function ExistingVideoBackdropModal({
   currentMediaId?: string;
   currentProjectId?: string;
   currentTime?: number;
+  currentKind?: "video" | "image";
   onClose(): void;
   onApplied(updated: StyleGuideRecord): void;
   onUploadInstead(): void;
@@ -68,7 +70,9 @@ export function ExistingVideoBackdropModal({
         setMediaId(initialClip.mediaId);
         setTime(initialTime);
         setDebouncedTime(initialTime);
-        setMode(initialClip.kind === "video" ? "video" : "image");
+        // A still frame taken from this video stays one, as its moment does.
+        const keptStill = currentMediaId === initialClip.mediaId && currentKind === "image";
+        setMode(initialClip.kind === "video" && !keptStill ? "video" : "image");
       })
       .catch(err => {
         if (!stale) setLoadErr(errorMessage(err));
@@ -77,7 +81,7 @@ export function ExistingVideoBackdropModal({
         if (!stale) setLoading(false);
       });
     return () => { stale = true; };
-  }, [open, currentProjectId, currentMediaId, currentTime]);
+  }, [open, currentProjectId, currentMediaId, currentTime, currentKind]);
 
   useEffect(() => {
     const id = window.setTimeout(() => setDebouncedTime(time), 110);

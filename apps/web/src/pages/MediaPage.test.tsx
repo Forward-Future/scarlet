@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { expect, it, vi } from "vitest";
 import type { SourceCacheStatus, Task } from "@scarlet/shared";
+import { ScarletApiError } from "@scarlet/shared/clientTransport";
 import { createProject, type MediaAsset } from "@scarlet/timeline";
 import * as client from "../lib/client";
 import * as drive from "../lib/connectors";
@@ -1349,6 +1350,65 @@ it("lets a remote Media drawer switch to another online linked computer and disp
     await act(() => root.unmount());
     container.remove();
     localStorage.clear();
+    useProjectStore.setState(previous, true);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("says why a video couldn't be added while another computer's videos are in view", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const previous = useProjectStore.getState();
+  const project = createProject("Remote cut");
+  const [studio, mini] = [{ id: "studio", name: "Mac Studio", online: true }, { id: "mini", name: "Mac mini", online: true }];
+  useProjectStore.setState({
+    current: { id: project.id, project, timeline: null, media: [], changes: [], notes: [], renders: [], tasks: [], taskEvents: {}, versions: [] },
+  });
+  vi.spyOn(client, "activeDevice", "get").mockReturnValue(studio.id);
+  vi.spyOn(linkedDevices, "useDeviceList").mockReturnValue({
+    view: { state: "on", device: { id: "laptop", name: "Laptop" }, peers: [studio, mini] }, peers: [], refresh: vi.fn(), error: "",
+  });
+  vi.spyOn(linkedDevices, "cachedComputer").mockReturnValue({ name: studio.name });
+  vi.spyOn(linkedDevices, "useFileSends").mockReturnValue([]);
+  vi.spyOn(api, "settings").mockResolvedValue({ settings: buildDb().settings, transcriptionAvailable: true });
+  vi.spyOn(api, "sourceCaches").mockResolvedValue({ caches: [] });
+  vi.spyOn(api, "libraryMedia").mockResolvedValue({
+    projects: [{ id: "prj_src", name: "Studio Raw", files: [{ id: "med_s", name: "Studio.mov", kind: "video", duration: 60, storage: "library" }] }],
+  });
+  const miniClient = {
+    libraryMedia: vi.fn().mockResolvedValue({
+      canSendVideos: true, projects: [], folderVideos: [{ id: "fv_mini", name: "Mini.mp4", folderName: "Scarlet", size: 5000 }],
+    }),
+    frameUrl: vi.fn(() => "http://mini.test/f"),
+    folderVideoFrameUrl: vi.fn(() => "http://mini.test/fv"),
+  } as unknown as typeof api;
+  vi.spyOn(client, "clientForDevice").mockImplementation(id => id === mini.id ? miniClient : api);
+  vi.spyOn(api, "importMedia").mockRejectedValue(new ScarletApiError(504, "device_timeout", "Timed out"));
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+  const press = async (target: string) => {
+    const found = [...container.querySelectorAll<HTMLElement>('button, [role="option"]')].find(b => b.textContent?.trim() === target)
+      ?? container.querySelector<HTMLElement>(target)!;
+    await act(async () => found.click());
+    await settle();
+  };
+  try {
+    await act(async () => root.render(<MemoryRouter>
+      <MediaPage uploads={{ items: [], dismiss: vi.fn(), localImport: null, startPaths: vi.fn() }} onPlay={vi.fn()} />
+    </MemoryRouter>));
+    await settle();
+    await press("From another computer…");
+    await press('.remote-video-row input[type="checkbox"]');
+    await press('[aria-label="Videos from"]');
+    await press("Mac mini");
+    await press("Add 1 video");
+    expect(container.querySelector("dialog[open]")?.textContent).toContain("Mini.mp4");
+    expect(container.querySelector('dialog[open] [role="alert"]')?.textContent).toBe("Studio.mov · Computer didn’t respond in time");
+  } finally {
+    await act(() => root.unmount());
+    container.remove();
     useProjectStore.setState(previous, true);
     vi.restoreAllMocks();
     vi.unstubAllGlobals();

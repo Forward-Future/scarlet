@@ -7,6 +7,7 @@ import { api } from "../../lib/client";
 import { desktop } from "../../lib/desktop";
 import { ColorLookPreview } from "./ColorLookPreview";
 import { GraphicPreview } from "./GraphicPreview";
+import { PreviewBackdropBar } from "./PreviewBackdropBar";
 import { PreviewBackdropMedia } from "./PreviewBackdropMedia";
 import { StyleStage } from "./StyleStage";
 import { TransitionPreview } from "./TransitionPreview";
@@ -273,4 +274,21 @@ it("lets the editor upload footage, pick from an existing video, and reset in St
 
   await renderStage();
   expect(container.querySelector(".sg-backdrop-bar")!.textContent).toContain("Default studio preview");
+});
+
+it("reopens the picker on Still frame when the preview uses a still from that video", async () => {
+  const { duration: _, ...backdrop } = guideWithVideoBackdrop.previewBackdrop!;
+  const guide: StyleGuideRecord = { ...baseGuide, previewBackdrop: { ...backdrop, kind: "image" } };
+  vi.spyOn(api, "styleGuidePreviewSources").mockResolvedValue({
+    projects: [{ projectId: "prj_1", projectName: "Scott Kelly Interview", clips: [
+      { mediaId: "med_1", name: "Scott Kelly.mp4", kind: "video", duration: 43, width: 1280, height: 720, suggestedTime: 4 },
+    ] }],
+  });
+  const setSpy = vi.spyOn(api, "setStyleGuidePreviewBackdrop").mockResolvedValue({ styleGuide: guide });
+  await act(async () => root.render(<PreviewBackdropBar guide={guide} disabled={false} onBackdropChanged={() => {}} />));
+  const press = (text: string) => act(async () => [...container.querySelectorAll("button")].find(b => b.textContent?.trim() === text)!.click());
+  await press("Get from existing video");
+  expect(container.querySelector('.sg-backdrop-mode [aria-pressed="true"]')?.textContent?.trim()).toBe("Still frame");
+  await press("Use in preview");
+  expect(setSpy).toHaveBeenCalledWith("sg_brand", { projectId: "prj_1", mediaId: "med_1", time: 8, mode: "image" });
 });

@@ -56,7 +56,7 @@ function CopyProgress({ jobId, restoring, onDone, onFailure }: {
   const label = lost ? "Reconnecting…" : cancel === "busy" ? "Cancelling…" : restoring ? "Opening backup…" : "Backing up…";
   return <div className="project-copy-progress">
     <div role="status"><span>{label}</span>{!!progress?.total && <small>{fmtBytes(progress.copied)} of {fmtBytes(progress.total)}</small>}</div>
-    <progress aria-label={label} value={progress?.total ? progress.copied : undefined} max={progress?.total || 1} />
+    <progress className="activity-progress" aria-label={label} value={progress?.total ? progress.copied : undefined} max={progress?.total || 1} />
     {cancel === "error" && <InlineError>Couldn’t cancel. Try again.</InlineError>}
     <button className="btn-ghost" type="button" disabled={cancel === "busy"} onClick={() => void stop()}>Cancel</button>
   </div>;
