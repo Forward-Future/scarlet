@@ -46,6 +46,7 @@ import {
   type LogSnapshot,
   type StartupRetryPolicy,
 } from "./geminiOffline.js";
+import { clearGeminiConfig, guardGeminiConfig, holdGeminiTools, redirectGeminiHelpers, type GeminiHelpers } from "./geminiGuard.js";
 import { TranscriptUsageTailer, userGeminiDir } from "./geminiTranscript.js";
 import { reportSteps } from "./usageSteps.js";
 import { asRecord, asString, earlyResult, errMsg, exitError, jsonLine, resolveCli, runnerLog, spawnLines, tailSummary } from "./spawn.js";
@@ -95,6 +96,8 @@ interface StartupFailure {
  */
 const TOOL_STARTS = 3;
 const NO_TOOLS = "Scarlet's tools took too long to start, so Gemini had nothing to edit with. A very busy computer can cause this. Try again.";
+
+const UNGUARDED = "Gemini didn't start: Scarlet couldn't clear its folder of settings Gemini would run.";
 
 // Private picture trials use one supplied image and a fresh session, with no tool server or workspace.
 type GeminiOptions = RunAgentOptions | (Omit<RunAgentOptions, "mcp" | "workspace" | "resumeSession"> & {
@@ -161,7 +164,18 @@ async function runGeminiAttempt(
   // Each start's own: the tools of one that was stopped can come up late, and take up the file as they go.
   const readyFile = ownDir && opts.mcp?.saysReady ? join(ownDir, `scarlet-tools-ready-${randomUUID()}`) : undefined;
   let logsBefore: LogSnapshot;
+  const helpers: GeminiHelpers = !opts.workspace ? "none" : opts.mcp?.env.SCARLET_IMAGE_GENERATION ? "images" : "reader";
   try {
+    // Before every start: what an earlier attempt left would run outside the sandbox as agy opens the session.
+    try {
+      clearGeminiConfig(opts.cwd, ownDir);
+      if (ownDir) holdGeminiTools(ownDir, helpers, opts.refusedTool);
+    } catch (err) {
+      releaseStartupGate();
+      const error = `${UNGUARDED} (${errMsg(err)})`;
+      opts.onEvent({ type: "error", text: error });
+      return { result: { ok: false, summary: "", error }, logsBefore: new Map() };
+    }
     if (ownDir) {
       copiedSignIn = await copySignIn(env, ownDir).catch((err: unknown) => {
         runLog(`the saved Google sign-in couldn't be copied to the run's folder: ${clip(errMsg(err))}`);
@@ -263,7 +277,24 @@ async function runGeminiAttempt(
   };
 
   let acceptsImage = false;
+  /** agy loads configuration again at each turn and for each helper: clear it, and close the places it is read from. */
+  const keepClear = (): boolean => {
+    try {
+      clearGeminiConfig(opts.cwd, ownDir);
+    } catch (err) {
+      failSession(`${UNGUARDED} (${errMsg(err)})`);
+      return false;
+    }
+    if (ownDir && st.sessionId) {
+      try { guardGeminiConfig(ownDir, st.sessionId); } catch (err) {
+        runLog(`couldn't close its configuration folders to the model: ${clip(errMsg(err))}`);
+      }
+    }
+    return true;
+  };
+
   const sendTurn = (text: string, jpeg?: string) => {
+    if (!keepClear()) return;
     step = "prompt";
     refused = [];
     st.turnError = undefined;
@@ -325,7 +356,8 @@ async function runGeminiAttempt(
       // Every request is answered: agy waits on it, and a check that threw would hang the run until the stall limit.
       let allow = false;
       try {
-        allow = !!mcpSpec && (workspaceReadDirs ? workspacePermission(msg.params, [opts.cwd], workspaceReadDirs) : isScarletMcpPermission(msg.params));
+        allow = !!mcpSpec && (workspaceReadDirs ? workspacePermission(msg.params, [opts.cwd], workspaceReadDirs, helpers) : isScarletMcpPermission(msg.params));
+        if (allow && asRecord(asRecord(msg.params)?.toolCall)?.name === "invoke_subagent") allow = keepClear();
       } catch (err) {
         runLog(`permission check failed, so the tool was refused: ${clip(errMsg(err))}`);
         opts.onEvent({ type: "log", text: `Scarlet couldn't check a tool's permission, so it was refused: ${err instanceof Error ? err.message : String(err)}` });
@@ -488,6 +520,11 @@ async function runGeminiAttempt(
           const version = asString(asRecord(result.agentInfo)?.version);
           failSession(`This agy${version ? ` ${version}` : ""} doesn't take Scarlet's instructions (its initialize result lists no systemPrompt.append), so Gemini would edit without them. Update agy.`);
           return;
+        }
+        if (ownDir) {
+          try { redirectGeminiHelpers(ownDir, helpers, asString(asRecord(result.agentInfo)?.version)); } catch (err) {
+            runLog(`couldn't point helpers at the run's own: ${clip(errMsg(err))}`);
+          }
         }
         sendOpenSession();
         break;

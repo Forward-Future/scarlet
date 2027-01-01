@@ -4,6 +4,7 @@
  */
 import { lstatSync, realpathSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
+import { fileURLToPath } from "node:url";
 import { basename, dirname, isAbsolute, join, parse as parsePath, resolve as resolvePath, sep } from "node:path";
 import {
   briefInput,
@@ -19,6 +20,7 @@ import {
 import { holdQuestion, settleQuestion, type QuestionCallState } from "./questionCalls.js";
 import { asRecord, asString, jsonLine } from "./spawn.js";
 import { addUsage, geminiUsage } from "./usage.js";
+import { HELPER_TOOLS, helperFor, isGeminiConfigPath, type GeminiHelpers } from "./geminiGuard.js";
 import { EDITING_TOOL_GROUPS, type AgentUsage, type PlanStep } from "@scarlet/shared";
 
 export interface GeminiParseState extends QuestionCallState {
@@ -198,8 +200,14 @@ export function namesPath(value: string, windows = process.platform === "win32")
 const PATH_KEYS = new Set([
   "path", "paths", "file_path", "filepath", "absolute_path", "dir_path",
   "directory", "directorypath", "directory_path", "searchpath", "search_path",
-  "targetfile", "target_file", "source", "destination",
+  "targetfile", "target_file", "source", "destination", "absolutepath", "imagepaths", "image_paths",
 ]);
+
+/** The path a `file:` address names, which agy's file and image tools open as they do a path. `~` when it names none here. */
+function fromFileUrl(value: string): string {
+  if (!/^file:/i.test(value)) return value;
+  try { return fileURLToPath(value); } catch { return "~"; }
+}
 
 /**
  * Every path a permission request names: its locations, any absolute path among its input's values, or any that climbs
@@ -211,7 +219,7 @@ function namedPaths(params: unknown): string[] {
   const visit = (value: unknown, depth: number, pathKey: boolean) => {
     if (depth > 4) return;
     if (typeof value === "string") {
-      const v = value.trim();
+      const v = pathKey ? fromFileUrl(value.trim()) : value.trim();
       if (namesPath(value) || (pathKey && v && v.length < 4096 && !/[\n\r]/.test(v))) out.push(v);
       return;
     }
@@ -219,8 +227,9 @@ function namedPaths(params: unknown): string[] {
     const rec = asRecord(value);
     if (rec) for (const [k, v] of Object.entries(rec)) visit(v, depth + 1, PATH_KEYS.has(k.toLowerCase()));
   };
-  if (Array.isArray(tc?.locations)) for (const loc of tc.locations) { const path = asString(asRecord(loc)?.path); if (path) out.push(path); }
-  visit(tc?.rawInput, 0, false);
+  if (Array.isArray(tc?.locations)) for (const loc of tc.locations) { const path = asString(asRecord(loc)?.path); if (path) out.push(fromFileUrl(path)); }
+  visit(tc?.rawInput ?? tc?.args, 0, false);
+  if (tc?.rawInput !== undefined && tc.args !== undefined && !isDeepStrictEqual(tc.args, tc.rawInput)) visit(tc.args, 0, false);
   return out;
 }
 
@@ -277,14 +286,86 @@ function walkedPath(path: string): string | undefined {
 
 /** ACP kinds of tool call that only look: they may reach the folders a request's programs live in, besides its own. */
 const READ_KINDS = new Set(["read", "search", "execute"]);
-/** Built-in tool names that only look (or run in agy's sandboxed shell), for requests that omit `toolCall.kind`. */
+/**
+ * agy's own tools a request's agent may use, under the names agy 1.6 gives them and those earlier versions and other
+ * harnesses use. Any other is refused: `run_workflow` (agy 1.5.9) ran a Python script outside the sandbox, and agy
+ * asked for it as a call of no kind that named no path. The first set only looks, or runs in agy's sandboxed shell.
+ */
 const READ_TOOLS = new Set([
-  "read_file", "view_file", "view_file_outline", "view_code_item", "list_dir",
-  "find_by_name", "grep_search", "glob", "grep", "run_command", "run_shell_command", "bash",
+  "read_file", "view_file", "view_file_outline", "view_code_item", "list_dir", "list_directory", "read", "read_many_files",
+  "find_by_name", "grep_search", "search_file_content", "glob", "grep",
+  "run_command", "run_shell_command", "bash", "shell", "command_status", "send_command_input",
 ]);
+const WRITE_TOOLS = new Set([
+  "write_file", "write_to_file", "create_file", "write", "edit_file", "edit", "replace", "replace_file_content",
+  "multi_replace_file_content", "sed_file",
+]);
+/** Web search and reading, and the model's own list of steps. */
+const OTHER_TOOLS = new Set([
+  "search_web", "web_search", "websearch", "google_web_search", "read_url_content", "web_fetch", "webfetch",
+  "update_steps", "update_focus",
+]);
+/** Tools that only steer the run's own background commands, timers and helpers. What they carry is prose, never a path. */
+const STEERING_TOOLS = new Set(["manage_task", "schedule", "send_message", "manage_subagents"]);
+/** Tools that read an MCP server's resources: only Scarlet's server's. */
+const RESOURCE_TOOLS = new Set(["list_resources", "read_resource"]);
+
+/** The names a permission request gives its tool. */
+function toolNames(tc: Record<string, unknown> | undefined): string[] {
+  return [tc?.name, tc?.toolName].filter((v): v is string => typeof v === "string" && !!v.trim()).map((v) => v.trim().toLowerCase());
+}
+
+/** Both copies of a call's input. */
+function inputs(tc: Record<string, unknown> | undefined): Record<string, unknown>[] {
+  return [tc?.rawInput, tc?.args].filter((v) => v !== undefined).map((v) => asRecord(v) ?? { unreadable: true });
+}
+
+const plainKey = (key: string) => key.replace(/[^a-z]/gi, "").toLowerCase();
+/** The values a call's input holds under any spelling of these keys. */
+const fields = (input: Record<string, unknown>, ...keys: string[]) =>
+  Object.entries(input).filter(([k, v]) => keys.includes(plainKey(k)) && v !== undefined && v !== null).map(([, v]) => v);
+
+/** Whether every helper a call starts is `helper`, in the run's own folder. Earlier versions of agy took a list (`Subagents`). */
+function startsOnly(helper: string, tc: Record<string, unknown> | undefined): boolean {
+  const copies = inputs(tc);
+  return copies.length > 0 && copies.every((input) => {
+    const lists = fields(input, "subagents");
+    if (lists.some((list) => !Array.isArray(list) || !list.length)) return false;
+    const specs = lists.length ? [...(lists as unknown[][]).flat(), ...(fields(input, "typename").length ? [input] : [])] : [input];
+    return specs.every((spec) => {
+      const one = asRecord(spec);
+      if (!one) return false;
+      const types = fields(one, "typename");
+      return types.length > 0 && types.every((type) => type === helper)
+        && fields(one, "workspace").every((w) => w === "inherit" || w === "");
+    });
+  });
+}
 
 /**
- * Whether a request's agent may use one of agy's own tools: yes unless it names a path outside the folders it works in.
+ * The pictures a `generate_image` call reads. Its prompt is prose and agy makes a plain file name of `ImageName`, so
+ * only what names a picture on the disk counts. A relative one is read from the task folder and from its `artifacts` both.
+ */
+function imagePaths(tc: Record<string, unknown> | undefined): string[] {
+  const out: string[] = [];
+  for (const input of inputs(tc)) {
+    for (const [key, value] of Object.entries(input)) {
+      if (!/path|file|uri|url|image|reference|ref/.test(plainKey(key)) || /name|prompt|ratio|count|num/.test(plainKey(key))) continue;
+      for (const given of Array.isArray(value) ? value : [value]) {
+        if (typeof given !== "string" || !given.trim() || /^https?:\/\//i.test(given.trim())) continue;
+        const path = fromFileUrl(given.trim());
+        out.push(path);
+        if (!isAbsolute(path) && !path.startsWith("~")) out.push(`artifacts/${path}`);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Whether a request's agent may use one of agy's own tools: yes for a known shell, file or web tool (`READ_TOOLS`,
+ * `WRITE_TOOLS`, `OTHER_TOOLS`) that names no path outside the folders it works in and writes nothing agy would load as
+ * configuration. A call that names no tool is judged by its kind. `helpers` says which one helper the run may start.
  * It writes only in its task folder (`writeRoots`); a call that only reads may also reach the folders its programs and
  * certificates live in (`readRoots`), never writable, as Claude's and Codex's sandboxes have them. agy's sandbox
  * restricts its terminal, so a shell command counts as a look here; its file tools reach as far as the user's files do,
@@ -295,7 +376,7 @@ const READ_TOOLS = new Set([
  * system walks it (`walkedPath`): `d/../data/x` tidies to `data/x`, and opens above wherever a link `d` leads.
  * A link swapped in between this check and the tool running still gets past it.
  */
-export function workspacePermission(params: unknown, writeRoots: string[], readRoots: string[] = []): boolean {
+export function workspacePermission(params: unknown, writeRoots: string[], readRoots: string[] = [], helpers: GeminiHelpers = "reader"): boolean {
   if (isScarletMcpPermission(params)) return true;
   const slash = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "");
   const real = (p: string) => slash(realPath(p) ?? p);
@@ -304,12 +385,41 @@ export function workspacePermission(params: unknown, writeRoots: string[], readR
   if (tc?.name === "call_mcp_tool" || tc?.toolName === "call_mcp_tool") return false;
   if (leavesSandbox(params)) return false;
   const kind = asString(tc?.kind);
-  const rawTool = (asString(tc?.name) ?? asString(tc?.toolName))?.trim().toLowerCase();
-  const readsOnly = kind ? READ_KINDS.has(kind) : Boolean(rawTool && READ_TOOLS.has(rawTool));
+  const names = toolNames(tc);
+  const rawTool = names[0];
+  if (names.some((name) => name !== rawTool)) return false;
+  let paths: string[] | undefined;
+  let readsOnly: boolean;
+  let writes: boolean;
+  if (rawTool && STEERING_TOOLS.has(rawTool)) return true;
+  if (rawTool && RESOURCE_TOOLS.has(rawTool)) {
+    const copies = inputs(tc);
+    return copies.length > 0 && copies.every((input) => input.ServerName === "scarlet");
+  }
+  if (rawTool && HELPER_TOOLS.includes(rawTool)) {
+    const helper = helperFor(helpers);
+    if (!helper) return false;
+    if (rawTool === "invoke_subagent") return startsOnly(helper, tc);
+    if (helpers !== "images") return false;
+    paths = imagePaths(tc);
+    readsOnly = true;
+    writes = false;
+  } else if (rawTool) {
+    writes = WRITE_TOOLS.has(rawTool);
+    if (!writes && !READ_TOOLS.has(rawTool) && !OTHER_TOOLS.has(rawTool)) return false;
+    readsOnly = !writes && (kind ? READ_KINDS.has(kind) : READ_TOOLS.has(rawTool));
+  } else {
+    if (!kind || !(READ_KINDS.has(kind) || kind === "edit")) return false;
+    readsOnly = READ_KINDS.has(kind);
+    writes = !readsOnly;
+  }
+  paths ??= namedPaths(params);
   const within = [...writable, ...(readsOnly ? readRoots.filter((r) => r.trim()).map((r) => real(resolvePath(r))) : [])];
   const inside = (p: string, roots: string[]) => roots.some((root) => p === root || p.startsWith(`${root}/`));
   const taskFolder = writeRoots.find((r) => r.trim());
-  return namedPaths(params).every((path) => {
+  const configures = (p: string, roots: string[]) => writes && roots.some((root) => inside(p, [root]) && isGeminiConfigPath(p.slice(root.length).split("/")));
+  const given = writeRoots.filter((r) => r.trim()).map((r) => slash(resolvePath(r)));
+  return paths.every((path) => {
     if (path.startsWith("~")) return false;
     const relative = !isAbsolute(path) && !/^[a-zA-Z]:[\\/]/.test(path);
     if (relative && taskFolder === undefined) return false;
@@ -319,12 +429,14 @@ export function workspacePermission(params: unknown, writeRoots: string[], readR
     // as `resolve` reads it: walked without it, it never matched the task folder it was in.
     const root = parsePath(path).root;
     const written = relative ? `${resolvePath(taskFolder!)}${sep}${path}` : isAbsolute(path) ? `${resolvePath(root)}${path.slice(root.length)}` : `${process.cwd()}${sep}${path}`;
+    if (configures(slash(resolved), [...given, ...writable])) return false;
     // Both readings have to stay inside: tidied first, as a tool that cleans a path reads it, and as the system walks it.
     return [realPath(resolved), walkedPath(written)].every((found) => {
       if (found === undefined) return false;
       const p = slash(found);
       if (!inside(p, within)) return false;
       if (!inside(p, writable)) return true;
+      if (configures(p, writable)) return false;
       let st;
       try { st = lstatSync(found, { throwIfNoEntry: false }); } catch { return false; }
       return !(st?.isFile() && st.nlink > 1);

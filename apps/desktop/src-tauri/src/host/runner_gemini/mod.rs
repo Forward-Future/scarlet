@@ -6,6 +6,9 @@
 //! `resume_failed`, and the run starts afresh with the recap.
 
 mod acp_parse;
+mod guard;
+#[cfg(test)]
+mod guard_tests;
 mod offline;
 mod transcript;
 #[cfg(test)]
@@ -13,8 +16,10 @@ mod tests;
 
 pub use acp_parse::{
     acp_mcp_server, build_gemini_command, is_scarlet_mcp_permission, parse_gemini_acp_update, permission_outcome,
-    system_prompt_meta, workspace_permission, GeminiState,
+    system_prompt_meta, GeminiState,
 };
+#[cfg(test)]
+pub use acp_parse::workspace_permission;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -29,7 +34,8 @@ use super::runner::{cut_short, exit_error, parse_json_object, report_usage, Even
 use super::spawn::spawn_interactive;
 use super::types::{brief_input, non_empty_str, tail_summary, RunResult, RunnerEvent};
 use super::usage::{add_usage, gemini_usage, AgentUsage};
-use acp_parse::{extract_tool_name, flush_streams};
+use acp_parse::{extract_tool_name, flush_streams, run_permission};
+use guard::{clear_config, guard_config, hold_tools, redirect_helpers, Helpers};
 pub(in crate::host) use offline::{agy_log_shows_authenticated, agy_log_shows_network_error, is_network_error, LogSnapshot};
 use offline::{
     is_session_auth_error, probe_connectivity, wait_for_connectivity, StartupRetryPolicy, WaitOutcome,
@@ -101,6 +107,8 @@ enum Step {
 /// without them is closed before anything is asked of the model, and started again this many times in all.
 const TOOL_STARTS: u32 = 3;
 const NO_TOOLS: &str = "Scarlet's tools took too long to start, so Gemini had nothing to edit with. A very busy computer can cause this. Try again.";
+
+const UNGUARDED: &str = "Gemini didn't start: Scarlet couldn't clear its folder of settings Gemini would run.";
 
 impl Step {
     fn label(self) -> &'static str {
@@ -193,6 +201,8 @@ struct AcpSession {
     /// The folders a request's programs live in, which its agent may read with agy's own tools, besides its task folder
     /// (`cwd`), where it may also write. None for a side check: Scarlet's tools only.
     read_roots: Option<Vec<String>>,
+    /// The one helper this run may start.
+    helpers: Helpers,
     carry_ons: u32,
     /// The file Scarlet's tools put down once agy has asked for them.
     ready_file: Option<PathBuf>,
@@ -307,11 +317,28 @@ impl AcpSession {
         self.send_turn(text);
     }
 
+    /// agy loads configuration again at each turn and for each helper: clear it, and close the places it is read from.
+    fn keep_clear(&mut self) -> bool {
+        if let Err(e) = clear_config(Path::new(&self.cwd), self.gemini_dir.as_deref()) {
+            self.fail_session(format!("{UNGUARDED} ({e})"));
+            return false;
+        }
+        if let (Some(dir), Some(id)) = (&self.gemini_dir, &self.st.session_id) {
+            if let Err(e) = guard_config(dir, id) {
+                log::warn!("agy: couldn't close its configuration folders to the model: {e}");
+            }
+        }
+        true
+    }
+
     fn send_turn(&mut self, text: String) {
         let Some(session_id) = self.st.session_id.clone() else {
             self.fail_session("Gemini session returned no sessionId");
             return;
         };
+        if !self.keep_clear() {
+            return;
+        }
         self.step = Step::Prompt;
         self.refused.clear();
         self.st.turn_error = None;
@@ -406,10 +433,13 @@ impl AcpSession {
                 if method == "session/request_permission" {
                     let params = msg.get("params").unwrap_or(&Value::Null);
                     // A request's agent has agy's own tools inside its folders; a side check has Scarlet's only.
-                    let allow = match &self.read_roots {
-                        Some(read_roots) => workspace_permission(params, std::slice::from_ref(&self.cwd), read_roots),
+                    let mut allow = match &self.read_roots {
+                        Some(read_roots) => run_permission(params, std::slice::from_ref(&self.cwd), read_roots, self.helpers),
                         None => is_scarlet_mcp_permission(params),
                     };
+                    if allow && params.pointer("/toolCall/name").and_then(Value::as_str) == Some("invoke_subagent") {
+                        allow = self.keep_clear();
+                    }
                     if !allow {
                         self.refused.push(permission_tool(params));
                     }
@@ -507,6 +537,11 @@ impl AcpSession {
                         "This agy{version} doesn't take Scarlet's instructions (its initialize result lists no systemPrompt.append), so Gemini would edit without them. Update agy."
                     ));
                     return true;
+                }
+                if let Some(dir) = &self.gemini_dir {
+                    if let Err(e) = redirect_helpers(dir, self.helpers, non_empty_str(result.pointer("/agentInfo/version"))) {
+                        log::warn!("agy: couldn't point helpers at the run's own: {e}");
+                    }
                 }
                 self.send_open_session();
             }
@@ -775,6 +810,19 @@ async fn run_gemini_attempt(opts: &RunOptions, bin: &str, gemini_dir: Option<&Pa
         }
         guard = gemini_auth_gate().lock_owned() => guard,
     };
+    let helpers = match (&opts.workspace, opts.mcp.env.contains_key("SCARLET_IMAGE_GENERATION")) {
+        (None, _) => Helpers::None,
+        (Some(_), true) => Helpers::Images,
+        (Some(_), false) => Helpers::Reader,
+    };
+    // Before every start: what an earlier attempt left would run outside the sandbox as agy opens the session.
+    let prepared = clear_config(&opts.cwd, gemini_dir)
+        .and_then(|()| gemini_dir.map_or(Ok(()), |dir| hold_tools(dir, helpers, opts.refused_tool.as_deref())));
+    if let Err(e) = prepared {
+        let error = format!("{UNGUARDED} ({e})");
+        (opts.on_event)(RunnerEvent::new("error", error.clone()));
+        return AttemptOutcome { result: RunResult::failed(error), startup_failure: None, logs_before: LogSnapshot::default() };
+    }
     let copied_sign_in = match gemini_dir.map(|dir| copy_sign_in(&opts.env, dir)) {
         Some(Ok(bytes)) => bytes,
         Some(Err(e)) => {
@@ -831,6 +879,7 @@ async fn run_gemini_attempt(opts: &RunOptions, bin: &str, gemini_dir: Option<&Pa
         refused_tool: opts.refused_tool.clone(),
         refused: Vec::new(),
         read_roots,
+        helpers,
         carry_ons: 0,
         ready_file,
         last_start,
@@ -859,7 +908,10 @@ async fn run_gemini_attempt(opts: &RunOptions, bin: &str, gemini_dir: Option<&Pa
     let interrupt_state = state.clone();
     let interrupt = Box::new(move || interrupt_state.lock().unwrap().cancel_turn());
     let line_state = state.clone();
-    let handler = Box::new(move |line: &str| line_state.lock().unwrap().on_line(line));
+    let handler = Box::new(move |line: &str| {
+        let mut sess = line_state.lock().unwrap();
+        sess.on_line(line) || (sess.step == Step::Done && sess.st.failed.as_deref().is_some_and(|f| f.starts_with(UNGUARDED)))
+    });
 
     let poll_state = state.clone();
     let poll_handle = tokio::spawn(async move {
