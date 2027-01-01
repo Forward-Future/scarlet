@@ -210,12 +210,17 @@ function resolvePlanApplyTarget(
   return { target: stored.version, outcome: plan.kind, appliedJoinFades };
 }
 
+/** The mix a change belongs to. An older change saved with neither a task nor a mix names none. */
+export function ownerBranch(ctx: Ctx, change: Change): string | undefined {
+  return change.taskId ? ctx.repos.tasks.get(change.taskId)?.context.branch ?? "main" : change.branch;
+}
+
 /** The desktop acts on its open mix. Background operations explicitly name the mix they own. */
 export function changeBranch(ctx: Ctx, change: Change, requested?: string): string {
   const active = ctx.repos.projects.header(change.projectId);
   if (!active) throw notFound("project");
   const target = requested ?? active.branch ?? "main";
-  const owner = change.taskId ? ctx.repos.tasks.get(change.taskId)?.context.branch ?? "main" : change.branch;
+  const owner = ownerBranch(ctx, change);
   if (owner && owner !== target) throw conflict("branch_changed", "This edit belongs to a different mix. Open that mix to review it.");
   return target;
 }
@@ -397,7 +402,7 @@ function sendBack(ctx: Ctx, user: User, change: Change, project: Project, reason
       `It was approved, but the timeline changed while you worked and the edit no longer fits: ${reason}.`,
       `Make the same edit on the current timeline.`,
     ].join(" "),
-    context: { changeId: change.id, noteIds: change.noteIds, version: head, threadId: change.threadId, branch: project.branch, message: "Redo on the current edit" },
+    context: { changeId: change.id, noteIds: change.noteIds, version: head, threadId: change.threadId, branch: project.branch, branchId: project.branchId, message: "Redo on the current edit" },
     createdBy: { type: "scarlet", name: "Scarlet" },
   });
   const saved = saveChange(ctx, { ...beginRevision(change, task), error: `Sent back: ${reason}` });

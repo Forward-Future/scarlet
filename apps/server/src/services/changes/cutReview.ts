@@ -29,6 +29,7 @@ import { now } from "../../db.js";
 import { badRequest, conflict, HttpError, notFound } from "../../errors.js";
 import { clip, logId } from "../../logText.js";
 import { errorMessage, rememberLast } from "../../util.js";
+import { resolveBranchHeader } from "../branches.js";
 import { notify } from "../notify.js";
 import { requestCutPlaybackFile, waitForPlayback } from "../playback.js";
 import { currentCutRanges, reviewedCutsOnHead } from "../stagedCutRecovery.js";
@@ -37,7 +38,7 @@ import { resolveTimeline, storeVersion } from "../timeline.js";
 import { CARRIED, latestAttempt, REVISED, saveChange, threadOfChange } from "./common.js";
 import { cutRevisionReference } from "./cutRevisionPrompts.js";
 import { fadeJoins, fadePlaced, reviewedJoins } from "./joinCrossfades.js";
-import { approveChange } from "./lifecycle.js";
+import { approveChange, ownerBranch } from "./lifecycle.js";
 import { activeStagedCut, hasPendingCallRevision, requireUnscopedEdit, revisedPass } from "./stagedCutLineage.js";
 
 /** Queue the actual edited media a call will open, including the footage on both sides of the join, as its player asks for it. */
@@ -505,6 +506,8 @@ export function saveCutAssessments(ctx: Ctx, change: Change, task: Task | undefi
 /**
  * Send one cut the editor approved back to Scarlet: its footage changed on the working cut, so it can't go in as it
  * was staged. The other calls keep their decisions (`choices`); this one asks again until the recheck lands.
+ * `project` and `head` are the mix the pass belongs to, which needn't be the one open: the recheck works there, since
+ * the pass it saves goes into the mix its task names.
  */
 export function recheckApprovedCut(
   ctx: Ctx,
@@ -527,9 +530,11 @@ export function recheckApprovedCut(
   // What the recheck saves is the editor's call again only if this one was.
   const call = choices.find(c => c.index === index);
   const prior = change.taskId ? ctx.repos.tasks.get(change.taskId) : undefined;
+  // A pass built in the background for another request still goes in there once its recheck is done.
+  const spawnedFromTaskId = prior?.context.spawnedFromTaskId;
   const task = createTask(ctx, { projectId: project.id, kind: "revise", agent: prior?.agent ?? ctx.settings().defaultAgent,
     model: prior?.model, effort: prior?.effort, serviceTier: prior?.serviceTier, createdBy: { type: "scarlet", name: "Scarlet" },
-    context: { changeId: change.id, threadId: threadOfChange(ctx, change), cutIndex: index, version: head, time: range?.start, end: range?.end,
+    context: { branch: project.branch, branchId: project.branchId, ...(spawnedFromTaskId && { spawnedFromTaskId }), changeId: change.id, threadId: threadOfChange(ctx, change), cutIndex: index, version: head, time: range?.start, end: range?.end,
       noteIds: change.noteIds, message: "Recheck this cut" },
     cutConflict: { version: head, range, approved: true, ...(!call && { unasked: true as const }), ...(call?.automatic && { automatic: true as const }) },
     instruction: `The editor approved this cut. The passage changed before it could apply. Recheck the current footage and preserve the intended edit. ${reason}` +
@@ -546,12 +551,21 @@ export function recheckApprovedCut(
  */
 function recheckMovedCalls(ctx: Ctx, saved: Change, before: Change, review: CutReview): Change | undefined {
   if (saved.state !== "ready" || review.firstCut) return;
-  const project = ctx.repos.projects.header(saved.projectId);
-  const head = project?.head;
-  if (!project || !head || head === saved.fromVersion) return;
   const was = new Map(before.cutChoices?.map(c => [c.index, c.choice]));
   const approved = (saved.cutChoices ?? []).filter(c => c.choice === "cut" && was.get(c.index) !== "cut");
   if (!approved.length) return;
+  // A tool decides the calls of a mix the editor doesn't have open. Read against the open one, calls whose footage
+  // hadn't changed went to a recheck, and calls whose footage had changed didn't.
+  let project: Omit<Project, "media">;
+  try {
+    project = resolveBranchHeader(ctx, saved.projectId, ownerBranch(ctx, saved));
+  } catch (error) {
+    // A pass of a mix since deleted has no video to go into. Applying it says so.
+    if (error instanceof HttpError) return;
+    throw error;
+  }
+  const head = project.head;
+  if (!head || head === saved.fromVersion) return;
   const place = currentCutRanges(ctx, project, saved, review, resolveTimeline(ctx, project, head));
   for (const { index } of approved) {
     const at = place(index);

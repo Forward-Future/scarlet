@@ -10,6 +10,7 @@ import { resolveTimeline } from "../timeline.js";
 import { CALL_WITH_EDITOR, capitalized, editorsCut, putAway, REVISED, saveChange } from "./common.js";
 import { prepareCutReview } from "./cutReview.js";
 import { cutCrossfade, storeRevisedCutPreview } from "./joinCrossfades.js";
+import { changeBranch } from "./lifecycle.js";
 import { persistProposal } from "./propose.js";
 import { activeStagedCut, revisedPass, selectedStagedCut } from "./stagedCutLineage.js";
 
@@ -94,6 +95,8 @@ export function reviseStagedCut(ctx: Ctx, user: User, named: Change, namedIndex:
     if (change.intent !== "suggestion" || !change.ops?.length || (change.state !== "ready" && change.state !== "revising"))
       throw conflict("invalid_state", "Only a pending dialogue pass has staged cuts to revise.");
     if (task && FINISHED_TASK.has(task.state)) throw conflict("task_finished", "This task has already finished.");
+    // The replacement belongs to the mix of whoever made it, so another mix's pass would move there with all its cuts.
+    changeBranch(ctx, change, task ? task.context.branch ?? "main" : project.branch);
     const review = change === named ? namedReview : prepareCutReview(ctx, change).review;
     if (!review || review.firstCut) throw badRequest("cuts_unsupported", "This edit has no individual cuts.");
     if (change !== named && !target.carried && namedReview?.cuts.length !== review.cuts.length)
