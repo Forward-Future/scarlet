@@ -1,4 +1,4 @@
-import { closingCheckFailed, createdMixOf, harnessOf, isProjectEditTask, modelAccessFailure, taskDialogueOperation, matchesEdit, noteThread, DialogueScanPage, offersExport, requestText, taskRecoveryAction, taskWasStopped, type ModelAccessFailure, type Task, type TaskEvent, type Thread, type ThreadEdit } from "@scarlet/shared";
+import { closingCheckFailed, createdMixOf, harnessOf, isProjectEditTask, modelAccessFailure, taskDialogueOperation, matchesEdit, noteThread, DialogueScanPage, offersExport, requestText, takenBack, taskRecoveryAction, taskWasStopped, type ModelAccessFailure, type Task, type TaskEvent, type Thread, type ThreadEdit } from "@scarlet/shared";
 import { clock, parseTimestamp } from "./format";
 import { cutSummary, dialogueReceipt, mergeRanges, rangesOverlap, reviewReasons, type TimeRange, type Author, type Change, type Note } from "@scarlet/timeline";
 import { appliedEditSummary, passReceipt } from "../components/review/cutReviewDetails";
@@ -154,7 +154,8 @@ export function requestTarget(task: { context: Pick<Task["context"], "changeId" 
   let index = cutIndex;
   // The pass that took a pass's place: the one named on it, or the one a revision of one of its cuts made from it.
   const after = (pass: Change) => changes.find(c => c.id === pass.replacedBy) ?? changes.find(c => c.id !== pass.id && !!c.cutReasons
-    && tasks.some(t => t.id === c.taskId && t.kind === "revise" && t.context.changeId === pass.id && t.context.cutIndex !== undefined));
+    && tasks.some(t => t.id === c.taskId && t.kind === "revise" && t.context.changeId === pass.id && t.context.cutIndex !== undefined)
+    && !takenBack(c, id => changes.find(next => next.id === id)));
   for (let hops = 0; hops < 500; hops++) {
     const next = after(change);
     if (!next?.cutReasons) break;

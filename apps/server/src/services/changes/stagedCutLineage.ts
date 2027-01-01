@@ -20,7 +20,7 @@ export function dialogueParts(projectId: string, rootId: string) {
       CROSS JOIN changes c ON json_extract(c.json, '$.taskId') = +t.id
       WHERE c.project_id = ? AND t.project_id = ? AND json_extract(t.json, '$.context.cutIndex') IS NOT NULL
     UNION SELECT json_extract(c.json, '$.replacedBy') FROM parts JOIN changes c ON c.id = parts.id
-      WHERE json_extract(c.json, '$.rejectReason') = ? AND json_extract(c.json, '$.replacedBy') IS NOT NULL
+      WHERE (json_extract(c.json, '$.rejectReason') = ? OR c.state = 'revising') AND json_extract(c.json, '$.replacedBy') IS NOT NULL
   ) SELECT id FROM parts`;
   // The first parameter is the caller's own `project_id = ?`, which comes before these ids in each query.
   return { ids, args: [projectId, projectId, ...attempts.params, projectId, projectId, REVISED] };
@@ -102,7 +102,7 @@ export function activeStagedCut(ctx: Ctx, project: Omit<Project, "media">, named
 /** The current pass and call to include in a queued request’s prompt. */
 export function passToRevise(ctx: Ctx, named: Change, taskId: string | undefined, index: number): { change: Change; index: number } | undefined {
   if (named.intent !== "suggestion" || !named.cutReasons?.length || named.state === "ready" ||
-      named.state === "revising" && named.revisionFrom?.taskId === taskId) return;
+      named.state === "revising" && named.revisionFrom?.taskId === taskId && !named.replacedBy) return;
   const project = ctx.repos.projects.header(named.projectId);
   if (!project) return;
   try {

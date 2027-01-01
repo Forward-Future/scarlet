@@ -1,5 +1,6 @@
 /** Dialogue-pass call numbering and waiting-call counting. */
 import { isPublishedCall, mergeRanges, rangesOverlap, type Change, type TimeRange } from "@scarlet/timeline";
+import { takenBack } from "./revisionState.js";
 import type { Task } from "./tasks.js";
 import { PENDING_STATES } from "./taskQueue.js";
 
@@ -73,8 +74,10 @@ export function cutInPass(pass: Change, { changeId, cutIndex }: Task["context"],
   const same = (a: TimeRange, b: TimeRange) => Math.abs(a.start - b.start) < 0.05 && Math.abs(a.end - b.end) < 0.05;
   const staged = (c: Change) => mergeRanges((c.cutReasons ?? []).map(({ start, end }) => ({ start, end })));
   // The proposal that took one's place: the one named on it, or the one a revision of one of its cuts made from it.
+  // A revision taken back with ⌘Z gave the pass back, so a later revision of the same pass is the one to follow.
   const after = (from: Change) => changes.find(c => c.id === from.replacedBy) ?? changes.find(c => c.id !== from.id && !!c.cutReasons
-    && tasks.some(t => t.id === c.taskId && t.kind === "revise" && t.context.changeId === from.id && t.context.cutIndex !== undefined));
+    && tasks.some(t => t.id === c.taskId && t.kind === "revise" && t.context.changeId === from.id && t.context.cutIndex !== undefined)
+    && !takenBack(c, id => changes.find(next => next.id === id)));
   let change = changes.find(c => c.id === changeId);
   let cut = change && staged(change)[cutIndex];
   let index = cutIndex;

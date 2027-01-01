@@ -213,9 +213,12 @@ export function reviseStagedCut(ctx: Ctx, user: User, named: Change, namedIndex:
     const latest = ctx.repos.changes.get(change.id) ?? change;
     if (latest.state === "ready") {
       putAway(ctx, latest, REVISED, revised.id);
-    } else if (latest.state === "revising" && !selected && taskId && latest.revisionFrom?.taskId === taskId) {
+    } else if (latest.state === "revising" && (!selected || task?.kind !== "revise" || task.context.changeId !== latest.id)) {
       // A pass-wide revision can move several slots. Keep its review state and let the
       // next move find this successor with the preceding move and the editor’s calls.
+      // An edge the editor drags, or another request's move, while this pass's revision runs is linked the same way:
+      // unlinked, that revision built on the pass as it was and lost the move and the calls made after it. The pass
+      // stays marked as revising, so the run can still inspect the cut it was given.
       saveChange(ctx, { ...latest, replacedBy: revised.id });
     }
     const cutChoices = (latest.cutChoices ?? []).filter(c => c.index !== index);

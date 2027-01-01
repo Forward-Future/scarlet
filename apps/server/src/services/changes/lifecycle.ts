@@ -1,5 +1,5 @@
 import { z } from "zod/v3";
-import { beginRevision, type ApproveResponse, type Task, type User } from "@scarlet/shared";
+import { beginRevision, TAKEN_BACK, type ApproveResponse, type Task, type User } from "@scarlet/shared";
 import {
   appliedCutReview,
   diffTimelines,
@@ -24,7 +24,7 @@ import { clip } from "../../logText.js";
 import type { VersionRow } from "../../repo/versions.js";
 import { errorMessage } from "../../util.js";
 import { actorFor, authorName, logActivity, quote } from "../activity.js";
-import { proposalAfterRevisions, resumeReviewState } from "../revisionState.js";
+import { proposalAfterRevisions, restoreWithdrawnFrom, resumeReviewState } from "../revisionState.js";
 import { reviewedCutsOnHead } from "../stagedCutRecovery.js";
 import { createTask } from "../tasks.js";
 import { startDecisionCheck } from "../learnings.js";
@@ -468,13 +468,16 @@ export function unapproveChange(ctx: Ctx, user: User, change: Change, opts: { br
 export function rejectChange(ctx: Ctx, user: User, change: Change, reason?: string): Change {
   if (change.state === "approved") throw conflict("invalid_state", "cannot reject an approved change");
   if (change.state === "rejected") return change;
-  const saved = saveChange(ctx, {
+  const rejected: Change = {
     ...change,
     state: "rejected",
     rejectedFrom: change.state,
     rejectReason: reason,
     decidedBy: actorFor(user),
-  });
+  };
+  // The version a withdrawn revision replaced waits again before the withdrawal is told, so the review never reads as gone.
+  if (reason === TAKEN_BACK) restoreWithdrawnFrom(ctx, ctx.repos.changes.put(rejected));
+  const saved = saveChange(ctx, rejected);
   logActivity(ctx, {
     projectId: saved.projectId,
     actor: actorFor(user),

@@ -1,7 +1,7 @@
 import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import type { Change, Note } from "@scarlet/timeline";
-import { closingCheckFailed, continuousBrollSections, editRevisionCount, editVersion, exportOfferRange, isAddRequest, isProjectEditTask, isRejectRequest, matchesEdit, offersExport, requestTargetKey, requestText, threadEditList, type Learning, type RunChoice, type Task, type ThreadEdit } from "@scarlet/shared";
+import { closingCheckFailed, continuousBrollSections, editRevisionCount, editVersion, exportOfferRange, isAddRequest, isProjectEditTask, isRejectRequest, matchesEdit, offersExport, requestTargetKey, takenBack, requestText, threadEditList, type Learning, type RunChoice, type Task, type ThreadEdit } from "@scarlet/shared";
 import { currentRunChoice, PROJECT_MODEL_UNAVAILABLE } from "../../components/agent/AgentChip";
 import { skillDisplayLabel } from "../../components/agent/skillSuggestions";
 import { ModelRecovery, retryModelKey, ReviewModelProblem } from "../../components/agent/ModelRecovery";
@@ -290,7 +290,8 @@ export const Turn = memo(function Turn({ projectId, history, thread, threadOrder
     }
     // A proposal whose revision already arrived isn't still "being revised". The revision below replaces it.
     for (const c of thread.changes) {
-      if (c.state === "revising" && thread.changes.some(r => r.taskId && thread.tasks.some(t => t.id === r.taskId && t.context.changeId === c.id)))
+      if (c.state === "revising" && thread.changes.some(r => r.taskId && thread.tasks.some(t => t.id === r.taskId && t.context.changeId === c.id)
+        && !takenBack(r, id => thread.changes.find(next => next.id === id))))
         folded.add(c.id);
     }
     return { finals, folded };
