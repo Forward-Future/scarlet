@@ -4,7 +4,7 @@
  * event emitter that plays the role of the WebSocket: renders progress,
  * tasks stream log lines, a change becomes ready, uploads finish ingesting.
  */
-import { archivedMixName, relocateBranchHistory, buildThreads, threadTimeline, taskNeedsTranscripts, taskRecoveryAction, takeChanges, LIBRARY_PROJECT_ID, ScarletApiError, isAsideTask, isProjectEditTask, isSkillEdit, ReviseLearningRequest } from "@scarlet/shared";
+import { adjustmentReview, archivedMixName, relocateBranchHistory, buildThreads, threadTimeline, taskNeedsTranscripts, taskRecoveryAction, takeChanges, LIBRARY_PROJECT_ID, ScarletApiError, isAsideTask, isProjectEditTask, isSkillEdit, ReviseLearningRequest } from "@scarlet/shared";
 import { appliedReviewChange } from "@scarlet/timeline";
 import type { KeptCallRanges, ApproveLearningRequest, EditSkillRequest, Learning, RunChoice, UsageGroupBy, UsageResponse } from "@scarlet/shared";
 import type {
@@ -406,6 +406,7 @@ export class MockClient implements ScarletApi {
     const head = this.store.db.timelines[project.head];
     if (!head) throw notFound("Timeline");
     const fps = project.settings.fps;
+    const prior = this.store.db.changes.find(c => c.id === body.cut.changeId);
     const oldRemoved = body.cut.before.removed;
     const oldLen = oldRemoved.end - oldRemoved.start;
     const alignMoved = (oldRange: TimeRange, nextRange: TimeRange): TimeRange => {
@@ -441,6 +442,7 @@ export class MockClient implements ScarletApi {
     const description = rejects ? `Rejected · ${body.cut.label}` : `Adjusted · ${body.cut.label}`;
     const change: Change = {
       id, projectId, description, author: this.store.human(), decidedBy: this.store.human(), state: "approved", threadId: body.threadId,
+      ...adjustmentReview(prior),
       ...(rejects && { rejects: true as const }),
       fromVersion: project.head, toVersion: version, appliedOnto: project.head, appliedVersion: version,
       timelineEdits: [{
@@ -497,6 +499,7 @@ export class MockClient implements ScarletApi {
     const priorNamed = prior?.timelineEdits?.[body.edit.spot];
     const change: Change = {
       id, projectId, description, author: this.store.human(), decidedBy: this.store.human(), state: "approved", threadId: body.threadId,
+      ...adjustmentReview(prior),
       ...(rejects && { rejects: true as const }),
       fromVersion: project.head, toVersion: version, appliedOnto: project.head, appliedVersion: version,
       ops: result.ops as unknown as Array<Record<string, unknown>>,

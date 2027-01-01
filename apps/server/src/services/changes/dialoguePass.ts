@@ -272,7 +272,7 @@ function saveDialogueCuts(ctx: Ctx, user: User, projectId: string, body: Dialogu
   { fold = false, checkAttempt, settle }: { fold?: boolean; checkAttempt?: () => void; settle: boolean }): DialogueCutsResult {
   // Its own transaction, or a part of the one open: putting settled cuts in follows the editor's call inside its save.
   return ctx.db.savepoint(() => ctx.bus.asSaved(() => {
-    const { fromVersion, taskId, author, noteIds } = body;
+    const { fromVersion, taskId, author, noteIds, skipManualReview } = body;
     checkAttempt?.();
     const sourceTask = taskId ? ctx.repos.tasks.get(taskId) : undefined;
     requireUnscopedEdit(ctx, sourceTask, true);
@@ -735,7 +735,7 @@ function saveDialogueCuts(ctx: Ctx, user: User, projectId: string, body: Dialogu
     const changes: Change[] = [];
     if (applied.length) {
       const { change } = persistProposal(ctx, user, projectId, { fromVersion: head, intent: "requested", ops: ops(applied),
-        description: whole && own ? own : describeDialogueRemovals(applied), ...(body.batchTitle && { batchTitle: body.batchTitle }), taskId, author, noteIds }, ids[0], applied.map(({ start, end, reason, summary, kind, crossfade, check }) => ({ start, end, reason, summary, ...(kind && { kind }), ...(crossfade && { crossfade }), ...(check && { check }) })), { fold });
+        description: whole && own ? own : describeDialogueRemovals(applied), ...(body.batchTitle && { batchTitle: body.batchTitle }), taskId, author, noteIds, skipManualReview }, ids[0], applied.map(({ start, end, reason, summary, kind, crossfade, check }) => ({ start, end, reason, summary, ...(kind && { kind }), ...(crossfade && { crossfade }), ...(check && { check }) })), { fold });
       if (change.state !== "approved") throw conflict("cut_changed", "The confident cuts could not be applied to this version.");
       changes.push(change);
       version = change.appliedVersion ?? change.toVersion;
@@ -746,7 +746,7 @@ function saveDialogueCuts(ctx: Ctx, user: User, projectId: string, body: Dialogu
       const reasons = optional.map(({ start, end, reason, summary, originalRange, kind, crossfade, legacySuggest, held, inWord, unheard }) => ({ start, end, reason, summary, originalRange, ...(kind && { kind }), ...(crossfade && { crossfade }), ...(legacySuggest && { legacySuggest }), ...(held && { held }), ...(inWord && { inWord }), ...(unheard && { unheard }) }));
       const { change } = persistProposal(ctx, user, projectId, { fromVersion: version, intent: "suggestion", autoApprove: false,
         ops: ops(optional), description: whole && own ? own : `Review ${optional.length} optional dialogue ${optional.length === 1 ? "cut" : "cuts"}`,
-        taskId, author, noteIds }, ids[1], reasons, { fold });
+        taskId, author, noteIds, skipManualReview }, ids[1], reasons, { fold });
       // A carried cut keeps the recommendation and the editor's call recorded on it, under its number and range in this
       // review's own cut list. A note carries only onto a cut made of the same staged cuts. An approval carries onto any
       // cut whose staged cuts were all approved, so cuts that came apart each keep the call made on them. Footage the
@@ -829,7 +829,7 @@ export function applySettledCuts(ctx: Ctx, change: Change): Change | undefined {
   if (!user) return;
   try {
     const { changes, settledApplied } = submitDialogueCuts(ctx, user, project.id, { taskId: change.taskId, fromVersion: project.head, cuts: [],
-      description: change.description, author: change.author, noteIds: change.noteIds }, { fold: true });
+      description: change.description, author: change.author, noteIds: change.noteIds, skipManualReview: change.skipManualReview }, { fold: true });
     if (!settledApplied) return;
     ctx.db.afterCommit(() => ctx.log(`[review] settled_applied change=${logId(change.id)} project=${logId(project.id)} cuts=${settledApplied.cuts}`));
     return changes.find(c => c.intent === "suggestion") ?? changes[0];

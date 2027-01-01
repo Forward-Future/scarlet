@@ -188,7 +188,7 @@ export async function startMockServer(state: MockState = makeState()): Promise<M
         return res.end(state.frame);
       }
       if (rec.method === "POST" && (mm = m(/^\/projects\/([^/]+)\/changes$/))) {
-        const b = body as { ops?: TimelineOp[]; timeline?: Timeline; description: string; author?: Change["author"]; taskId?: string; noteIds?: string[]; reviewGroup?: string };
+        const b = body as { ops?: TimelineOp[]; timeline?: Timeline; description: string; author?: Change["author"]; taskId?: string; noteIds?: string[]; reviewGroup?: string; skipManualReview?: Change["skipManualReview"] };
         const before = state.timeline;
         let after: Timeline;
         if (b.timeline) after = b.timeline;
@@ -207,6 +207,7 @@ export async function startMockServer(state: MockState = makeState()): Promise<M
           author: { type: "agent", name: "mock", ...(b.author ?? {}) } as Change["author"],
           noteIds: b.noteIds ?? [],
           reviewGroup: b.reviewGroup,
+          skipManualReview: b.skipManualReview,
           ranges: [{ start: 0, end: timelineDuration(after) }],
           state: "proposed",
           renders: [],

@@ -66,6 +66,7 @@ export const ProposeChangeRequest = z.object({
   framedVisualId: Change.shape.framedVisualId,
   pendingAreaMedia: Change.shape.pendingAreaMedia,
   reviewGroup: Change.shape.reviewGroup,
+  skipManualReview: Change.shape.skipManualReview,
   /** Skip before/after segment renders (e.g. metadata-only changes). */
   skipRender: z.boolean().optional(),
   /** This task's own suggestions or alternatives, still waiting for review, that this change replaces. They leave the review. */
@@ -86,7 +87,7 @@ export interface JoinCrossfades {
   plain: Array<{ version: string; at: number; reason: string }>;
 }
 
-export const DialogueCutsRequest = ProposeChangeRequest.pick({ description: true, batchTitle: true, taskId: true, author: true, noteIds: true }).extend({
+export const DialogueCutsRequest = ProposeChangeRequest.pick({ description: true, batchTitle: true, skipManualReview: true, taskId: true, author: true, noteIds: true }).extend({
   fromVersion: Id,
   /** Centered audio overlap in project frames at new joins. Omitted or zero gives a straight cut. */
   crossfadeFrames: CrossfadeFrames.optional(),

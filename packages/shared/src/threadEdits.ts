@@ -121,8 +121,48 @@ export const ADD_MESSAGE = "Add it";
 export const isAddRequest = (task: { instruction?: string; context: { message?: string } }) =>
   task.context.message === ADD_MESSAGE && task.instruction !== ADD_MESSAGE;
 
-/** Why a revision of a flagged edit asks for a look when Scarlet gave it no reason of its own. */
+/** Revise on an applied edit arrives as an edit with a target. A proposal has its own revise request. */
+function isManualRevisionRequest(task: Thread["tasks"][number]): boolean {
+  return task.createdBy?.type === "human" && !!task.context.changeId &&
+    (task.kind === "revise" || task.context.editIndex !== undefined || task.context.cutIndex !== undefined) &&
+    !task.context.finalReview && !isAddRequest(task) && !isRejectRequest(task);
+}
+
+type ManualReview = Pick<Change, "manualRevision" | "skipManualReview">;
+
+// Edge drags have no model run. Carry only the standing rule saved for this edit.
+function standingRule(prior?: Pick<Change, "skipManualReview"> | null): ManualReview {
+  return prior?.skipManualReview === "adjustments" || prior?.skipManualReview === "both" ? { skipManualReview: "adjustments" } : {};
+}
+
+/** What a new save records about automatic review. Only a manual revision can waive its own review. */
+export function revisionReview(task: Thread["tasks"][number] | null | undefined, asked: Pick<Change, "skipManualReview">): ManualReview {
+  if (!task || !isManualRevisionRequest(task)) return standingRule(asked);
+  return { manualRevision: true, ...(asked.skipManualReview && { skipManualReview: asked.skipManualReview }) };
+}
+
+/** What an edge the editor moved records about automatic review. */
+export function adjustmentReview(prior?: Pick<Change, "skipManualReview"> | null): ManualReview {
+  return { manualRevision: true, ...standingRule(prior) };
+}
+
+// A saved pass can omit the author. Only a known human working outside a task made a hand adjustment.
+function isHandAdjustment(change: Change): boolean {
+  return !change.taskId && change.author?.type === "human";
+}
+
+// Read from the save alone, so conversations that flagged this edit from elsewhere see the same.
+function skipsAutomaticReview(change: Change): boolean {
+  return change.skipManualReview === "both" || change.skipManualReview === "revision" ||
+    (change.skipManualReview === "adjustments" && isHandAdjustment(change));
+}
+
+/** Why a revision asks for a look when Scarlet gave it no reason of its own. */
 export const REVISED_CHECK = "Revised";
+
+function automaticRevisionCheck(edit: SavedEdit): boolean {
+  return edit.check === REVISED_CHECK && !edit.recheck && !edit.savedChecks && !edit.marker;
+}
 
 /** An unresolved `todo` marker added by a change's ops, with its timeline span and short row title. */
 export interface OpenTodoMarker {
@@ -563,7 +603,7 @@ function updatedMarkerText(change: Change, markerIds?: readonly string[]): strin
 }
 
 /** Carry over prior identity, review check, and marker to-do state when `edit` replaces `replaced`. */
-function inheritReplacedEdit(edit: SavedEdit, replaced: SavedEdit, rejected = false, change?: Change) {
+function inheritReplacedEdit(edit: SavedEdit, replaced: SavedEdit, skipReview = false, change?: Change) {
   edit.previous = [...replaced.previous, { changeId: replaced.changeId, spot: replaced.spot }];
   if (edit.marker) {
     delete edit.priorMarkers;
@@ -572,7 +612,7 @@ function inheritReplacedEdit(edit: SavedEdit, replaced: SavedEdit, rejected = fa
     if (priorMarkers) edit.priorMarkers = priorMarkers;
     else delete edit.priorMarkers;
   }
-  if (!rejected && replaced.check && !edit.check) edit.check = REVISED_CHECK;
+  if (!skipReview && replaced.check && !edit.check) edit.check = REVISED_CHECK;
   if (edit.marker && replaced.todo && (!edit.todo || edit.todo === edit.markerSays)) {
     const rewritten = change && !edit.todo ? updatedMarkerText(change, edit.markerIds) : undefined;
     edit.todo = rewritten ?? replaced.todo;
@@ -729,7 +769,7 @@ export function* savedEditSteps(thread: Pick<Thread, "changes"> & Partial<Pick<T
         edits.push(edit);
         continue;
       }
-      inheritReplacedEdit(edit, edits[prior]!, false, change);
+      inheritReplacedEdit(edit, edits[prior]!, skipsAutomaticReview(change), change);
       edits[prior] = edit;
     }
   }
@@ -804,6 +844,21 @@ export function* savedEditSteps(thread: Pick<Thread, "changes"> & Partial<Pick<T
       return { range, kind: note?.kind, label: note?.label ?? summary ?? kindRows?.[index] ?? (planned || change.description), summary, reason: combined ?? note?.reason,
         check: note?.check, replaces: undefined };
     });
+    // Prefer the explicit replacement so other edits in the same save stay as they were. Some requests
+    // return just the new result without naming the earlier edit, including cuts read from the footage.
+    const adjustment = isHandAdjustment(change) && !rejects(change);
+    const manual = !!change.manualRevision && !rejects(change) && !change.appliedReview && !change.approvedSpots;
+    const skipReview = skipsAutomaticReview(change);
+    const manualReplacement = manual && !skipReview;
+    const unlinked = manual && !!change.taskId && !entries.some(e => e.replaces);
+    const reviewResult = unlinked && !skipReview;
+    // An unlinked save can fold back into the same row. Retire just the earlier automatic request
+    // for this target, leaving explicit questions, flags and to-dos on the timeline.
+    if (unlinked && skipReview && (entries.length || cuts?.length)) {
+      const { changeId, editIndex } = thread.tasks?.find(t => t.id === change.taskId)?.context ?? {};
+      const previous = changeId && editIndex !== undefined ? edits.find(edit => matchesEdit(edit, { changeId, spot: editIndex })) : undefined;
+      if (previous && automaticRevisionCheck(previous)) delete previous.check;
+    }
     const ranges = entries.map(e => e.range);
     // A pure pass already computed the joins on its finished clock. Skipped calls are absent from that list.
     const rippleJoins = dialogue && !change.restoredCuts?.length ? dialogue : undefined;
@@ -964,13 +1019,13 @@ export function* savedEditSteps(thread: Pick<Thread, "changes"> & Partial<Pick<T
       if (prior >= 0) {
         const replaced = edits[prior]!;
         const isRejected = rejects(change);
-        inheritReplacedEdit(edit, replaced, isRejected, change);
+        inheritReplacedEdit(edit, replaced, isRejected || skipReview, change);
         if (!isRejected) reviseCut(edit, replaced);
-        // A human edge adjustment keeps the original edit's note, check, and kind as they were rather than marking it "Revised".
-        if (!isRejected && change.author.type === "human") {
+        // Keep the original note, check and kind when the editor moves an edge.
+        if (adjustment) {
           if (replaced.reason && !edit.reason) edit.reason = replaced.reason;
           if (replaced.summary && !edit.summary) edit.summary = replaced.summary;
-          if (replaced.check && !edit.savedChecks) {
+          if (replaced.check && !edit.savedChecks && !(skipReview && automaticRevisionCheck(replaced))) {
             edit.check = replaced.check;
             edit.savedChecks = replaced.savedChecks;
             edit.recheck = replaced.recheck;
@@ -1027,7 +1082,7 @@ export function* savedEditSteps(thread: Pick<Thread, "changes"> & Partial<Pick<T
           if (edit.marker) {
             const prevText = prevItem?.check ?? prevTodo?.text;
             if (prevText && (!edit.todo || edit.todo === edit.markerSays)) edit.todo = prevText;
-          } else if (!rejects(change) && prevFlagged && !edit.check) {
+          } else if (!skipReview && !rejects(change) && prevFlagged && !edit.check) {
             edit.check = REVISED_CHECK;
           }
         }
@@ -1035,6 +1090,7 @@ export function* savedEditSteps(thread: Pick<Thread, "changes"> & Partial<Pick<T
       }
       // A marker left for the editor asks them to do something, so it waits on them until they say it's done.
       if (edit.marker && !edit.check && edit.todo) edit.check = edit.todo;
+      if (!edit.check && (reviewResult || (item.replaces && manualReplacement))) edit.check = REVISED_CHECK;
     }
     // The stretches it left out that Scarlet named no edit for are cuts all the same, listed after the ones it named.
     // So are the ones a save of the whole video took out: a first pass that rewrote the timeline to tighten the dialogue
@@ -1048,6 +1104,7 @@ export function* savedEditSteps(thread: Pick<Thread, "changes"> & Partial<Pick<T
           beforeCut: { version: beforeVersion, removed: cut.removed }, kind: "cut", ...(change.reason && { reason: change.reason }),
           ...(found && { resaved: true }) };
         raise(edit, flagsOn(change, edit.spot));
+        if (!edit.check && reviewResult) edit.check = REVISED_CHECK;
         edits.push(edit);
       }
     };

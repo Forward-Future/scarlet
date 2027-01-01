@@ -3,11 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Change, createProject, timelineFromKeepRanges, type Project } from "@scarlet/timeline";
-import { ATTEMPT_HEADER, queueWait, Render, TASK_HEADER, type Task, type EditActionResponse, type WorkspaceStateResponse } from "@scarlet/shared";
+import { ATTEMPT_HEADER, DialogueCutsRequest, queueWait, Render, TASK_HEADER, type Task, type EditActionResponse, type WorkspaceStateResponse } from "@scarlet/shared";
 import { createApp, type ScarletApp } from "../app.js";
 import { accessToken } from "../auth.js";
 import { createVersionBranch } from "./branches.js";
-import { proposeChange, saveCutAssessments } from "./changes.js";
+import { proposeChange, saveCutAssessments, submitDialogueCuts } from "./changes.js";
 import { createTask, saveTask } from "./tasks.js";
 import { taskPrompt } from "./taskPrompts.js";
 import { computeWorkspaceStateSummary } from "./workspaceState.js";
@@ -801,6 +801,82 @@ describe("workspace state and edit control", () => {
     expect(rejected).toMatchObject({ status: 200, json: { outcome: "rejected" } });
     // The new video, and the Before of the cut put back: none for the two other requests' cuts.
     expect(saved().filter(v => !before.includes(v) && v !== adjusted.json.head)).toHaveLength(2);
+  });
+
+  it("returns a revised cut from Done to Needs review after each request, until kept", async () => {
+    const { ctx } = workspace;
+    const first = cut(2);
+    const counts = () => computeWorkspaceStateSummary(ctx, project.id).counts;
+    expect(counts()).toMatchObject({ needsReview: 0, done: 1 });
+    let changeId = first.changeId;
+    for (let i = 0; i < 2; i++) {
+      const task = editTask("Cut a little more", { branch: "main", threadId: first.threadId, changeId, editIndex: 0 });
+      saveTask(ctx, { ...task, state: "running" });
+      expect(counts()).toMatchObject({ needsReview: 0, working: 1 });
+      const { change } = proposeChange(ctx, editorUser(), project.id, {
+        taskId: task.id, intent: "requested", description: task.instruction, autoApprove: true, skipRender: true,
+        ops: [{ op: "rippleDelete", start: 2, end: 3 }],
+        timelineEdits: [{ label: "Longer cut", range: { start: 2, end: 2 }, replaces: { changeId, spot: 0 } }],
+      });
+      saveTask(ctx, { ...ctx.repos.tasks.get(task.id)!, state: "done" });
+      expect(counts()).toMatchObject({ needsReview: 1, working: 0, done: 0 });
+      changeId = change.id;
+      const kept = await api<EditActionResponse>("POST", `/projects/${project.id}/edits/action`, {
+        action: "keep", edits: [{ changeId, spot: 0 }],
+      });
+      expect(kept.json.keptCount).toBe(1);
+      expect(counts()).toMatchObject({ needsReview: 0, done: 1 });
+    }
+  });
+
+  it.each([undefined, "both"] as const)("honors the saved skill rule on hand adjustments to an applied dialogue cut (%s)", async skipManualReview => {
+    const { ctx } = workspace;
+    const task = editTask("Tighten the pauses");
+    saveTask(ctx, { ...task, state: "running" });
+    const body = DialogueCutsRequest.parse({
+      taskId: task.id, fromVersion: project.head, description: "Shortened the pause", skipManualReview,
+      cuts: [{ start: 4, end: 6, review: false, reason: "Long pause", summary: "Shortened the pause", kind: "pause" }],
+    });
+    const { changes: [cut] } = submitDialogueCuts(ctx, editorUser(), project.id, body);
+    saveTask(ctx, { ...ctx.repos.tasks.get(task.id)!, state: "done" });
+    expect(cut?.state).toBe("approved");
+    const adjusted = await api<EditActionResponse>("POST", `/projects/${project.id}/edits/action`, {
+      action: "adjust_cut", threadId: task.id, changeId: cut!.id, spot: 0, removed: { start: 4.5, end: 5.5 },
+    });
+    expect(adjusted.json.outcome).toBe("adjusted");
+    const counts = computeWorkspaceStateSummary(ctx, project.id).counts;
+    expect(counts.needsReview).toBe(skipManualReview ? 0 : 1);
+    expect(counts.done).toBe(skipManualReview ? 1 : 0);
+    // The same adjustment saved before this rule stays in Done.
+    const saved = ctx.repos.changes.get(adjusted.json.changeId!)!;
+    ctx.repos.changes.put({ ...saved, manualRevision: undefined });
+    expect(computeWorkspaceStateSummary(ctx, project.id).counts).toMatchObject({ needsReview: 0, done: 1 });
+  });
+
+  it.each(["revision", "both"] as const)("skips routine review only for the scope saved by the skill (%s)", async skipManualReview => {
+    const { ctx } = workspace;
+    const first = cut(4, "Check the pause");
+    const counts = () => computeWorkspaceStateSummary(ctx, project.id).counts;
+    expect(counts().needsReview).toBe(1);
+    const task = editTask("Cut a little more", { branch: "main", threadId: first.threadId, changeId: first.changeId, editIndex: 0 });
+    saveTask(ctx, { ...task, state: "running" });
+    const { change } = proposeChange(ctx, editorUser(), project.id, {
+      taskId: task.id, intent: "requested", description: task.instruction, autoApprove: true, skipRender: true, skipManualReview,
+      ops: [{ op: "rippleDelete", start: 4, end: 5 }],
+      timelineEdits: [{ label: "Longer cut", range: { start: 4, end: 4 }, replaces: { changeId: first.changeId, spot: 0 } }],
+    });
+    saveTask(ctx, { ...ctx.repos.tasks.get(task.id)!, state: "done" });
+    expect(ctx.repos.changes.get(change.id)!.kept).toBeUndefined();
+    expect(counts()).toMatchObject({ needsReview: 0, done: 1 });
+    let changeId = change.id;
+    for (const start of [4.25, 4.5]) {
+      const adjusted = await api<EditActionResponse>("POST", `/projects/${project.id}/edits/action`, {
+        action: "adjust_cut", threadId: first.threadId, changeId, spot: 0, removed: { start, end: 6.5 },
+      });
+      expect(adjusted.json.outcome).toBe("adjusted");
+      changeId = adjusted.json.changeId!;
+      expect(counts().needsReview).toBe(skipManualReview === "both" ? 0 : 1);
+    }
   });
 
   it("finds an edit by the change that made it once another request has revised it", async () => {
