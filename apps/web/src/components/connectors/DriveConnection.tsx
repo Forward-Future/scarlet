@@ -115,7 +115,7 @@ export function DriveConnection({ onConnected, chooseMore, link, disabled, onPic
             ? <button type="button" className="btn-primary" disabled={busy} onClick={() => void act(connect)}>Connect Google Drive</button>
             : !status && <button type="button" className="btn-ghost" onClick={() => void act(() => connectors().status())}>Retry</button>}
     </div>
-    {status?.connected && !onConnected ? <div className="flex items-center justify-between gap-4 border-t border-line pt-4">
+    {status?.connected && !onConnected ? <div className="ml-9 flex items-center justify-between gap-4 border-t border-line pt-4">
       <div><p className="text-[13px]">Allow imports from linked computers</p>
         <p className="text-[12px] text-muted mt-1 max-w-xl">Your other computers on the same account can browse the Drive files you chose and add them to projects here. Google sign-in stays on this computer.</p></div>
       <Toggle label="Allow imports from linked computers" checked={status.allowLinked} disabled={busy}
@@ -127,7 +127,7 @@ export function DriveConnection({ onConnected, chooseMore, link, disabled, onPic
       {status.configured ? "Google allows changes to files you choose. Scarlet only reads and downloads them. Your originals stay untouched."
         : IS_MOCK ? "Connect Google Drive in your own library." : "Google sign-in for Drive isn’t configured in this build."}
     </p>}
-    <InlineError>{error || status?.error}</InlineError>
+    {(error || status?.error) && <div className={onConnected ? undefined : "ml-9"}><InlineError>{error || status?.error}</InlineError></div>}
     <ConfirmDialog open={asking} onClose={() => setAsking(false)} title="Disconnect Google Drive?" confirmLabel="Disconnect"
       body="Scarlet will forget this account on this computer and cancel unfinished Drive imports. Files already added to projects will stay there."
       onConfirm={() => { setAsking(false); void act(() => trackSave(connectors().disconnect())); }} />

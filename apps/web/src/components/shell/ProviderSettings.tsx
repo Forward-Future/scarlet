@@ -365,7 +365,7 @@ export function ProviderSettings({ projectOpen = false, actions = null }: { proj
         : !signInAgents.length && <div className="py-3 text-muted text-[12.5px]">Looking for Claude Code, Codex and Gemini on this computer…</div>
         : !plans.length && !ready.length && (status === "loading" ? <Loading label="Reading models…" />
           : !agents.length && <p className="text-[13px] text-muted">Models appear when Claude Code, Codex or Gemini is online.</p>)}
-      <ul className="-my-2.5 divide-y divide-line/60" aria-label="Providers">
+      <ul className="providers-list -my-2.5 divide-y divide-line/60" aria-label="Providers">
         {plans.map(planRow)}
         {ready.map(extraRow)}
         {waiting.length > 0 && (

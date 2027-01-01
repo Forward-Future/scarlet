@@ -40,7 +40,7 @@
 [data-workspace] .composer-box.is-voice-only { padding-top: 8px; }
 
 /* Workspace composer additions (single-line row-named aim line, timestamp chips, question panel over the box). */
-[data-workspace] .composer-transfer { display: flex; align-items: center; gap: 6px; padding: 3px 0 5px;
+[data-workspace] .composer-transfer { display: flex; align-items: center; gap: 6px; padding: 10px 5px 0 6px;
   font-size: 12px; line-height: 1.4; color: var(--color-muted); }
 [data-workspace] .composer-transfer svg { flex: none; }
 [data-workspace] .composer-aim-name { display: flex; align-items: center; gap: 5px; flex: 1 1 auto; min-width: 0; }
@@ -581,6 +581,7 @@
 [data-workspace] .queue-waits-go:hover, [data-workspace] .queue-waits-go:focus-visible { text-decoration: underline; text-underline-offset: 3px; }
 [data-workspace] .queue-footer { display: flex; align-items: center; justify-content: flex-end; gap: 10px; padding-right: 0; }
 [data-workspace] .queue-editing-action { display: inline-flex; align-items: center; justify-content: flex-start; gap: 6px; min-width: 0; min-height: 0; padding: 0; border: 0; background: none; font: inherit; font-weight: 400; color: var(--color-muted); cursor: pointer; }
+[data-workspace] .queue-editing-action:is(:hover, :focus-visible) { color: var(--color-fg); }
 [data-workspace] .queue-remove,
 [data-workspace] .queue-reword,
 [data-workspace] .queue-start { width: 20px; height: 20px; }

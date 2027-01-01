@@ -167,6 +167,7 @@
   font: 500 14px/19px var(--font-time);
 }
 [data-workspace] .edit-card-side-word.is-on { background: #2a2a2c; font-weight: 600; color: var(--color-fg); }
+[data-workspace] .edit-card-before:enabled:not([aria-disabled="true"]):hover .edit-card-side-word:not(.is-on) { color: var(--color-fg); }
 [data-workspace] .edit-card-side .edit-card-before kbd { margin: 0 6px 0 8px; font-size: 13px; }
 
 /* Only a note and its decisions share the line. An open transcript, a source

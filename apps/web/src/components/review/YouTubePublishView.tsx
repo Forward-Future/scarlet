@@ -404,7 +404,10 @@ export function YouTubePublishView({
       </div>
 
       {!hasCut ? (
-        <InlineError>There’s no video to publish yet.</InlineError>
+        <div className="export-empty" role="status">
+          <Icon name="film" size={16} />
+          <span>There’s no video to publish yet.</span>
+        </div>
       ) : doneCurrent && upload ? (
         /* Completed upload confirmation card */
         <div className="rounded-xl border border-line bg-bg/70 p-4 space-y-2" role="status" data-testid="youtube-upload-done">

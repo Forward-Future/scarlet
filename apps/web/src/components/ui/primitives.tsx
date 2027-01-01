@@ -13,11 +13,13 @@ export function DimMs({ text }: { text: string }) {
 }
 
 export function Spinner({ className = "" }: { className?: string }) {
+  // A second size would lose to the default one, which the stylesheet puts later.
+  const size = /(?:^|\s)size-/.test(className) ? "" : " size-4";
   return (
     <span
       role="status"
       aria-label="Loading"
-      className={`inline-block shrink-0 size-4 rounded-full border-2 border-line border-t-fg animate-spin ${className}`}
+      className={`inline-block shrink-0${size} rounded-full border-2 border-line border-t-fg animate-spin ${className}`}
     />
   );
 }
