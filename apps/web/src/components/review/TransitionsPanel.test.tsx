@@ -83,6 +83,18 @@ describe("TransitionsPanel and clear transition labels", () => {
     expect(host.querySelector('[role="alert"]')).toBeNull();
   });
 
+  it("reads the LUTs again each time it opens, after an earlier read worked or failed", async () => {
+    vi.spyOn(api, "transitions").mockResolvedValue({ packs: [] });
+    const lut: SavedLut = { id: "lut_1", name: "Teal orange", fileName: "Teal_orange.cube", path: "lut_1.cube", createdAt: "2026-11-29T00:00:00Z" };
+    vi.mocked(api.luts).mockResolvedValue({ luts: [lut] });
+    for (const status of ["ready", "error"] as const) {
+      useLutsStore.setState({ luts: [], status });
+      await act(async () => root.render(<TransitionsPanel onClose={() => {}} />));
+      expect(host.textContent).toContain("Teal orange");
+      await act(async () => root.render(null));
+    }
+  });
+
   it("lists all built-in transitions, filters categories, and inserts the chosen transition into chat", async () => {
     vi.spyOn(api, "transitions").mockResolvedValue({ packs: [pack] });
     vi.spyOn(api, "transitionPackMediaUrl").mockImplementation(id => `/api/transitions/${id}/media`);

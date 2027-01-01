@@ -523,6 +523,27 @@ it("remembers the edited base preset across reopen and clears it when deleted", 
   } finally { await cleanup(); }
 });
 
+it("keeps the edited base preset when another preset is renamed", async () => {
+  const other = { listening: "auto", watching: "auto", imageGeneration: "off", taskModels: [] };
+  const { container, saved, cleanup } = await setup(DEFAULT_TASK_MODELS, {
+    taskModelConfigurations: [{ id: "aaaaaaaaaaaa", name: "Other", settings: other }],
+  });
+  try {
+    await saveAs(container, "Daily");
+    await click(container.querySelector<HTMLButtonElement>(".task-models-add-btn")!);
+    expect(presetTrigger(container).getAttribute("aria-label")).toBe("Preset: Daily, edited");
+    await openPresetMenu(container);
+    await click(menuItem("Manage presets…"));
+    await click(container.querySelector<HTMLButtonElement>('[aria-label="Rename Other"]')!);
+    await typeInto(configName(container), "Renamed");
+    await click(inDialog(container, "Rename"));
+    expect(saved().taskModelConfigurations?.map(c => c.name)).toContain("Renamed");
+    expect(presetTrigger(container).getAttribute("aria-label")).toBe("Preset: Daily, edited");
+    await openPresetMenu(container);
+    expect(menuItem("Update “Daily”")).toBeDefined();
+  } finally { await cleanup(); }
+});
+
 it("keeps preset names distinct, allows renaming and replacing, and deletes only the copy", async () => {
   const { container, update, saved, cleanup } = await setup();
   const manage = async () => {

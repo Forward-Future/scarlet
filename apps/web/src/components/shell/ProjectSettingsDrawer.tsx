@@ -86,7 +86,8 @@ function OpenProjectSettings({ project }: { project: Project }) {
     ? `Custom · ${settings.width}×${settings.height}`
     : ASPECTS.find(a => a.value === aspect)?.label ?? aspect;
 
-  const resolutionTiers = [...new Set([...RESOLUTION_SHORT_SIDES, activeShortSide])].sort((a, b) => b - a);
+  // The project's own size stays listed after another is picked, as its frame rate does, so it can be picked again.
+  const resolutionTiers = [...new Set([...RESOLUTION_SHORT_SIDES, projectShortSide, activeShortSide])].sort((a, b) => b - a);
   const resolutionOptions = resolutionTiers.map(s => {
     const size = aspect === settings.aspect && s === projectShortSide
       ? settings

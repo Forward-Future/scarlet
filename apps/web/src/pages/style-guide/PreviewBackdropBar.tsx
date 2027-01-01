@@ -137,6 +137,7 @@ export function PreviewBackdropBar({
         currentProjectId={backdrop?.sourceProjectId}
         currentMediaId={backdrop?.sourceMediaId}
         currentTime={backdrop?.sourceTime}
+        currentKind={backdrop?.kind}
         onClose={() => setPickerOpen(false)}
         onApplied={updated => onBackdropChanged(updated, "set")}
         onUploadInstead={() => void pickUpload()}

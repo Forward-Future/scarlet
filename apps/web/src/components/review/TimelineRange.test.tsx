@@ -374,6 +374,24 @@ it("shows a range pill with an × button directly above the marked range, hidden
   expect(picks).toEqual([]);
 });
 
+it("opens the ruler's range menu at once while the range is out of view, and not later unasked", async () => {
+  const view = (start: number) => act(async () => root.render(
+    <TimelineScrubber start={start} duration={1000} playhead={start} frameAt={() => undefined} onSeek={() => {}}
+      range={{ start: 300, end: 450 }} onRange={marked} fps={30} />));
+  const menu = () => document.querySelector('[role="menu"][aria-label="Marked range"]');
+  await view(1500);
+  expect(container.querySelector(".timeline-range-pill")).toBeNull();
+  await act(async () => {
+    container.querySelector(".timeline-range-zone")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 500, clientY: 5 }));
+  });
+  expect(menu()).not.toBeNull();
+  await escape();
+  expect(menu()).toBeNull();
+  await view(0);
+  expect(container.querySelector(".timeline-range-pill")).not.toBeNull();
+  expect(menu()).toBeNull();
+});
+
 it("clears the range on ruler double-click, right-click menu, Delete, Backspace, and Option/Alt+X", async () => {
   await show({ start: 300, end: 450 });
   // Double-clicking the ruler clears the range.

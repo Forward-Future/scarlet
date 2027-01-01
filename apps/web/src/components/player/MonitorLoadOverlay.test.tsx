@@ -11,6 +11,7 @@ import {
 } from "./MonitorLoadOverlay";
 import { holdBeforeRelease } from "./useMonitorPicture";
 import { usePlayerStore } from "../../stores/player";
+import { resetShortcutsStore, useShortcutsStore } from "../../stores/shortcuts";
 
 let root: Root;
 let container: HTMLDivElement;
@@ -83,6 +84,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
+  resetShortcutsStore();
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -371,6 +373,17 @@ it("does not carry the previous edit's rendering card or fade over the next edit
   expect(overlay()?.dataset.leaving).toBe("true");
   await render({ file: "/ready.mp4", transitionKey: "ready" });
   expect(card()).toBeNull();
+});
+
+it("suggests the key the editor chose for Before, and none once they cleared it", async () => {
+  useShortcutsStore.getState().setBinding("compare", "B");
+  await render({ openingJoin: true, showVideo: false, canWatchBefore: true });
+  await after(MONITOR_LOAD_GRACE_MS);
+  await after(MONITOR_LOAD_HINT_MS);
+  expect(hint()?.textContent).toContain("Press B to watch Before while After renders");
+  await act(async () => useShortcutsStore.getState().setBinding("compare", null));
+  expect(card()).not.toBeNull();
+  expect(hint()).toBeNull();
 });
 
 /** A monitor that opens on a project with nothing remembered: each still the engine is asked for is answered by hand. */

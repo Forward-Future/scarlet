@@ -297,6 +297,7 @@ export function TrashView({
         onClose={() => setEmptying(false)}
         onConfirm={async ({ force }) => {
           const emptyingAll = visibleItems.length >= items.length;
+          let emptied = false;
           try {
             // Each computer empties its own Trash. One that fails says so; the others are emptied all the same.
             const byComputer = new Map<string, TrashItem[]>();
@@ -309,10 +310,12 @@ export function TrashView({
               })));
             const failed = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
             if (failed) throw failed.reason;
+            emptied = true;
             if (emptyingAll) onEmpty?.();
           } finally {
             invalidateStorageScan();
-            await refresh(!emptyingAll);
+            // After a failure the Trash stays open, and what is left on other computers keeps its sizes.
+            await refresh(!emptyingAll || !emptied);
           }
         }}
       />

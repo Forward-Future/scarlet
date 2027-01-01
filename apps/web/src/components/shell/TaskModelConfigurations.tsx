@@ -89,7 +89,8 @@ export function TaskModelConfigurations({ choices, configurations, linked, busy,
     await commit(current => patch(current, action, name.trim()));
     if (action.kind === "delete") {
       if (preferred === action.target.id) setPreferred(undefined);
-    } else {
+    } else if (action.kind !== "rename") {
+      // Renaming a preset doesn't choose it: the remembered base stays the one last matched or chosen.
       setPreferred(action.kind === "save" ? action.id : action.target.id);
     }
   };

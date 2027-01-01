@@ -220,6 +220,15 @@ function failureText(t: Task, hasEdit: boolean, access?: ModelAccessFailure) {
   return COULDNT_FINISH;
 }
 
+/** Why a run that failed stopped, in the chat's words, when there is more to say than that it couldn't finish. */
+export function stoppedReason(t: Task, changes: readonly Change[]): string | undefined {
+  if (t.state !== "failed") return undefined;
+  const hasEdit = changes.some(c => c.taskId === t.id || t.changeIds.includes(c.id));
+  const access = !taskWasStopped(t) && isProjectEditTask(t) ? modelAccessFailure(t.error) : undefined;
+  const text = failureText(t, hasEdit, access);
+  return text === COULDNT_FINISH ? undefined : text;
+}
+
 /** The run's agent, as the author of what it said. */
 const agentAuthor = (task: Task): Author => ({ type: "agent", id: task.agent, name: task.agent, model: task.model });
 

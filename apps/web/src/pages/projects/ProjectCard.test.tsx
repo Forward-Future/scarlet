@@ -68,6 +68,18 @@ it("says when a folder dropped on a linked project held more than was sent", asy
   expect(el.textContent).toContain("Some files in “shoot” may have been left out. Scarlet can only add so much at once.");
 });
 
+it("says when an empty folder was dropped on a linked project along with footage", async () => {
+  const project = { ...buildDb().summaries[PRJ]!, poster: null, device: studio };
+  vi.spyOn(api, "expandMediaPaths").mockResolvedValue({ files: ["/shoot/take.mp4"], folders: 1, emptyFolders: [{ path: "/spare", name: "spare" }] });
+  vi.mocked(changeFileSend).mockClear();
+  await act(async () => root.render(<MemoryRouter>
+    <ProjectCard p={project} here={here} notice="" selected={false} selecting={false} onSelect={() => {}} />
+  </MemoryRouter>));
+  await act(async () => { dropTargets.get(el.querySelector("[data-file-drop]")!)!.drop(["/shoot/take.mp4", "/spare"]); });
+  expect(changeFileSend).toHaveBeenCalledExactlyOnceWith("POST", "", { destination: studio.id, projectId: PRJ, sources: ["/shoot/take.mp4"], importIds: [expect.any(String)] });
+  expect(el.textContent).toContain("No supported files found in “spare”.");
+});
+
 it.each(["offline", "reconnecting"])("sends files dropped on a project whose computer is %s, to wait until it is back", async away => {
   const project = { ...buildDb().summaries[PRJ]!, poster: null, device: studio, [away]: true };
   vi.spyOn(api, "expandMediaPaths").mockResolvedValue({ files: ["/shoot/take.mp4"], folders: 0, emptyFolders: [] });

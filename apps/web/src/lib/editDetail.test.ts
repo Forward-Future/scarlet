@@ -102,6 +102,11 @@ describe("editDetail", () => {
     expect(said([cleanup(1), eq], on([eq]))).toBe("Voice cleanup on Interview");
     expect(said([cleanup(0.5)], on([cleanup(1)]))).toBe("Voice cleanup on Interview at 50%");
     expect(said([cleanup(1)], undefined, "voice")).toBe("Voice cleanup on Interview");
+    // A piece the edit split off keeps the cleanup its clip had.
+    const onPiece = (effects: unknown[], before: Timeline) => editDetail(change([{ op: "splitClip", clipId: "clp_main", at: 10, newClipId: "clp_piece" },
+      { op: "updateClip", clipId: "clp_piece", patch: { effects } }]), { kind: "audio", range: at }, { timeline, before, media });
+    expect(onPiece([cleanup(1), eq], on([cleanup(1)]))).toBeUndefined();
+    expect(onPiece([cleanup(1), eq], on([eq]))).toBe("Voice cleanup");
   });
 
   it("gives a level in decibels and names the clip it is on", () => {

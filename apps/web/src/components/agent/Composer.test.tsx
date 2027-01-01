@@ -1335,6 +1335,31 @@ it("takes a marked range off on the first Esc in an empty box, and leaves a mess
   }
 });
 
+it("takes words chosen in an open conversation off with Option/Alt+X, unless a popover is open over it", async () => {
+  const thread = buildThreads(current).find(t => !t.question)!;
+  const cut: AgentContext = { changeId: "chg_1", cutIndex: 0, version: "v1", time: 40, end: 60, clipIds: [], label: "Cut at 0:40" };
+  const words: AgentContext = { ...cut, time: 42, end: 51.5, clipIds: ["c1"], label: "“three things”" };
+  container.id = "conversation-panel";
+  container.setAttribute("data-escape-owner", "");
+  useUiStore.getState().openDraft(PRJ, "conversation/A");
+  await act(async () => useUiStore.getState().setAgentContext(words));
+  await show({ thread, conversation: true, selectedEdit: cut });
+  expect(aimName()?.textContent).toBe("Range 0:42 – 0:51");
+  const clear = async () => {
+    await act(async () => aimField().focus());
+    const event = new KeyboardEvent("keydown", { key: "x", altKey: true, bubbles: true, cancelable: true });
+    await act(async () => { aimField().dispatchEvent(event); });
+    return event.defaultPrevented;
+  };
+  const popover = container.appendChild(document.createElement("div"));
+  popover.setAttribute("data-escape-owner", "");
+  expect(await clear()).toBe(false);
+  expect(useUiStore.getState().agentContext).toEqual(words);
+  popover.remove();
+  expect(await clear()).toBe(true);
+  expect(useUiStore.getState().agentContext).toBeNull();
+});
+
 it("shows the Range tag for words chosen in the transcript (Ask about this), and lets ×, Backspace, Esc and ⌘Z manage it", async () => {
   const words: AgentContext = { version: project.head!, time: 42, end: 51.5, clipIds: ["c1"], label: "“three things”" };
   const clearWords = "Take the range 0:42 – 0:51 off the message";
@@ -2807,6 +2832,20 @@ it("saves a note on the raw file in Notes mode, at the moment picked or on scree
   // The tag's × sends the message as an edit instead.
   await act(async () => container.querySelector<HTMLButtonElement>(".composer-aim-line button[aria-label='Send as an edit instead']")!.click());
   expect(onEditInstead).toHaveBeenCalled();
+});
+
+it("takes only the chosen words off a note with Delete, and keeps the box in Notes mode", async () => {
+  const source = project.media.find(m => m.kind === "video")!;
+  const onEditInstead = vi.fn();
+  usePlayerStore.setState({ time: 312.4, playing: false });
+  await show({ notes: { mediaId: source.id, name: "A-cam interview", onEditInstead } });
+  await selectPoint({ time: 42, end: 51.5, mediaId: source.id, clipIds: [] });
+  expect(container.querySelector(".composer-aim-line")?.textContent).toContain("Note at 0:42 – 0:51");
+  await act(async () => aimField().focus());
+  await act(async () => { aimField().dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true, cancelable: true })); });
+  expect(onEditInstead).not.toHaveBeenCalled();
+  expect(useUiStore.getState().agentContext).toBeNull();
+  expect(container.querySelector(".composer-aim-line")?.textContent).toContain("Note at 5:12");
 });
 
 it.each(["/remember stop here", "@someone take a look", "/", "@"])("saves %s as literal note text and leaves staged media alone", async text => {

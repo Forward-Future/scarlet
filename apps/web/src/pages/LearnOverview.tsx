@@ -3,6 +3,12 @@ import { Icon, InlineError, Spinner } from "../components/ui/primitives";
 import { computerApi } from "../lib/computerApi";
 import { clock } from "../lib/format";
 
+/** Why a study can't go on. The engine's reason often ends its own sentence. */
+export function failedVideoMessage(video: LearnVideo): string {
+  const why = (video.error || "Couldn’t read video").trim();
+  return `${video.name} · ${why}${/[.!?…]$/.test(why) ? "" : "."} Remove it to continue.`;
+}
+
 interface Props {
   session: LearnSession | null;
   saved: boolean;
@@ -40,7 +46,7 @@ function Example({ study, video, disabled, onChoose, onRemove }: Pick<Props, "on
       <div className="truncate mt-2" title={video.name}>{video.name.replace(/\.(mp4|mov|mkv|webm|m4v|avi|mpg|mpeg)$/i, "")}</div>
       {video.status === "failed" ? <span className="text-bad text-[13px]">Couldn’t read video</span> : original ? (
         <div className="flex items-center gap-1 text-[13px]" title={original.name}>
-          <span className="truncate">{original.status === "failed" ? "Original failed" : "✓ Original added"}</span>
+          <span className={original.status === "failed" ? "truncate text-bad" : "truncate"}>{original.status === "failed" ? "Original failed" : "✓ Original added"}</span>
           {!disabled && <button type="button" className="simple-link" aria-label={`Remove original for ${video.name}`}
             title={`Remove ${original.name} from this study`} onClick={() => onRemove(original)}><Icon name="x" size={12} /></button>}
         </div>
@@ -109,7 +115,7 @@ export function LearnOverview({ session, saved, pending, error, stopped, disable
             </section>
           )}
           <section>
-            <InlineError>{error || (failed ? `${failed.name} · ${failed.error || "Couldn’t read video"}. Remove it to continue.` : null)}</InlineError>
+            <InlineError>{error || (failed ? failedVideoMessage(failed) : null)}</InlineError>
             {pending ? (
               <div className="flex items-center gap-3" role="status">
                 <Spinner className="size-4" />{pending}

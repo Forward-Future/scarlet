@@ -2,7 +2,7 @@ import { useCutFrame } from "../review/previewFrame";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { usePictureWait } from "./usePictureWait";
 import { activeVideos, useMonitorPicture, useOpeningStill, type OpeningStill } from "./useMonitorPicture";
-import { COMPARE_KEY } from "../../lib/hotkeys";
+import { shortKeyLabel, useShortcutsStore } from "../../stores/shortcuts";
 
 /** Matches `usePictureWait`'s blink threshold so instant cached switches show nothing extra. */
 export const MONITOR_LOAD_GRACE_MS = 180;
@@ -200,6 +200,8 @@ function MonitorWait({
   const [openingReady, setOpeningReady] = useState(false);
   const [videoWait, setVideoWait] = useState<VideoWaitInfo>({ marked: false });
   const [hintReady, setHintReady] = useState(false);
+  // The key the editor chose for Before/After. With none, there is no key to suggest.
+  const compareKey = shortKeyLabel(useShortcutsStore(s => s.bindings.compare));
   const [leaving, setLeaving] = useState(false);
   const [leadIn, setLeadIn] = useState<LeadInFrames>();
   const [loaded, setLoaded] = useState<string>();
@@ -413,7 +415,7 @@ function MonitorWait({
           fraction={display.fraction}
           complete={leaving}
           live={active}
-          hint={display.showHint ? <><span className="whitespace-nowrap">Press <kbd>{COMPARE_KEY}</kbd></span> to watch Before while After renders</> : undefined}
+          hint={display.showHint && compareKey ? <><span className="whitespace-nowrap">Press <kbd>{compareKey}</kbd></span> to watch Before while After renders</> : undefined}
         />
       )}
     </div>

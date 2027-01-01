@@ -50,7 +50,9 @@ export function TransitionsPanel({ onClose }: { onClose(): void }) {
   const lutStatus = useLutsStore(s => s.status);
   const loadLuts = useLutsStore(s => s.load);
   const { view: devices, refresh: checkSync } = useDeviceList();
-  useEffect(() => { if (lutStatus === "idle") void loadLuts(); }, [lutStatus, loadLuts]);
+  // Read anew each time the panel opens, as the packs are: another computer can have shared one since, and a read that
+  // failed earlier is tried again.
+  useEffect(() => { void loadLuts(); }, [loadLuts]);
   // The desktop app hands a dropped file to the drop zone under the pointer, by its path: the panel is one, so a
   // file dropped on it becomes a pack here and not footage in the project or a file on the next message.
   const { over: dragging, dropProps } = useFileDropTarget(

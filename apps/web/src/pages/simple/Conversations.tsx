@@ -12,7 +12,7 @@ import { readStoredObject } from "../../lib/localJson";
 import { isDialoguePass, waitsToPlay } from "../../lib/passCalls";
 import { aboutOne, aimOf, requestRoots, threadRuns, type Run } from "../../lib/requestRuns";
 import { originalReviewRef } from "../../lib/editReviews";
-import { requestTarget } from "../../lib/threads";
+import { failureReason, requestTarget, stoppedReason } from "../../lib/threads";
 import type { RailDisplayView, UnifiedRailRow } from "./railStore";
 import { PosterShimmer } from "./WorkSpin";
 import "./conversations.css";
@@ -107,8 +107,9 @@ export function conversationRow(
     const setback = JSON.stringify([thread.needs, thread.updatedAt]);
     const setbackKind: "interrupted" | "failed" = thread.needs === "interrupted" ? "interrupted" : "failed";
     const latestTask = thread.tasks.findLast(t => t.state !== "cancelled");
-    const replyText = latestTask?.error?.trim()
-      || (thread.needs === "failed" ? thread.latest?.error?.trim() : undefined)
+    // In the chat's words: what a host reported can be a command or a stack trace.
+    const replyText = (latestTask && stoppedReason(latestTask, thread.changes))
+      || (thread.needs === "failed" ? failureReason(thread.latest?.error) : undefined)
       || (thread.needs === "interrupted" ? "This request stopped before finishing."
         : thread.needs === "failed" ? "Couldn’t prepare this edit." : "This request couldn’t finish.");
     const spot = conversationSpot(thread);

@@ -85,6 +85,26 @@ describe("conversation rows", () => {
     expect(conversationRow({ ...failed, updatedAt: "2026-12-04T10:05:00.000Z" }, receipt)).toMatchObject({ section: "you" });
   });
 
+  it("says why a request stopped in the chat's words, without the host's raw output", () => {
+    const note = (error: string, more: Partial<Task> = {}, changes: Thread["changes"] = []) => conversationRow({
+      ...thread({ ...task, state: "failed", error, createdAt: "2026-12-04T10:00:00.000Z", ...more }), changes,
+      needs: more.interrupted ? "interrupted" : "task_failed",
+    })?.replyText;
+    expect(note("Model timed out.")).toBe("Model timed out.");
+    expect(note("sample-model exited with code 1: TypeError: x\n    at run (/opt/sample/run.js:10:5)")).toBe("This request couldn’t finish.");
+    expect(note("stalled: the agent wrote nothing for 10 minutes", { interrupted: true })).toBe("Scarlet went quiet for 10 minutes, so the edit was stopped.");
+    expect(note("The agent was interrupted after saving changes.", { interrupted: true }, [{ id: "saved", taskId: task.id } as never]))
+      .toBe("Scarlet was interrupted after saving changes.");
+    // A request Scarlet made itself opens with a line of its own, which isn't why it stopped.
+    expect(note("Model timed out.", { createdBy: { type: "scarlet", name: "Scarlet" }, finishedAt: undefined })).toBe("Model timed out.");
+    const unprepared = (error: string) => {
+      const change = { id: "saved", taskId: task.id, state: "failed", error } as never;
+      return conversationRow({ ...thread(task), changes: [change], latest: change, needs: "failed" })?.replyText;
+    };
+    expect(unprepared("Scarlet couldn’t render this part of the video.")).toBe("Scarlet couldn’t render this part of the video.");
+    expect(unprepared("ENOENT: /tmp/sample/render.mp4")).toBe("Couldn’t prepare this edit.");
+  });
+
   it("labels threads that created a new mix in the Edits list, even without a text reply, and keeps the label after reading or Done", () => {
     const makeShort = { ...task, id: "short", instruction: "/short", summary: null, reply: undefined };
     const mixCtx = {

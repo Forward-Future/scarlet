@@ -3,10 +3,12 @@ import { act, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { StyleGuideRecord } from "@scarlet/shared";
 import { buildDb } from "../../lib/mock/fixtures";
 import { resetShortcutsStore, useShortcutsStore } from "../../stores/shortcuts";
 import { useLutsStore } from "../../stores/luts";
 import { useSkillsStore, type SkillCommand } from "../../stores/skills";
+import { useStyleGuidesStore } from "../../stores/styleGuides";
 import { SkillCommandInput } from "./SkillCommandInput";
 
 const skillsStore = useSkillsStore.getState();
@@ -100,6 +102,28 @@ it("lists the saved LUTs under the skills, and puts the one chosen in the messag
     expect(field().value).toBe('"Teal orange" LUT ');
     expect(onSubmit).not.toHaveBeenCalled();
   } finally { useLutsStore.setState({ luts: [], status: "idle" }); }
+});
+
+it("sends a style typed in full, though the default style's name starts with it", async () => {
+  const before = useStyleGuidesStore.getState();
+  useStyleGuidesStore.setState({ status: "ready", styleGuides: [
+    StyleGuideRecord.parse({ id: "sg_1", name: "warm-studio", isDefault: true }),
+    StyleGuideRecord.parse({ id: "sg_2", name: "warm" }),
+  ] });
+  try {
+    const lit = () => container.querySelector('.composer-skill-list [aria-selected="true"] [title]')?.textContent;
+    await show([]);
+    await act(() => field().focus());
+    await type("@");
+    expect(lit()).toBe("@warm-studio");
+    await type("@war");
+    expect(lit()).toBe("@warm-studio");
+    await type("@warm");
+    expect(lit()).toBe("@warm");
+    await enter();
+    expect(field().value).toBe("@warm");
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+  } finally { useStyleGuidesStore.setState(before, true); }
 });
 
 it.each([{ ctrlKey: true }, { metaKey: true }])("requires the chosen send shortcut and leaves newlines to the text box (%o)", async modifier => {

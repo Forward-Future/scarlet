@@ -215,8 +215,6 @@ export function useVoiceHold(id?: string) {
   );
 }
 
-export const COMPARE_KEY = "\\";
-
 /** Step between cuts once per plain previous/next edit shortcut (↑ / ↓ by default). ← and → are the player's. */
 export function handleCutArrow(e: KeyboardEvent, step: (direction: -1 | 1) => void) {
   const direction: -1 | 1 | 0 = matchesShortcut(e, "nextEdit") ? 1 : matchesShortcut(e, "prevEdit") ? -1 : 0;

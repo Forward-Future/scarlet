@@ -319,3 +319,10 @@ it("refreshes an open history after importing", async () => {
   await press(button("Import"));
   expect(el.textContent).toContain("Podcast");
 });
+
+it("names the kind of an item whose description is empty", async () => {
+  vi.spyOn(desktop, "pickFile").mockResolvedValue("/kits/Matt.scarlet-kit");
+  vi.spyOn(api, "inspectKit").mockResolvedValue({ ...plan, items: [{ id: "g", kind: "style", name: "paper", status: "new", description: "" }] });
+  await press(button("Import…"));
+  expect(box("@paper").closest("li")!.querySelector(".kit-row-about")!.textContent).toBe("Style");
+});
