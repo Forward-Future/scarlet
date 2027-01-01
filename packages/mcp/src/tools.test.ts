@@ -2292,15 +2292,16 @@ describe("timeline_transition", () => {
       for (const reviewGroup of ["   ", "a".repeat(101)]) {
         expect((await call(c, "timeline_transition", { ...wipe, reviewGroup })).isError).toBe(true);
       }
-      const receipt = await ok(c, "timeline_transition", { ...wipe, reviewGroup: "  return-1  " });
-      expect(JSON.parse(textOf(receipt).split("\n")[0]!)).toMatchObject({ reviewGroup: "return-1" });
-      await ok(c, "timeline_propose", { intent: "requested", reviewGroup: "return-1", description: "Added a swoosh",
+      const receipt = await ok(c, "timeline_transition", { ...wipe, reviewGroup: "  return-1  ", skipManualReview: "both" });
+      expect(JSON.parse(textOf(receipt).split("\n")[0]!)).toMatchObject({ reviewGroup: "return-1", skipManualReview: "both" });
+      await ok(c, "timeline_propose", { intent: "requested", reviewGroup: "return-1", skipManualReview: "both", description: "Added a swoosh",
         reason: "It marks the return.", ops: [{ op: "addClip", trackId: "a1", clip: makeMediaClip("swoosh", 0, 0.4, 1.8) }] });
       await ok(c, "timeline_propose", { intent: "requested", description: "Added a reminder",
         reason: "Check the name here.", ops: [{ op: "addMarker", marker: { id: "name", kind: "todo", time: 2, text: "Verify the name." } }] });
       expect(proposed()).toHaveLength(3);
-      expect(proposed().slice(0, 2)).toMatchObject([{ reviewGroup: "return-1" }, { reviewGroup: "return-1" }]);
+      expect(proposed().slice(0, 2)).toMatchObject([{ reviewGroup: "return-1", skipManualReview: "both" }, { reviewGroup: "return-1", skipManualReview: "both" }]);
       expect(proposed()[2]).not.toHaveProperty("reviewGroup");
+      expect(proposed()[2]).not.toHaveProperty("skipManualReview");
     } finally { await c.close(); }
   });
 

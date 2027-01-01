@@ -26,7 +26,7 @@ import {
 } from "@scarlet/timeline";
 import { round3 } from "./analysis.js";
 import { fitSync, matchAudio, syncPoints, syncRate, type SyncFit } from "./audio-sync.js";
-import { editReasonInput, makeIntentInput, reviewGroupInput, timelineEditsInput } from "./mcp-schema.js";
+import { editReasonInput, makeIntentInput, reviewGroupInput, skipManualReviewInput, timelineEditsInput } from "./mcp-schema.js";
 import { readWaveformEnvelope, type MediaSession } from "./media-session.js";
 import { requireMediaAsset, type SessionErrorHelpers } from "./media-state.js";
 import {
@@ -170,6 +170,7 @@ export function registerMulticamTools(deps: MulticamToolsDeps) {
       "Verifies sync alignment across all synced pairs and returns measured offsets, drift compensation speeds, track coverage, and sync verification.",
     {
       intent: intentInput,
+      skipManualReview: skipManualReviewInput,
       referenceId: z.string().optional().describe("Reference mediaId whose clock all offsets are measured against. Defaults to the first audio layer if supplied, otherwise the first camera."),
       cameras: z.array(z.object({
         mediaId: z.string().describe("Video recording for this camera angle"),
@@ -201,7 +202,7 @@ export function registerMulticamTools(deps: MulticamToolsDeps) {
       reason: editReasonInput,
       noteIds: z.array(z.string()).optional(),
     },
-    async ({ intent, referenceId, cameras, audio = [], initialCameraId, align, keep, crossfade, description, reason, noteIds }) => {
+    async ({ intent, skipManualReview, referenceId, cameras, audio = [], initialCameraId, align, keep, crossfade, description, reason, noteIds }) => {
       const detail = session.lastTimeline ? { ...await getProject(), timeline: session.lastTimeline } : await client.workspace(projectId);
       const before = detail.timeline ?? await headTimelineOrNull();
       const anchor = task?.context;
@@ -348,7 +349,7 @@ export function registerMulticamTools(deps: MulticamToolsDeps) {
       });
 
       const firstCut = !before || !before.tracks.some(t => t.clips.length);
-      const saved = await propose({ intent, timeline: built.timeline, firstCut, description, reason, noteIds }, before);
+      const saved = await propose({ intent, skipManualReview, timeline: built.timeline, firstCut, description, reason, noteIds }, before);
 
       // Verify sync on the built timeline reusing already-loaded envelopes.
       const syncPairs = await timelineSync(built.timeline, detail.project.media, detail.project.settings.fps, levelsFromMap(envelopes, assets))
@@ -567,6 +568,7 @@ export function registerMulticamTools(deps: MulticamToolsDeps) {
       "Re-calling this tool on any stretch cleanly switches that stretch to another angle non-destructively.",
     {
       intent: intentInput,
+      skipManualReview: skipManualReviewInput,
       reviewGroup: reviewGroupInput,
       switches: z.array(z.object({
         from: z.number().finite().nonnegative().describe("Timeline start seconds for this camera angle"),
@@ -582,7 +584,7 @@ export function registerMulticamTools(deps: MulticamToolsDeps) {
       timelineEdits: timelineEditsInput,
       noteIds: z.array(z.string()).optional(),
     },
-    async ({ intent, reviewGroup, switches, programTrackId, fromVersion, description, reason, timelineEdits, noteIds }) => {
+    async ({ intent, skipManualReview, reviewGroup, switches, programTrackId, fromVersion, description, reason, timelineEdits, noteIds }) => {
       const { project } = await getProject();
       const before = fromVersion ? await peekTimeline(fromVersion) : await baseTimeline();
       if (before.version === "draft") throw new Error("There is no saved timeline to switch cameras on yet. Sync cameras first with timeline_sync_multicam.");
@@ -605,6 +607,7 @@ export function registerMulticamTools(deps: MulticamToolsDeps) {
 
       const saved = await propose({
         intent,
+        skipManualReview,
         reviewGroup,
         ops,
         description,

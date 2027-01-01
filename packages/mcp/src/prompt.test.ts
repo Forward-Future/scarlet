@@ -21,6 +21,16 @@ it("asks for an optional unsent follow-up only when enabled for the closing repl
     .not.toContain("SCARLET_NEXT_PROMPT:");
 });
 
+it("gives the editor and applicable skill priority over the manual review default", () => {
+  const content = "Manual edits don’t need review.";
+  const prompt = buildSystemPrompt({ project: "Interview", skills: [skill({ content })] });
+  expect(prompt).toContain(content);
+  expect(prompt).toContain("Follow explicit requests for checks.");
+  expect(prompt).toContain("Manual revisions go to Needs review by default");
+  expect(prompt).toContain("Follow the applicable skill’s review instructions");
+  expect(prompt).toContain("The editor’s direct instructions take priority");
+});
+
 it("keeps dialogue take-selection advice in the selected skill", () => {
   const advice = "A retake can begin just beyond the passage";
   const project = "Captioning project.";

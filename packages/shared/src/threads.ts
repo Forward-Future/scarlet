@@ -397,6 +397,8 @@ export interface ReviewDecisionOptions {
 
 function hasFlaggedSource(change: Change): boolean {
   if (change.flags?.length) return true;
+  // A manual revision asks for review with no written check.
+  if (change.manualRevision && !change.rejects) return true;
   if (change.timelineEdits?.some(e => !!e.check)) return true;
   if (change.cutReasons?.some(r => !!r.check)) return true;
   // Only a to-do asks for review when added. An update can move a to-do without repeating its kind.

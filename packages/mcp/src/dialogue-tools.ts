@@ -64,6 +64,7 @@ import {
   PauseRef,
   repeatedPhrase,
   resumeWith,
+  skipManualReviewInput,
   undescribed,
   unsureJoinsInput,
   WordRef,
@@ -302,6 +303,7 @@ notSaved identifies individual cuts left out, including pauses containing words 
 includeEvidence lists what this part still plays, once per pass, in continueFrom seconds. keptSilences and keptPauses give afterWord, repeatedWords and keptQuietPhrases give word indices, and shortPieces gives the words and room beside shots under ${SHORT_PIECE_SECONDS} s or your last piecesUnder. unexplainedSound and heardNotInTranscript show possible missed speech. dialogue_check_repeats inspects the whole version separately.`,
     { version: z.string(), description: z.string().min(1).describe("Short past-tense summary of this save for the editor"), crossfadeFrames, pace: paceInput, breath: breathInput("fromWord/toWord, afterWord, or removeRepeat", "The gate names any found, either way."), unsureJoins: unsureJoinsInput, noteIds: z.array(z.string()).optional(),
       range: z.object({ start: z.number().finite().nonnegative(), end: z.number().finite().positive() }).optional().describe("Requested TIMELINE range if only part of the edit is in scope"),
+      skipManualReview: skipManualReviewInput,
       only: z.enum(["pause", "filler", "retake", "coaching"]).optional().describe("For a request limited to one kind of removal"),
       includeEvidence: z.boolean().optional().describe("Include measurements of remaining pauses, short shots, repeats and other sounds in this part."),
       pausesFrom: z.number().finite().min(0.1).max(10).optional().describe(`Shortest pause, word to word in seconds, to list in keptPauses, from the pace the skill and the editor ask for; omitted, the longest from ${PAUSE_FLOOR_SECONDS} s`),
@@ -316,7 +318,7 @@ includeEvidence lists what this part still plays, once per pass, in continueFrom
         reason: z.string().trim().min(1).optional().describe("Optional explanation for the editor’s review card"),
         summary: CutAssessment.shape.summary.describe(`Required for a cut or review. ${cutRow}`),
         check: z.string().trim().min(1).max(120).optional().describe("For a cut that applies: a few words naming a doubt the editor must settle by listening or looking, which holds it for them; omit when nothing is in doubt") })) },
-    async ({ version, description, cuts: entries, includeEvidence, noteIds, range, only, crossfadeFrames, pausesFrom, pace, breath, unsureJoins }) => {
+    async ({ version, description, skipManualReview, cuts: entries, includeEvidence, noteIds, range, only, crossfadeFrames, pausesFrom, pace, breath, unsureJoins }) => {
       const requested = entries.map(c => ({ ...c, reason: c.reason ?? c.summary ?? description }));
       const unnamed = requested.flatMap((c, i) => c.decision !== "keep" && c.picture !== "protect" && !c.summary ? [i] : []);
       if (unnamed.length) throw new Error(`Give a summary for each cut and review: what it takes out and where, by the words beside it. Missing at cuts ${unnamed.join(", ")} (zero-based). Nothing was saved.`);
@@ -428,7 +430,7 @@ includeEvidence lists what this part still plays, once per pass, in continueFrom
         () => passedLeftovers(tl, plan.kept, all, range, pausesFrom)
           .catch(without("failed to read what this part still plays", { pauses: [], repeats: [], gaps: [], transcripts: new Map<string, TranscriptWord[]>() })));
       // A save that fails still waits for them, so its result says what they went without.
-      const result = await client.submitDialogueCuts(projectId, { fromVersion: tl.version, description, cuts: all, range: scope, kept: plan.kept, crossfadeFrames,
+      const result = await client.submitDialogueCuts(projectId, { fromVersion: tl.version, description, skipManualReview, cuts: all, range: scope, kept: plan.kept, crossfadeFrames,
         taskId, author, noteIds }).finally(() => leftBehind);
       const suggestion = result.changes.find(c => c.intent === "suggestion");
       // Prepare the next review while the agent reads its save receipt.

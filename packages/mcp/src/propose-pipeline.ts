@@ -568,6 +568,7 @@ export function createProposePipeline(deps: ProposePipelineDeps) {
       affectedRanges: change.ranges,
       timelineEdits: change.timelineEdits,
       reviewGroup: change.reviewGroup,
+      skipManualReview: change.skipManualReview,
       reason: change.reason,
       duration: duration ?? (timeline ? timelineDuration(timeline) : undefined),
       diff: options.includeEvidence ? lines : lines.slice(0, 20),

@@ -55,6 +55,7 @@ import {
   makeIntentInput,
   paceInput,
   reviewGroupInput,
+  skipManualReviewInput,
   timelineEditsInput,
 } from "./mcp-schema.js";
 import type { MediaSession, SoundingEdge } from "./media-session.js";
@@ -98,6 +99,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       (caps.images ? `, with up to ${FRAMING_PICTURES} pictures of settled frames per call.` : "."),
     {
       intent: intentInput,
+      skipManualReview: skipManualReviewInput,
       reviewGroup: reviewGroupInput,
       ...FramingSpecSchema.shape,
       preview: z.boolean().optional().describe("Inspect the planned frames and measurements without saving"),
@@ -111,7 +113,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       fromVersion: z.string().optional().describe("Version the framing applies to. Defaults to the version you last read, or, after a save of yours, to the newest. Leave it out unless you mean another version."),
       briefPictures: BriefPicturesInput,
     },
-    async ({ intent, reviewGroup, mediaId, trackId, framings: asked, to, snapToCuts, preview, includeEvidence, withoutVisual, description, reason, timelineEdits, noteIds, fromVersion, briefPictures, ...rest }) => {
+    async ({ intent, skipManualReview, reviewGroup, mediaId, trackId, framings: asked, to, snapToCuts, preview, includeEvidence, withoutVisual, description, reason, timelineEdits, noteIds, fromVersion, briefPictures, ...rest }) => {
       const picturesFrom = (rest as { picturesFrom?: number }).picturesFrom ?? 0;
       const detailed = !!(preview || includeEvidence || "picturesFrom" in rest);
       const readProject = proposePipeline.projectForSave();
@@ -139,7 +141,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       const edits = timelineEdits ?? (stretch.end > stretch.start
         ? [{ label: description.slice(0, 180), range: stretch, reason, ...(earlier.length && { replaces: { changeId: earlier[0]!.changeId, spot: 0 } }) }] : undefined);
       const save = (timelineEdits: ProposeChangeRequest["timelineEdits"]) => proposePipeline.proposeWithChange(
-        { intent, reviewGroup, ops: plan.ops, description, reason, noteIds, timelineEdits },
+        { intent, skipManualReview, reviewGroup, ops: plan.ops, description, reason, noteIds, timelineEdits },
         before, [], { briefPictures, includeEvidence: detailed, laid, readProject }).catch(error => {
           if (!(error instanceof ShowAreaError)) throw error;
           // A tall window may not fit the requested region. Return the existing preview measurement
@@ -343,6 +345,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
     "Replace the timeline with SOURCE keeps (for assembly, syncing, or reordering; on an assembled recording, cut dialogue with dialogue_apply_cuts instead). For dialogue, {fromWord,toWord} keeps those inclusive transcript_get word indices and places their edges in measured quiet. Split adjacent words into separate keeps to tighten their pause to `leave`. For picture, reordered or repeated jumps, edges bordering a seconds-only piece, or a boundary that needs review, supply exact source seconds as start/end on the affected keeps. {start,end} alone keeps an exact passage. The first and last source words keep the recording head and tail unless you give those handles. With synced A1 audio or audible layer sound, word indices belong to the recording that is heard. `layer` adds a second recording of the same event (a camera beside a screen capture) on a video track above V1, in sync at the offset audio_sync measured with mediaId as the reference: each keep range plays the same moment of both, wherever the layer has footage, as an inset placed on the presenter where `faces` finds one face: `presenter` sets its corner, how much of them it shows, its shape, size and rounded corners (bottom right, head and shoulders, a quarter of the video when omitted), or `framing` sets its transform outright. One recording is heard: mediaId's, or the layer's with `sound`. `audioMediaId` places a separate audio recording on A1 with the same ranges and mutes the video clips; use it only when it shares mediaId's timebase. `crossfade` adds that many seconds of audio fade in/out on each clip. For centered audio joins, leave crossfade unset. After the assembly is applied, timeline_get returns its clip IDs for timeline_crossfade_audio, which keeps this assembly separately reviewable. Each keep edge is measured on the recording that is heard: one that would leave a piece of a sound playing moves onto the quiet that ends it, 0.12 s away at most, and comes back in `movedEdges`; at the opening and end of the video a sounding edge moves to nearby quiet when possible. Other edges inside sounding words save nothing and are named with what was measured.",
     {
       intent: intentInput,
+      skipManualReview: skipManualReviewInput,
       mediaId: z.string().describe("Video (or audio-only) media to cut from"),
       keep: z.array(KeepInput).min(1).optional()
         .describe("Ordered keeps from the same source, each with where it starts (fromWord, start) and where it ends (toWord, end). start/end on an indexed keep fix just those source handles. Whenever a word-indexed keep repeats, moves backward, or borders a seconds-only {start,end} piece, give exact source end/start on the bordering keeps' touching edges too."),
@@ -363,7 +366,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       reason: editReasonInput,
       noteIds: z.array(z.string()).optional(),
     },
-    async ({ intent, mediaId, keep: given, fix, description: summary, reason: why, noteIds, ...set }) => {
+    async ({ intent, skipManualReview, mediaId, keep: given, fix, description: summary, reason: why, noteIds, ...set }) => {
       if (!given === !fix) throw new Error("Give the keeps in `keep`, or in `fix` the ones that change in a first cut that was refused.");
       const was = fix && refusedCut;
       if (fix && !was) throw new Error("No first cut was refused in this run, so there is nothing to fix. Give every keep in `keep`.");
@@ -523,7 +526,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       if (revise) refuse(`${revise.message}\n${inSound || "Nothing was saved."}`);
       if (inSound) refuse(inSound);
       if (attempt !== cutAttempt) throw new Error("A newer first cut replaced this attempt.");
-      const result = await propose({ intent, timeline: tl, firstCut: true, description, reason, noteIds }, before);
+      const result = await propose({ intent, skipManualReview, timeline: tl, firstCut: true, description, reason, noteIds }, before);
       if (refusedCut === asked) refusedCut = undefined;
       const total = ranges.reduce((acc, r) => acc + (r.end - r.start), 0);
       // What the layer covers is evidence: a wrong offset or a short recording shows here, before anything is cut.
@@ -576,10 +579,11 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       style: CaptionStyle.partial().optional(),
       styleGuideId: z.string().optional().describe("Take the saved caption look from this style, by id or name, instead of the request's first one"),
       intent: intentInput,
+      skipManualReview: skipManualReviewInput,
       reviewGroup: reviewGroupInput,
       reason: editReasonInput,
     },
-    async ({ srt, trackName, style, styleGuideId, intent, reviewGroup, reason }) => {
+    async ({ srt, trackName, style, styleGuideId, intent, skipManualReview, reviewGroup, reason }) => {
       const cues = parseSubRip(srt);
       const head = (await client.workspace(projectId)).timeline;
       if (!head) throw new Error("Assemble an edit before importing timed captions.");
@@ -593,7 +597,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
         ...(captionStyle && { captionStyle }),
         clips: cues.map(cue => ({ ...cue, id: newId("cap"), kind: "caption", enabled: true })),
       };
-      const result = await propose({ intent, reviewGroup, reason, description: `Import ${cues.length} timed captions`, ops: [{ op: "addTrack", track }] }, head);
+      const result = await propose({ intent, skipManualReview, reviewGroup, reason, description: `Import ${cues.length} timed captions`, ops: [{ op: "addTrack", track }] }, head);
       const notes: string[] = [];
       if (guideStyle) notes.push(guideNote!);
       if (visibleCaptions.length) {
@@ -613,6 +617,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
     {
       mediaId: z.string().optional(),
       intent: intentInput,
+      skipManualReview: skipManualReviewInput,
       reviewGroup: reviewGroupInput,
       maxWords: z.number().int().positive().default(14).describe("Most words in one caption (14 when omitted). Your skill says which."),
       maxChars: z.number().int().positive().default(80).describe("Most characters in one caption, all its lines together (80 when omitted, about two lines); the style's maxWidth wraps it into lines. Your skill says which."),
@@ -626,7 +631,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       description: z.string().min(1).default("Generate captions from the transcript"),
       reason: editReasonInput,
     },
-    async ({ intent, reviewGroup, mediaId, maxWords, maxChars, maxGap, readingRate, sentences, style, styleGuideId, destination, trackName, description, reason }) => {
+    async ({ intent, skipManualReview, reviewGroup, mediaId, maxWords, maxChars, maxGap, readingRate, sentences, style, styleGuideId, destination, trackName, description, reason }) => {
       const detail = await client.workspace(projectId);
       const head = detail.timeline;
       if (!head) throw new Error("The project has no timeline yet; assemble an edit before generating captions.");
@@ -698,7 +703,7 @@ export function registerTimelineGenerateTools(deps: TimelineGenerateToolsDeps) {
       ops.push({ op: "addTrack", track, ...(target && { index: head.tracks.indexOf(target) }) });
       // The engine validates and applies these generated ops transactionally
       // against this base. Replaying the whole caption track here duplicates it.
-      const result = await propose({ intent, reviewGroup, ops, description, reason }, head);
+      const result = await propose({ intent, skipManualReview, reviewGroup, ops, description, reason }, head);
       // How fast each caption asks to be read, in characters a second: a measurement for the model to judge, not a limit.
       const rates = captionClips.map(c => ({ at: c.timelineIn, cps: c.text.replace(/\s+/g, " ").trim().length / Math.max(c.timelineOut - c.timelineIn, 1e-3), text: c.text }));
       const sortedRates = rates.map(r => r.cps).sort((a, b) => a - b);

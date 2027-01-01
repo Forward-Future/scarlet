@@ -3577,6 +3577,17 @@ describe("first-cut dialogue saves and source reads", () => {
     cuts: [{ start, end: start + 1, kind: "pause", decision: "cut", reason: "Dead air." }],
   } });
 
+  it("passes the skill’s manual review rule through a dialogue save without changing cut decisions", async () => {
+    const saved = await editor.callTool({ name: "dialogue_apply_cuts", arguments: {
+      version: mock.state.project.head, description: "Shortened pauses", skipManualReview: "both",
+      cuts: [{ start: 24, end: 25, kind: "pause", decision: "cut", summary: "Shortened the pause" },
+        { start: 30, end: 31, kind: "pause", decision: "review", summary: "Check the pause" }],
+    } });
+    expect(saved.isError).not.toBe(true);
+    expect(mock.requests.findLast(r => r.path.endsWith("/dialogue-cuts"))?.body)
+      .toMatchObject({ skipManualReview: "both", cuts: [{ review: false }, { review: true }] });
+  });
+
   it("keeps source pages available before and after a rejected save", async () => {
     expect(firstJson(await scan(0))).toMatchObject({ nextFrom: 58 });
     expect(firstJson(await scan(58))).toMatchObject({ nextFrom: 116 });

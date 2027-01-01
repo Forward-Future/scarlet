@@ -1,5 +1,5 @@
 import { resolveLutFile } from "@scarlet/render";
-import { addedTodoMarkers, afterRemoval, boundedRippleOps, changeEdits, classifyEdits, cutAnchorOn, cutScope, driftOp, editMarkerIds, markedStretches, NAMED_SLACK, namesOnFrames, onLimits, reviewItemPath, rippleDrift, selectedRange, selectionPlacements, todoRowLabel, unlistedTodoMarkers, type ProposeChangeRequest, type User } from "@scarlet/shared";
+import { addedTodoMarkers, afterRemoval, boundedRippleOps, changeEdits, classifyEdits, cutAnchorOn, cutScope, driftOp, editMarkerIds, markedStretches, NAMED_SLACK, namesOnFrames, onLimits, reviewItemPath, revisionReview, rippleDrift, selectedRange, selectionPlacements, todoRowLabel, unlistedTodoMarkers, type ProposeChangeRequest, type User } from "@scarlet/shared";
 import {
   applyOpInPlace,
   applyOps,
@@ -626,6 +626,7 @@ export function persistProposal(ctx: Ctx, user: User, projectId: string, body: P
     timelineEdits: body.timelineEdits,
     ...(composition && { framedVisualId: body.framedVisualId }),
     ...(sourceTask && body.pendingAreaMedia?.length && { pendingAreaMedia: [...new Set(body.pendingAreaMedia)] }),
+    ...revisionReview(sourceTask, body),
     ...(body.reviewGroup && { reviewGroup: body.reviewGroup }),
     state: "ready",
     renders: body.skipRender ? [] : diff.spots.map((spot) => ({ ...spotWindows(diff, spot, handle), before: null, after: null })),
