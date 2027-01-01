@@ -153,7 +153,7 @@ export function NarrationConnection() {
       </div>
     </>}
     <InlineError>{error}</InlineError>
-    {error && !editing && <button type="button" className="btn-ghost" disabled={busy} onClick={() => setReload(n => n + 1)}>Refresh connection</button>}
+    {error && !editing && <button type="button" className="btn-ghost justify-self-start" disabled={busy} onClick={() => setReload(n => n + 1)}>Refresh connection</button>}
     <ConfirmDialog open={asking} onClose={() => setAsking(false)} title="Disconnect ElevenLabs narration?" confirmLabel="Disconnect"
       body="Scarlet will forget the narration key on this computer. Your saved takes will stay in their projects."
       onConfirm={() => {

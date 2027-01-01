@@ -472,10 +472,10 @@ function LoginWaiting({ id, login, compact }: { id: SignInAgent; login: ReturnTy
               void login.submitCode(code.trim());
             }}
           >
-            <input className="field font-mono flex-1 min-w-0 py-1" aria-label="Authorization code" autoComplete="off" spellCheck={false}
+            <input className="field font-mono flex-1 min-w-0 h-8 py-0 placeholder:font-sans placeholder:text-[12px]" aria-label="Authorization code" autoComplete="off" spellCheck={false}
               placeholder={id === "gemini" ? "Authorization code" : "Paste the code from the browser"}
               value={code} onChange={(e) => setCode(e.target.value)} autoFocus />
-            <button className="btn-primary py-1" disabled={!code.trim()}>
+            <button className="btn-primary" disabled={!code.trim()}>
               Submit
             </button>
           </form>

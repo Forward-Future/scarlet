@@ -54,10 +54,11 @@
 .first-sign-in-waiting { padding: 8px 2px; text-align: center; }
 .first-sign-in-waiting .flex { justify-content: center; }
 .first-sign-in-done { min-height: 40px; display: flex; align-items: center; justify-content: center; font-size: 14px; color: var(--color-muted); }
-.first-sign-in-later { margin-top: 20px; color: var(--color-dim); font-size: 13px; text-decoration: underline; text-underline-offset: 3px; }
-.first-sign-in-later:hover { color: var(--color-muted); }
-.first-signed-in .first-edit-link { color: var(--color-muted); }
-.first-edit-link { color: var(--color-fg); text-decoration: underline; text-underline-offset: 3px; }
+.first-sign-in-later { margin-top: 20px; font-size: 13px; }
+/* Quiet links, as everywhere else. */
+:is(.first-sign-in-later, .first-edit-link) { color: var(--color-muted); font-weight: 500; text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 3px; transition: color .12s ease, text-decoration-color .12s ease; }
+:is(.first-sign-in-later, .first-edit-link):hover:not(:disabled) { color: var(--color-fg); text-decoration-color: var(--color-dim); }
+.first-sign-in-later:disabled { cursor: default; }
 .first-signed-in, .library-first-edit > .first-signed-in { margin-top: 10px; font-size: 13px; color: var(--color-dim); }
 .view-switch { display: inline-flex; padding: 2px; border: 1px solid var(--color-line); border-radius: 8px; }
 .view-switch button {
@@ -186,7 +187,8 @@
   min-height: var(--tools-height);
   max-width: calc(100% - 4 * var(--title-size));
 }
-.library-heading .library-selection-bar { position: relative; align-self: stretch; flex-wrap: wrap; }
+/* The shadow covers the tail of the "j" below the title's line. */
+.library-heading .library-selection-bar { position: relative; align-self: stretch; flex-wrap: wrap; box-shadow: 0 6px 0 var(--color-bg); }
 /* In the list it is the heading row: the bar lies over the headings, on their line as the box is. */
 .project-columns .library-selection-bar { inset: calc(50% + 2px) 0 auto 48px; height: 32px; transform: translateY(-50%); }
 /* The row that holds the box stays in view as the projects scroll under it, selected or not, so the bar never comes in
@@ -736,9 +738,9 @@
 
 /* Poster overlays */
 .media-card-pill { position: absolute; top: 7px; right: 7px; z-index: 2; }
-.media-card-remove { position: absolute; top: 7px; right: 7px; z-index: 2; width: 24px; height: 24px; border-radius: 6px;
+.media-card .media-card-remove { position: absolute; top: 7px; right: 7px; z-index: 2; width: 24px; height: 24px; border-radius: 6px;
   border: 1px solid rgba(255, 255, 255, .12); background: rgba(18, 18, 18, .82); color: var(--color-muted); }
-.media-card-remove:hover { background: rgba(255, 255, 255, .14); color: var(--color-fg); }
+.media-card .media-card-remove:enabled:hover { background: rgba(255, 255, 255, .14); color: var(--color-fg); }
 .media-card-corner { position: absolute; right: 7px; bottom: 7px; z-index: 2; display: flex; align-items: center; gap: 4px; }
 .media-meta.media-card-dur { padding: 2px 6px; border-radius: 5px;
   background: rgba(10, 10, 10, .8); backdrop-filter: blur(6px); color: #f1f1f1; font-size: var(--text-detail); font-weight: 500; line-height: 1.3;
@@ -922,6 +924,7 @@
 }
 .settings-nav a:hover { color: var(--color-fg); background: var(--color-hi-dim); }
 .settings-nav a[aria-current="page"] { color: var(--color-fg); background: var(--color-raised); }
+.settings-nav a:focus-visible { outline-offset: -1px; }
 .settings-nav-dot { flex: none; width: 6px; height: 6px; border-radius: 999px; background: var(--color-warn); }
 .settings-nav-dot.is-ok { background: var(--color-ok); }
 .window-actions:empty { display: none; }
@@ -1032,7 +1035,7 @@
 .settings-page:not([data-section="style-guides"], [data-section="learn"]) {
   --setting-indent: 36px;
   > :not(header, dialog) { margin-block: 0; }
-  .usage-page, .about-settings { gap: 0; }
+  .usage-page, .usage-stack, .about-settings { gap: 0; }
   .card:not(dialog, .card .card, .skill-list, .ffmpeg-banner) {
     position: relative;
     margin-inline: -20px;
@@ -1043,7 +1046,7 @@
     &::before { content: ""; position: absolute; inset: 0 20px auto; border-top: 1px solid var(--settings-line); }
   }
   .skill-list { border-width: 1px 0; border-color: var(--settings-line); border-radius: 0; background: none; }
-  .skill-row { padding-inline: 0; }
+  :is(.skill-row, .tool-setting-row) { padding-inline: 0; }
   /* Bands inside a section end on the same edges as the lines between sections. */
   :is(.shortcuts-card-head, .shortcuts-toolbar, .shortcuts-footer) { margin-inline: 20px; padding-inline: 0; }
   .shortcuts-card-head { padding-top: 0; }
@@ -1054,6 +1057,9 @@
   .usage-dev-body { margin: 12px 20px 0; padding: 12px 0 0; }
 }
 .settings-page { --settings-line: rgb(255 255 255 / 10%); }
+/* A message beside the providers list stands clear of its rows, whose outer padding the list takes back. */
+:is([role="status"]:not(:empty), [role="alert"], p) ~ .providers-list { margin-top: 2px; }
+.providers-list + [role="alert"] { margin-top: 22px; }
 /* A section with an icon shares one text edge from its title to its field and its explanation. */
 .settings-page .transcription-preferences {
   display: grid;
@@ -1083,6 +1089,8 @@
 .settings-page .transcription-status:not(.is-alert) { padding: 0; background: none; }
 .settings-page .talking-to-you-field { width: 100%; background: var(--color-panel); }
 .settings-page :is(.import-history-toggle, .transcription-setup-row) { padding: 8px 0; border: none; border-radius: 0; }
+/* The fill under the pointer reaches past the arrow, as it does in Storage. */
+.settings-page .transcription-preferences > .import-history-toggle:not(:first-child), .settings-page .import-entry-heading { width: calc(100% + 16px); margin-inline: -8px; padding-inline: 8px; border-radius: 6px; }
 .settings-page .transcription-setup-row:hover { background: none; }
 @container (max-width: 570px) {
   .settings-page .transcription-header > :nth-child(2) { margin-left: var(--setting-indent); }
@@ -1300,7 +1308,7 @@
   font-weight: 500;
   color: var(--color-muted);
   text-decoration: underline;
-  text-decoration-color: var(--color-line);
+  text-decoration-color: transparent;
   text-underline-offset: 3px;
 }
 .about-changelog-more:hover { color: var(--color-fg); text-decoration-color: var(--color-dim); }
@@ -1517,7 +1525,7 @@
 .skill-keyword-words small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--color-dim); }
 .skill-kept { display: flex; flex: 1 1 200px; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-width: 0; font-size: 12.5px; line-height: 15px; color: var(--color-muted); }
 .skill-kept-text { min-width: 0; overflow-wrap: anywhere; }
-.skill-kept .simple-link { color: var(--color-fg); }
+.skill-kept .simple-link:not(.is-warn) { color: var(--color-fg); }
 /* A version picked from the history: what it changed is marked in its text, which can't be edited. */
 .skill-instructions-head > .simple-link { font-size: 12.5px; color: var(--color-fg); }
 .skill-version-said { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--color-muted); }
@@ -3123,9 +3131,8 @@
   color: var(--color-muted);
 }
 .sg-item-group-count {
-  font-size: 11px;
+  font-size: var(--text-detail);
   color: var(--color-dim);
-  opacity: 0.6;
 }
 .sg-item-row {
   position: relative;
@@ -3423,8 +3430,6 @@
   color: var(--color-fg);
 }
 .sg-item-title-line .style-guide-default-badge {
-  font-size: 10.5px;
-  line-height: 14px;
   padding: 0 6px;
   color: var(--color-muted);
 }
@@ -3439,7 +3444,7 @@
   padding: 2px;
   margin: -2px;
   overflow: clip;
-  font-size: 11.5px;
+  font-size: var(--text-detail);
   color: var(--color-dim);
 }
 .sg-meta-chip {
@@ -3464,7 +3469,9 @@
   border-radius: 0;
   background: none;
   color: var(--color-dim);
-  font-size: 11.5px;
+  font-size: var(--text-detail);
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .sg-item-meta .sg-meta-chip + .sg-meta-chip::before {
   content: "·";
@@ -3567,6 +3574,8 @@
   justify-content: center;
   letter-spacing: -1px;
 }
+/* An error over a list stands clear of it. */
+:is(section[aria-label="Skills"], .style-guides-drop-shell > div, .style-guides-drop-shell > div > div, .learn-study > section) > [role="alert"]:not(:last-child) { margin-bottom: 12px; }
 .style-guides-drop-shell {
   min-height: 360px;
 }
@@ -4483,7 +4492,8 @@
   font-family: var(--font-mono);
   margin-left: 4px;
 }
-.learn-saved-link {
+.learn-saved-links .learn-saved-link {
+  display: block;
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
@@ -4998,14 +5008,14 @@
   overflow: hidden;
 }
 .learn-example img { position: absolute; width: 100%; height: 100%; object-fit: contain; }
-.learn-example span, .learn-example button {
+.learn-example span:not([role="status"]), .learn-example button {
   position: absolute;
   background: rgb(0 0 0 / 75%);
   color: white;
   border-radius: 4px;
   right: 6px;
 }
-.learn-example span { bottom: 6px; padding: 1px 5px; font: 12px var(--font-time); }
+.learn-example span:not([role="status"]) { bottom: 6px; padding: 1px 5px; font: 12px var(--font-time); }
 .learn-example button { top: 6px; padding: 5px; opacity: 0; }
 .learn-example:hover button, .learn-example button:focus-visible { opacity: 1; }
 .learn-review-rules { margin-top: 14px; display: grid; gap: 11px; }

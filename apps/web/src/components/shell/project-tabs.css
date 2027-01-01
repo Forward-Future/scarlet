@@ -59,7 +59,7 @@
   :root[data-title-bar="overlay"]:not([data-fullscreen]) .project-grid-controls { padding-left: var(--window-buttons-inset); }
 }
 .stage-topbar-end .project-add { width: min(36px, var(--top-row) - 4px); height: min(36px, var(--top-row) - 4px); border: 1px solid rgb(255 255 255 / 12%); border-radius: 50%; }
-.stage-topbar-end :has(> .project-add) { border-radius: 50%; }
+:is(.stage-topbar-end, .project-grid-controls) :has(> .project-add) { border-radius: 50%; }
 .project-tabs-actions button { display: flex; align-items: center; gap: 7px; height: 29px; border-radius: 6px; padding: 0 10px; color: #d5d5d5; }
 .project-tab-close:hover, .project-tabs-actions button:hover { background-color: #414141; color: var(--color-fg); }
 @media (max-width: 850px) {

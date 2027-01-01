@@ -277,7 +277,7 @@ export function VideoFoldersSettings() {
       </div>}
 
       {notice && <p className="video-folders-notice" role="status">{notice}</p>}
-      {error && <div className="px-5 pb-4"><InlineError>{error}</InlineError></div>}
+      <InlineError>{error}</InlineError>
     </section>
   );
 }

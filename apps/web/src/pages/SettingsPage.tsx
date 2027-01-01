@@ -91,7 +91,6 @@ function ElevenLabsTranscriptionOptions({ options, setup, primaryLanguage, busy,
   const connection = setup?.connection;
   const split = (text: string) => text.split(",").map(value => value.trim()).filter(Boolean);
   const keyterms = options?.keyterms?.join(", ") ?? "";
-  const field = "w-full rounded-lg border border-line bg-bg px-3 py-2 text-[13px] text-fg";
   const updateConnection = async (action: "connect" | "disconnect") => {
     setConnectionError("");
     setAccountAction(action);
@@ -190,7 +189,7 @@ function ElevenLabsTranscriptionOptions({ options, setup, primaryLanguage, busy,
       </div>}
       <label className="flex flex-col gap-1">
         <span className="font-medium text-fg">Spelling hints</span>
-        <input className={field} data-save-on-blur="" key={keyterms} defaultValue={keyterms} maxLength={5200}
+        <input className="field" data-save-on-blur="" key={keyterms} defaultValue={keyterms} maxLength={5200}
           placeholder="Names and terms, separated by commas"
           onBlur={e => {
             const input = e.currentTarget;

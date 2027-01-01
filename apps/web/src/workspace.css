@@ -325,6 +325,8 @@ button.composer-aim-time:focus-visible { outline: 1px solid rgba(255, 255, 255, 
 .composer-box .composer-actions .composer-send:disabled { background: #363638; color: #939396; }
 .composer-box .composer-actions .composer-send:enabled:active { background: #d5d5d5; }
 .settings-prompt { padding: 0 8px 8px; border-radius: 16px; background: #202020; }
+.settings-prompt.is-voice-only { padding-top: 8px; }
+.skill-chat .composer-dock > :is([role="alert"], .simple-link) { margin: 0 0 8px; }
 .settings-prompt .composer-row { margin: 0 5px; }
 .settings-prompt .composer-message { min-height: 63px; }
 .settings-prompt .composer-message > * { padding: 10px 0 7px; font-size: 15px; line-height: 22px; }
@@ -1240,7 +1242,7 @@ button.caught-up-notice:focus-visible { outline: 1.5px solid var(--color-focus);
 .version-shape-card { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 12px 6px 10px;
   border-radius: 9px; border: 1px solid var(--color-line); background: rgb(255 255 255 / 2%);
   color: var(--color-muted); cursor: pointer; transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease; }
-.version-shape-card:hover:not(:disabled) { border-color: rgb(255 255 255 / 24%); background: rgb(255 255 255 / 5%); color: var(--color-fg); }
+.version-shape-card:hover:not(:disabled, [data-selected]) { border-color: rgb(255 255 255 / 24%); background: rgb(255 255 255 / 5%); color: var(--color-fg); }
 .version-shape-card[data-selected] { border-color: var(--color-fg); background: rgb(255 255 255 / 8%); color: var(--color-fg); }
 .version-shape-card:focus-visible { outline: 1px solid var(--color-focus); outline-offset: 2px; }
 .version-shape-preview { display: grid; place-items: center; width: 34px; height: 30px; margin-bottom: 4px; }

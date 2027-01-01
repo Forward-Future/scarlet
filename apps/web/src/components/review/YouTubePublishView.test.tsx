@@ -92,6 +92,15 @@ const publishButton = () => [...el.querySelectorAll<HTMLButtonElement>("button:n
 const tabByText = (text: string) => [...el.querySelectorAll('[role="tab"]')].find(b => b.textContent?.trim() === text) as HTMLButtonElement | undefined;
 
 describe("ExportSheet — Publish to YouTube", () => {
+  it("says a project has no video yet as the other tabs do", async () => {
+    vi.spyOn(api, "youtubeStatus").mockResolvedValue({ status: connectedStatus });
+    vi.spyOn(api, "youtubeUploads").mockResolvedValue({ uploads: [] });
+    await act(async () => root.render(<MemoryRouter><ExportSheet hasCut={false} onClose={() => {}} /></MemoryRouter>));
+    await act(async () => tabByText("YouTube")!.click());
+    expect(el.querySelector('.export-empty[role="status"]')?.textContent).toBe("There’s no video to publish yet.");
+    expect(el.querySelector('[role="alert"]')).toBeNull();
+  });
+
   it("does not show sign-in instructions while checking a connected channel", async () => {
     let resolve!: (response: { status: YouTubeConnectionStatus }) => void;
     vi.spyOn(api, "youtubeStatus").mockReturnValue(new Promise(done => { resolve = done; }));

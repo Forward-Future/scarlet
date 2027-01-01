@@ -4,7 +4,7 @@ import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ScarletApiError } from "@scarlet/shared";
-import { ConfirmDialog, DotList, Drawer, Modal } from "./primitives";
+import { ConfirmDialog, DotList, Drawer, Modal, Spinner } from "./primitives";
 
 let el: HTMLDivElement;
 let root: Root;
@@ -155,4 +155,10 @@ it("keeps a drawer open when Esc only puts away an input method's suggestions", 
   expect(onClose).not.toHaveBeenCalled();
   await esc();
   expect(onClose).toHaveBeenCalledOnce();
+});
+
+it("gives a spinner the size asked for, or the usual one", async () => {
+  await act(async () => root.render(<><Spinner /><Spinner className="absolute size-3" /><Spinner className="absolute" /></>));
+  const sizes = [...el.querySelectorAll('[role="status"]')].map(s => [...s.classList].filter(c => c.startsWith("size-")));
+  expect(sizes).toEqual([["size-4"], ["size-3"], ["size-4"]]);
 });
