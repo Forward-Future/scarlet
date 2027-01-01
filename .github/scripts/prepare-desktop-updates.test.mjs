@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { prepareDesktopUpdates, updatePlatforms } from "./prepare-desktop-updates.mjs";
 
-test("verifies all five signed payloads and their versions before producing the public manifest", t => {
+test("verifies all six signed payloads and their versions before producing the public manifest", t => {
   const directory = mkdtempSync(join(tmpdir(), "scarlet-test-update-feed-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const key = join(directory, "test.key");
