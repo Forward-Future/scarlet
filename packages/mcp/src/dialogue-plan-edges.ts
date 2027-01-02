@@ -1,6 +1,7 @@
 /** Phase 2 of planning dialogue cuts: every removal's edges, measured against the audio and placed. */
 import { cutSliverLimit, cutStopName, cutStops, snapRangeToCutJoins, type Project, type TimeRange } from "@scarlet/timeline";
 import { round2 as r2 } from "./analysis.js";
+import { wordMargin } from "./dialogue-acoustics.js";
 import type { DialoguePlanSources } from "./dialogue-cut-resolve.js";
 import { dialogueJoinChecker, edgesAsGiven, quietFrameNote, SAME_WORD_UNHEARD, sameWordEnd } from "./dialogue-join.js";
 import { audibleSourcePoints, joinText, keptText, timelineWordsNear } from "./dialogue-reading.js";
@@ -153,6 +154,16 @@ export async function adjustDecisionEdges(
       originalRange: join.status === "adjusted" || join.status === "partial"
         ? { start: Math.min(c.start, join.start), end: Math.max(c.end, join.end) } : undefined,
       ...(join.reason && { held: join.reason }) }, join.reason ?? "");
+  });
+  // An edge still inside a word said on another recording is never applied as placed, also where the check above had
+  // nothing to measure that recording by.
+  removals.forEach((c, i) => {
+    const d = decisions[i]!, left = c.besideInWord?.filter(e => e.start + wordMargin < d[e.side] && d[e.side] < e.end - wordMargin);
+    if (!left?.length || inSound.get(c.input)?.inWord || d.held === CROSSES_SCOPE) return;
+    const reason = [inSound.get(c.input)?.reason ?? d.held, ...left.map(e => e.why).filter(why => !d.held?.includes(why))].filter(Boolean).join(" ");
+    inSound.set(c.input, { inWord: true, reason });
+    decisions[i] = { ...d, review: true, held: reason };
+    if (!d.review) report.push({ cut: c.input, kind: c.kind, ...(c.words && { words: c.words }), asked: c.decision, outcome: "review", range: [r2(d.start), r2(d.end)], evidence: reason });
   });
   // What a held edge left in sound plays, with what was measured there, for the model's review: the join as placed,
   // and the passage as it plays if the cut is kept instead.
