@@ -182,6 +182,29 @@ describe("a word cut beside another recording of the same voice", () => {
     for (const [i, asked] of each(alone).entries()) expect(await outcome(both, each(both)[i]!)).toEqual(await outcome(alone, asked));
   });
 
+  it.each(["yes", "no"])("keeps a distinct reply after a question ending in the same word or another word (%s)", async reply => {
+    const question = said([1, 1.5, "did"], [1.55, 1.8, "you"], [2, 2.3, "say"], [2.35, 2.7, "yes?"], [6, 6.3, "um"], [8, 8.4, "okay"]);
+    const f = mics({ host: question, guest: said([2.9, 3.4, reply]) });
+    const placed = await saved(f, cut({ fromWord: 4, toWord: 4 }));
+    expect(placed.review).toBe(false);
+    expect(placed.start).toBeGreaterThan(3.4);
+    expect(placed.start).toBeLessThan(3.6);
+    expect(placed.evidence).toContain(`“${reply}”, said on guest`);
+  });
+
+  it("keeps a distinct reply before the host echoes it even when the guest mic also picks up the host", async () => {
+    const f = mics({ host, guest: [...host.slice(0, 3), ...said([7.4, 7.85, "wow"]), ...host.slice(4)] });
+    const placed = await saved(f, repeat(f));
+    expect(placed.end).toBeLessThan(7.4);
+    expect(placed.end).toBeGreaterThan(7.2);
+    expect(placed.evidence).toContain("“wow”, said on guest");
+  });
+
+  it("protects a distinct reply overlapping just the tail of the host’s word", async () => {
+    const f = mics({ host, guest: said([2.15, 2.7, "next"]) });
+    expect((await saved(f, cut())).start).toBeGreaterThan(2.7);
+  });
+
   it("still keeps clear of the other speaker when their microphone also picks up this voice", async () => {
     const f = mics({ host, guest: [...host.slice(0, 2), ...guest, host[3]!, ...host.slice(4)] });
     const placed = await saved(f, cut());

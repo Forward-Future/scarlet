@@ -15,8 +15,6 @@ import { MAX_CROSSFADE } from "./timeline-perception.js";
 type Side = "start" | "end";
 type Sources = Pick<DialoguePlanSources, "words" | "measure" | "pages" | "unavailable">;
 
-/** How far apart two readings of one voice can time the same word. */
-const SAME_WORD_SLACK = .3;
 /** Seconds either side of a cut in which two recordings' words are compared, to tell whether they carry one voice. */
 const SAME_VOICE_REACH = 6;
 
@@ -49,25 +47,31 @@ const alike = (a: string, b: string) => !!a && !!b && (sameToken(a, b) || (isVoc
 
 /**
  * Which of `theirs` are the voice `ours` has, heard again: through another microphone in the room, or on a camera's own
- * sound. The same word at the same time is. So is one read otherwise over our speech (“gonna” for “going to”) where
- * most of the words around it are ours.
+ * sound. A reply can echo the last word of a question. Only count a copy where the recordings actually
+ * overlap for most of the word. Neighboring matches also cover different readings like “gonna” and “going to”.
  */
 function sameVoice(ours: readonly Word[], theirs: readonly Word[]) {
   const mine = ours.filter(spoken).map(w => ({ ...w, token: normalizeTranscriptToken(w.text) })).sort((a, b) => a.start - b.start);
   const longest = mine.reduce((most, m) => Math.max(most, m.end - m.start), 0);
-  const over = (w: TimeRange, slack: number) => {
+  const over = (w: TimeRange) => {
     let lo = 0, hi = mine.length;
-    while (lo < hi) { const i = (lo + hi) >> 1; if (mine[i]!.start < w.start - slack - longest) lo = i + 1; else hi = i; }
+    while (lo < hi) { const i = (lo + hi) >> 1; if (mine[i]!.start < w.start - longest) lo = i + 1; else hi = i; }
     const found: typeof mine = [];
-    for (let i = lo; i < mine.length && mine[i]!.start < w.end + slack; i++) if (w.start < mine[i]!.end + slack) found.push(mine[i]!);
+    for (let i = lo; i < mine.length && mine[i]!.start < w.end; i++) if (w.start < mine[i]!.end) found.push(mine[i]!);
     return found;
   };
-  const again = (w: Word) => { const token = normalizeTranscriptToken(w.text); return over(w, SAME_WORD_SLACK).some(m => alike(token, m.token)); };
-  // Mostly over our speech: someone who starts as we finish is not us.
-  const under = (w: TimeRange) => subtractRanges([w], over(w, 0)).reduce((n, r) => n + r.end - r.start, 0) <= (w.end - w.start) / 2;
-  const shared = theirs.filter(under), matched = shared.filter(again).length;
+  const reading = (w: Word) => {
+    const together = over(w);
+    if (!together.length || subtractRanges([w], together).reduce((n, r) => n + r.end - r.start, 0) > (w.end - w.start) / 2) return;
+    const token = normalizeTranscriptToken(w.text);
+    return together.some(m => alike(token, m.token)) ? "match" : "overlap";
+  };
+  const shared = theirs.map(reading).filter(Boolean), matched = shared.filter(r => r === "match").length;
   const oneVoice = matched >= 2 && matched * 2 >= shared.length;
-  return { oneVoice, has: (w: Word) => again(w) || (oneVoice && under(w)) };
+  return { oneVoice, has: (w: Word) => {
+    const read = reading(w);
+    return read === "match" || (oneVoice && read === "overlap");
+  } };
 }
 
 /** An edge left inside a word someone says on another recording, with where that word plays on the timeline. */
