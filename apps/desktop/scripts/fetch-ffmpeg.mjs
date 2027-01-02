@@ -59,7 +59,7 @@ if (linux) {
     try {
       execFileSync(tool, ["-version"], { stdio: "ignore" });
     } catch (error) {
-      throw new Error(`Could not run ${tool}. Install your distribution's ffmpeg package (for example 'sudo apt install ffmpeg' or 'sudo pacman -S ffmpeg').`, { cause: error });
+      throw new Error(`Could not run ${tool}. Install your distribution's ffmpeg package (for example 'sudo apt install ffmpeg', 'sudo dnf install ffmpeg --allowerasing' with RPM Fusion on Fedora, or 'sudo pacman -S ffmpeg').`, { cause: error });
     }
   }
   console.log("[ffmpeg] using ffmpeg and ffprobe from PATH");

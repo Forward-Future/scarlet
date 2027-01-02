@@ -8,13 +8,36 @@
  * all fails the render, which `renderRange` retries on the CPU; then the engine stops asking (`platformDecoderFailed`)
  * and says so once in the log.
  */
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { logReason, logRender, resolveFfmpeg, runCapture } from "./exec.js";
 
 export type PlatformDecoder = "d3d11va-hevc" | "vaapi-hevc";
 
-/** The render node VA-API opens. A computer without one has no chip VA-API can use. */
-const VAAPI_DEVICE = "/dev/dri/renderD128";
+/** The default render node VA-API opens when present. */
+const DEFAULT_VAAPI_DEVICE = "/dev/dri/renderD128";
+
+/**
+ * Find a usable Linux DRM render node (`/dev/dri/renderD*`), preferring `renderD128`
+ * and falling back to the first available node on multi-GPU systems.
+ */
+export function findVaapiDevice(
+  exists: (path: string) => boolean = existsSync,
+  readdir: (path: string) => string[] = dir => readdirSync(dir),
+): string | undefined {
+  if (exists(DEFAULT_VAAPI_DEVICE)) return DEFAULT_VAAPI_DEVICE;
+  try {
+    const nodes = readdir("/dev/dri")
+      .filter(name => /^renderD\d+$/.test(name))
+      .sort((a, b) => Number(a.slice(7)) - Number(b.slice(7)));
+    for (const node of nodes) {
+      const candidate = `/dev/dri/${node}`;
+      if (exists(candidate)) return candidate;
+    }
+  } catch {
+    // No /dev/dri directory on this host.
+  }
+  return undefined;
+}
 
 const hwaccels = new Map<string, Promise<Set<string>>>();
 let failed = false;
@@ -35,14 +58,14 @@ function listedHwaccels(bin: string): Promise<Set<string>> {
 export async function platformDecoder(ffmpegPath?: string, platform: string = process.platform,
   exists: (path: string) => boolean = existsSync, listed: (bin: string) => Promise<Set<string>> = listedHwaccels): Promise<PlatformDecoder | undefined> {
   if (failed) return;
-  const want = platform === "win32" ? "d3d11va" : platform === "linux" && exists(VAAPI_DEVICE) ? "vaapi" : undefined;
+  const want = platform === "win32" ? "d3d11va" : platform === "linux" && findVaapiDevice(exists) ? "vaapi" : undefined;
   if (!want || !(await listed(resolveFfmpeg(ffmpegPath))).has(want)) return;
   return want === "d3d11va" ? "d3d11va-hevc" : "vaapi-hevc";
 }
 
 /** FFmpeg's input arguments for one. Frames come back to memory, as the filters that follow expect. */
-export function platformDecodeArgs(decoder: PlatformDecoder): string[] {
-  return decoder === "d3d11va-hevc" ? ["-hwaccel", "d3d11va"] : ["-hwaccel", "vaapi", "-hwaccel_device", VAAPI_DEVICE];
+export function platformDecodeArgs(decoder: PlatformDecoder, device: string = findVaapiDevice() ?? DEFAULT_VAAPI_DEVICE): string[] {
+  return decoder === "d3d11va-hevc" ? ["-hwaccel", "d3d11va"] : ["-hwaccel", "vaapi", "-hwaccel_device", device];
 }
 
 export function isPlatformDecoder(decoder: string | undefined): decoder is PlatformDecoder {

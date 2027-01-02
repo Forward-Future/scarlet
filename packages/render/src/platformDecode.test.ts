@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from "vitest";
-import { platformDecodeArgs, platformDecoder, platformDecoderFailed, resetPlatformDecoder } from "./platformDecode.js";
+import { findVaapiDevice, platformDecodeArgs, platformDecoder, platformDecoderFailed, resetPlatformDecoder } from "./platformDecode.js";
 
 afterEach(() => resetPlatformDecoder());
 
@@ -21,4 +21,9 @@ it("leaves the CPU to decode where there's no chip to open, no decoder in the bu
 it("stops asking the chip once a render with it failed", async () => {
   platformDecoderFailed("d3d11va-hevc", new Error("Device creation failed"));
   expect(await platformDecoder(undefined, "win32", () => true, offers("d3d11va"))).toBeUndefined();
+});
+
+it("discovers alternate Linux DRM render nodes when renderD128 is absent", () => {
+  expect(findVaapiDevice(p => p === "/dev/dri/renderD129", () => ["card0", "renderD130", "renderD129"])).toBe("/dev/dri/renderD129");
+  expect(platformDecodeArgs("vaapi-hevc", "/dev/dri/renderD129")).toEqual(["-hwaccel", "vaapi", "-hwaccel_device", "/dev/dri/renderD129"]);
 });

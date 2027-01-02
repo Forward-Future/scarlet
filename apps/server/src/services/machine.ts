@@ -393,7 +393,14 @@ export async function graphicsChips(run: Exec = exec, system: string = platform(
       const report = JSON.parse(await run("/usr/sbin/system_profiler", ["SPDisplaysDataType", "-json"])) as { SPDisplaysDataType?: Array<{ sppci_model?: string; _name?: string }> };
       return (report.SPDisplaysDataType ?? []).map(chip => ({ name: chip.sppci_model ?? chip._name ?? "" })).filter(chip => chip.name);
     }
-    return listed(await run("nvidia-smi", ["--query-gpu=name,driver_version", "--format=csv,noheader"]), ",");
+    try {
+      const nvidia = listed(await run("nvidia-smi", ["--query-gpu=name,driver_version", "--format=csv,noheader"]), ",");
+      if (nvidia.length) return nvidia;
+    } catch { /* Fall back to lspci for Intel/AMD GPUs on Linux. */ }
+    return lines(await run("lspci", []))
+      .map(line => /\b(?:VGA compatible controller|3D controller|Display controller):\s*(.+)$/i.exec(line)?.[1]?.trim() ?? "")
+      .filter(Boolean)
+      .map(name => ({ name }));
   } catch { return []; }
 }
 

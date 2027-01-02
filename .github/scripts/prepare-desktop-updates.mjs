@@ -14,8 +14,9 @@ export const updatePlatforms = {
   "darwin-x86_64": "macOS-Intel.app.tar.gz",
   "windows-x86_64-nsis": "Windows-x64-Setup.exe",
   "windows-x86_64-msi": "Windows-x64.msi",
-  // The Ubuntu app asks for this target by name: the package it installs from is the .deb (release_updates.rs).
+  // Linux apps ask for their package format by name: Ubuntu installs from .deb, Fedora from .rpm (release_updates.rs).
   "linux-x86_64-deb": "Ubuntu-24.04-amd64.deb",
+  "linux-x86_64-rpm": "Fedora-x86_64.rpm",
 };
 
 // Check the same Minisign signature the app verifies, including which file and version the signer approved.

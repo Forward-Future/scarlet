@@ -123,7 +123,7 @@ fn build_provider_report(
 /// Why this copy can't restart into its update by itself, when it can't.
 fn blocked(source: Source) -> Option<&'static str> {
     (source == Source::Release && cfg!(target_os = "linux"))
-        .then_some("Ubuntu asks for your password there to install it. Restart Scarlet on that computer to update it.")
+        .then_some("Linux asks for your password there to install it. Restart Scarlet on that computer to update it.")
 }
 
 /// Why a restart asked from another computer has to wait: Claude Code, Codex or Gemini is being updated here. npm takes
