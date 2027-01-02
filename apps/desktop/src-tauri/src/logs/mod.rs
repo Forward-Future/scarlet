@@ -327,6 +327,20 @@ pub async fn save_problem_report(state: State<'_, AppState>, report: ReportWords
     saved
 }
 
+#[cfg(not(any(target_os = "macos", windows)))]
+fn parse_os_release_pretty_name(contents: &str) -> Option<String> {
+    for line in contents.lines() {
+        let trimmed = line.trim();
+        if let Some(raw) = trimmed.strip_prefix("PRETTY_NAME=") {
+            let value = raw.trim().trim_matches('"').trim_matches('\'').trim();
+            if !value.is_empty() {
+                return Some(value.to_string());
+            }
+        }
+    }
+    None
+}
+
 fn os_version() -> Option<String> {
     #[cfg(target_os = "macos")]
     let out = std::process::Command::new("sw_vers").arg("-productVersion").output().ok()?;
@@ -336,9 +350,21 @@ fn os_version() -> Option<String> {
         std::process::Command::new("cmd").args(["/C", "chcp 65001>nul & ver"]).creation_flags(crate::util::CREATE_NO_WINDOW).output().ok()?
     };
     #[cfg(not(any(target_os = "macos", windows)))]
-    let out = std::process::Command::new("uname").arg("-sr").output().ok()?;
-    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (!text.is_empty()).then_some(text)
+    {
+        if let Ok(contents) = std::fs::read_to_string("/etc/os-release") {
+            if let Some(pretty) = parse_os_release_pretty_name(&contents) {
+                return Some(pretty);
+            }
+        }
+        let out = std::process::Command::new("uname").arg("-sr").output().ok()?;
+        let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        return (!text.is_empty()).then_some(text);
+    }
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        (!text.is_empty()).then_some(text)
+    }
 }
 
 #[cfg(test)]
@@ -715,5 +741,13 @@ mod tests {
             "installed": false,
             "loggedIn": null,
         }));
+    }
+
+    #[cfg(not(any(target_os = "macos", windows)))]
+    #[test]
+    fn parses_linux_os_release_pretty_name() {
+        let fedora = "NAME=\"Fedora Linux\"\nPRETTY_NAME=\"Fedora Linux 44 (Workstation Edition)\"\n";
+        assert_eq!(parse_os_release_pretty_name(fedora).as_deref(), Some("Fedora Linux 44 (Workstation Edition)"));
+        assert_eq!(parse_os_release_pretty_name("NAME=Ubuntu\n"), None);
     }
 }

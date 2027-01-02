@@ -316,6 +316,10 @@ it("names the graphics chips as each system lists them, and none where it can't"
   expect(windows).toHaveBeenCalledWith("powershell.exe", expect.arrayContaining(["-NoProfile"]));
   expect(await graphicsChips(async () => JSON.stringify({ SPDisplaysDataType: [{ sppci_model: "Apple M5 Max" }] }), "darwin")).toEqual([{ name: "Apple M5 Max" }]);
   expect(await graphicsChips(async () => "NVIDIA RTX A4000, 550.120\n", "linux")).toEqual([{ name: "NVIDIA RTX A4000", driver: "550.120" }]);
+  expect(await graphicsChips(async file => {
+    if (file === "nvidia-smi") throw new Error("not found");
+    return "00:02.0 VGA compatible controller: Intel Corporation WhiskeyLake-U GT2 [UHD Graphics 620] (rev 02)\n";
+  }, "linux")).toEqual([{ name: "Intel Corporation WhiskeyLake-U GT2 [UHD Graphics 620] (rev 02)" }]);
   expect(await graphicsChips(async () => { throw new Error("not found"); }, "linux")).toEqual([]);
 });
 

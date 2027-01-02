@@ -1184,8 +1184,9 @@ async function writeFilterGraph(
   // Choose the picture once, before grouping original reads. A copy can finish while
   // this graph is being built, so remember misses as well as hits for this graph only.
   const selected = new Map<MediaClip, { file: string; start: number } | undefined>();
+  const hevcOnly = isPlatformDecoder(opts.decoder) || opts.decoder === "videotoolbox-hevc";
   const sharedReads = opts.indexedInputs && opts.pictureOnly && !opts.singleFrame &&
-    (!opts.decoder || opts.decoder.endsWith("-hevc")) && W * H <= 1920 * 1080
+    (!opts.decoder || hevcOnly) && W * H <= 1920 * 1080
     ? await adjacentPictureReads(timeline, range, media, fps, covered, verifiedProbe, async (clip, asset, p, effects) => {
       if (motionsOf(clip.id).length) return false;
       if (hdrOutput || !opts.pictureSource) return true;
@@ -1373,7 +1374,7 @@ async function writeFilterGraph(
           ? (await verifiedProbe(asset))?.videoCodec : undefined;
         const hardwareCodec = codec ?? (mkvCodec === "hevc" ? "hvc1" : mkvCodec === "h264" ? "avc1" : undefined);
         const accelerate = !proxy && opts.decoder && asset.kind === "video" && hardwareCodec &&
-          (!opts.decoder.endsWith("-hevc") || hardwareCodec === "hvc1");
+          (!hevcOnly || hardwareCodec === "hvc1");
         // The last test reads the file: these frames stay on the GPU, where a clip stored sideways is not turned.
         const cudaScale = !!accelerate && opts.decoder === "cuda" && !frameAspect && asset.hasAlpha === false &&
           !!asset.width && !!asset.height && asset.height > H && asset.width * H === asset.height * W &&

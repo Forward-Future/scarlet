@@ -61,7 +61,7 @@ A push racing a dispatch cannot silently change its revision.
 
 Publication holds the locks through verification. The Studio matches the exact Desktop run,
 resolves the public tag, confirms the released commit is still on main, checks the feed,
-all seven package digests and five updater signatures, and verifies the revision in both
+all eight package digests and six updater signatures, and verifies the revision in both
 Mac bundles. Newer main commits never delay an earlier release confirmation. The watchdog
 retries a failed build once, then alerts on persistent failures. A newer fix can still land
 and ship. A failed verification never marks a request released.
@@ -89,6 +89,21 @@ The installer starts the service when stopped. Check the running fingerprint and
 the queue. Preserve both journals in `~/.codex/scarlet-release`. The landing loop owns
 `queue.json` and the publishing loop owns `publisher.json`. Never clear a journal or
 release a lock to force a later change through.
+
+### First Fedora release
+
+The previous Studio verifier expects exactly five updater targets. It would reject the first
+six-target release after publication and leave the release active. Coordinate the landing
+between publications. Once the queue lands the change, stop the idle service before its next
+publishing slot as described above. If a release is already active, leave it and its locks alone.
+
+From the clean deployment checkout on main, after a successful `git pull --ff-only`, run
+`python3 -B scripts/test_release_verifier.py` and then `python3 -B scripts/install_studio.py --verifier-only`.
+This keeps the installed queue, the local sign-in launcher, its settings and both journals.
+Restart the existing service with
+`launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/ai.forwardfuture.scarlet-release-queue.plist"`.
+Confirm the service is running and the installed verifier matches the copy on main before the
+first RPM build. Never mark the release verified by hand.
 
 Keep the repository variable `SCARLET_BATCH_RELEASES=true` and leave
 `SCARLET_STABLE_RELEASES` at the configured signing level. Only a revision-matched

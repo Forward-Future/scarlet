@@ -1,5 +1,6 @@
 import type { HdrTransfer } from "./hdr.js";
 import { FFMPEG_BASE_ARGS, FfmpegError, failureReason, ffmpegEncoders, fnum, logReason, logRender, resolveFfmpeg, runCapture } from "./exec.js";
+import { vaapiDevices } from "./platformDecode.js";
 import { MissingAvcPictures } from "./joinMovies.js";
 
 /**
@@ -13,7 +14,7 @@ export const COMPRESSED_AUDIO_BITRATE = "128k";
 export const PROXY_AUDIO_BITRATE = "96k";
 
 export type RenderQuality = "preview" | "delivery";
-export type HwAccel = "none" | "auto" | "nvenc" | "qsv" | "amf" | "videotoolbox";
+export type HwAccel = "none" | "auto" | "nvenc" | "qsv" | "amf" | "vaapi" | "videotoolbox";
 
 interface VideoFormat { width: number; height: number; fps: number }
 
@@ -25,12 +26,14 @@ export interface VideoEncoder {
   name: string;
   args: string[];
   pixelFormat: string;
+  /** Linux VA-API render node (`/dev/dri/renderD*`) when using `h264_vaapi`. */
+  vaapiDevice?: string;
   /** Stays compatible with older caches for encoders whose settings are unchanged. */
   cacheKey: string;
 }
 
 const hardware = {
-  nvenc: "h264_nvenc", amf: "h264_amf", qsv: "h264_qsv", videotoolbox: "h264_videotoolbox",
+  nvenc: "h264_nvenc", amf: "h264_amf", qsv: "h264_qsv", vaapi: "h264_vaapi", videotoolbox: "h264_videotoolbox",
 } as const;
 
 const encoderProbe = new Map<string, Promise<VideoEncoder | undefined>>();
@@ -42,17 +45,22 @@ function busyEncoder(error: unknown): boolean {
 }
 
 /** Probe one frame with the same size, rate and encoder arguments as the job. */
-function probeEncoder(name: string, format: VideoFormat, quality: RenderQuality, bin: string, warn?: (reason: string) => void) {
+function probeEncoder(name: string, format: VideoFormat, quality: RenderQuality, bin: string, warn?: (reason: string) => void, vaapiDevice?: string) {
   const dimensions = format.width + "x" + format.height;
-  const key = [bin, name, dimensions, format.fps, quality].join("|");
-  const pixelFormat = name === "h264_mf" ? "nv12" : "yuv420p";
+  const key = [bin, name, vaapiDevice ?? "", dimensions, format.fps, quality].join("|");
+  const pixelFormat = name === "h264_mf" ? "nv12" : name === "h264_vaapi" ? "vaapi" : "yuv420p";
   let promise = encoderProbe.get(key);
   if (!promise) {
     const test = async (args: string[], cacheKey: string) => {
-      await runCapture(bin, [...FFMPEG_BASE_ARGS, "-f", "lavfi", "-i",
-        `color=c=black:s=${dimensions}:r=${fnum(format.fps)}`, "-frames:v", "1",
-        "-c:v", name, ...args, "-pix_fmt", pixelFormat, "-f", "null", "-"]);
-      return { name, args, cacheKey, pixelFormat };
+      const probeArgs = vaapiDevice
+        ? [...FFMPEG_BASE_ARGS, "-vaapi_device", vaapiDevice, "-f", "lavfi", "-i",
+          `color=c=black:s=${dimensions}:r=${fnum(format.fps)}`, "-frames:v", "1",
+          "-vf", "format=nv12,hwupload", "-c:v", name, ...args, "-f", "null", "-"]
+        : [...FFMPEG_BASE_ARGS, "-f", "lavfi", "-i",
+          `color=c=black:s=${dimensions}:r=${fnum(format.fps)}`, "-frames:v", "1",
+          "-c:v", name, ...args, "-pix_fmt", pixelFormat, "-f", "null", "-"];
+      await runCapture(bin, probeArgs);
+      return { name, args, cacheKey, pixelFormat, ...(vaapiDevice ? { vaapiDevice } : {}) };
     };
     promise = test(encoderArgs(name, quality), name).catch((error: unknown) => {
       if (name !== "h264_videotoolbox" || !(error instanceof FfmpegError) || !/qscale not available/i.test(error.stderr)) throw error;
@@ -69,7 +77,7 @@ function probeEncoder(name: string, format: VideoFormat, quality: RenderQuality,
       const transient = (error instanceof FfmpegError && (!error.started || error.stuck)) || busyEncoder(error);
       if (transient) encoderProbe.delete(key);
       logRender(() => `[render] hardware encoder ${name} can't encode ${dimensions} ${quality}${transient ? " for now (busy, stuck or didn't start)" : ""}: ${logReason(error)}`, `probe:${key}`);
-      warn?.(`${name} could not encode a ${dimensions} frame (${failureReason(error)}).`);
+      warn?.(`${name}${vaapiDevice ? " on " + vaapiDevice : ""} could not encode a ${dimensions} frame (${failureReason(error)}).`);
       return undefined;
     });
     encoderProbe.set(key, promise);
@@ -107,8 +115,10 @@ export async function resolveEncoding(hwaccel: HwAccel | undefined, ffmpegPath: 
   }
   for (const name of candidates) {
     if (!available.has(name) || failed.has(name)) continue;
-    const encoding = await probeEncoder(name, format, quality, resolveFfmpeg(ffmpegPath), warn);
-    if (encoding) return encoding;
+    for (const device of name === "h264_vaapi" ? vaapiDevices() : [undefined]) {
+      const encoding = await probeEncoder(name, format, quality, resolveFfmpeg(ffmpegPath), warn, device);
+      if (encoding) return encoding;
+    }
   }
   // Once per policy and outcome: a preview asks this for every section it plays.
   const skipped = [...candidates].filter(name => failed.has(name));
@@ -261,6 +271,8 @@ export function encoderArgs(encoder: string, quality: RenderQuality): string[] {
       return preview
         ? ["-quality", "speed", "-rc", "cqp", "-qp_i", "26", "-qp_p", "26"]
         : ["-quality", "quality", "-rc", "cqp", "-qp_i", "18", "-qp_p", "18"];
+    case "h264_vaapi":
+      return preview ? ["-qp", "26"] : ["-qp", "20", "-profile:v", "high"];
     case "h264_mf":
       return ["-hw_encoding", "1", "-rate_control", "quality", "-quality", preview ? "55" : "80"];
     case "h264_videotoolbox":

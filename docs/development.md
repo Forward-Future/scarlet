@@ -111,9 +111,52 @@ Install the verification tools with `sudo apt install minisign jq`. Open a Bash 
 
 If a check fails, stop and download both files again from the same release. After installation, open **Scarlet** from the applications menu. Scarlet verifies subsequent updates automatically.
 
+### Fedora x86-64
+
+Stock Fedora ships `ffmpeg-free` without H.264/AAC encoders and omits `gstreamer1-libav`. Enable RPM Fusion (free and nonfree) first so Scarlet can play, preview, and export H.264/AAC video:
+
+```sh
+sudo dnf install \
+  "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm" \
+  "https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-$(rpm -E %fedora).noarch.rpm"
+sudo dnf install --allowerasing \
+  gcc gcc-c++ make cmake curl file openssl-devel webkit2gtk4.1-devel gtk3-devel \
+  libappindicator-gtk3-devel librsvg2-devel libxdo-devel rpm-build ffmpeg bubblewrap socat \
+  gstreamer1-plugins-base gstreamer1-plugins-good gstreamer1-plugins-bad-free gstreamer1-libav
+```
+
+Then follow [Run from source](../README.md#run-from-source). For packaging a release `.rpm` locally, use an upstream Node.js 24 tarball (Fedora's dynamically linked system `node` can fail Node SEA injection) and run `pnpm --filter @scarlet/desktop exec tauri build --target x86_64-unknown-linux-gnu --bundles rpm`.
+
+#### Verify and install Scarlet on Fedora
+
+For a first install, enable RPM Fusion above, then open the [stable releases](https://github.com/Forward-Future/scarlet/releases) and download the Fedora `.rpm` and `latest.json` into the same empty folder. Keep both filenames unchanged.
+
+Install the verification tools with `sudo dnf install minisign jq`. Open a Bash terminal in the download folder, paste this block and enter the version shown on the release page without the leading `v`.
+
+```bash
+(
+  set -euo pipefail
+  read -rp 'Scarlet version (without v): ' version
+  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+  rpm="Scarlet-$version-Fedora-x86_64.rpm"
+  key='RWQ43lfPxiy22w8s+3qyaYL09V7X53892/Bw9LCwdM54ZWRR/NUKNsMW'
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
+  cp "$rpm" "$work/$rpm"
+  jq -er --arg v "$version" 'select(.version == $v) | .platforms["linux-x86_64-rpm"].signature' latest.json \
+    | base64 -d > "$work/signature"
+  signed=$(minisign -V -Q -P "$key" -m "$work/$rpm" -x "$work/signature")
+  printf '%s\n' "$signed" | tr '\t' '\n' | grep -Fx "file:$rpm"
+  printf '%s\n' "$signed" | tr '\t' '\n' | grep -Fx "version:$version"
+  sudo dnf install "$work/$rpm"
+)
+```
+
+If a check fails, stop and download both files again from the same release. After installation, open **Scarlet** from the applications menu. Scarlet verifies subsequent updates automatically and installs them with `dnf`.
+
 ### Arch Linux (x86-64 and aarch64)
 
-Arch and ARM64 Linux builds are community supported. Ubuntu 24.04 x86-64 remains the only official Linux installer. On Arch and Arch-based systems such as Omarchy, build Scarlet from source with the PKGBUILD in `apps/desktop/src-tauri/linux/arch`. It runs the same scripts as the Ubuntu package and installs that package's files, so pacman installs, updates and removes Scarlet. The app's own updater installs only `.deb` packages and stays off on systems without apt.
+Arch and ARM64 Linux builds are community supported. The official Linux installers are for Ubuntu 24.04 x86-64 and Fedora x86-64. On Arch and Arch-based systems such as Omarchy, build Scarlet from source with the PKGBUILD in `apps/desktop/src-tauri/linux/arch`. It runs the same scripts as the Ubuntu package and installs that package's files, so pacman installs, updates and removes Scarlet. The app's own updater installs only `.deb` and `.rpm` packages and stays off on systems without apt or dnf.
 
 ```sh
 sudo pacman -S --needed base-devel git nodejs-lts-jod pnpm rustup cmake
@@ -154,7 +197,7 @@ The installer includes the engine and `whisper-cli`. The Ubuntu package installs
 
 Every package includes Chrome for Testing's headless shell, which renders motion graphics the same way on every machine. `pnpm desktop:chrome` fetches the pinned, SHA-256-checked build for this machine (or `--target <triple>`) into `apps/desktop/src-tauri/binaries/chrome-headless-shell/`, and packaging fetches it when it is missing. The desktop shell gives the engine its path in `SCARLET_CHROME` unless that variable is already set. Without a fetched copy, a development engine uses an installed Chrome. The browser adds about 105 MB to each Mac disk image and about 290 MB to a Windows or Ubuntu installation. The Ubuntu package depends on the browser's libraries and installs an AppArmor profile so its sandbox can start.
 
-The [Studio coordinator](release-queue.md) lands approved PRs individually and publishes changed main on the next free five-minute boundary. Manual packaging checks are independent. With `SCARLET_STABLE_RELEASES=true` and signing configured, the Desktop workflow publishes the signed Apple Silicon DMG, Intel DMG, Windows x64 setup executable, Windows x64 MSI and Ubuntu 24.04 x86-64 package together after the platform checks pass. The Ubuntu package is built by `linux-desktop.yml`, which the Desktop workflow calls with the same version. The Mac release is notarized. [Stable releases](https://github.com/Forward-Future/scarlet/releases)
+The [Studio coordinator](release-queue.md) lands approved PRs individually and publishes changed main on the next free five-minute boundary. Manual packaging checks are independent. With `SCARLET_STABLE_RELEASES=true` and signing configured, the Desktop workflow publishes the signed Apple Silicon DMG, Intel DMG, Windows x64 setup executable, Windows x64 MSI, Ubuntu 24.04 x86-64 package and Fedora x86-64 package together after the platform checks pass. The Ubuntu and Fedora packages are built by `linux-desktop.yml`, which the Desktop workflow calls with the same version. The Mac release is notarized. [Stable releases](https://github.com/Forward-Future/scarlet/releases)
 
 Early Access builds check for a newer published version of their edition on launch, every six hours while open, and when the connection returns. **Update Scarlet** opens **Settings → Updates**, where **Download** opens that version’s download page. **Check** or **Check all** checks the same feed on demand. Install the new DMG or Windows installer as usual. Ubuntu Preview builds, from before Ubuntu joined the stable release, check the downloads repository the same way; install the stable `.deb` over one once. Users on releases that predate the notification need to download the first notification-enabled version once.
 
@@ -162,9 +205,9 @@ To build an Early Access update, select **Actions → Desktop → Run workflow**
 
 The root package version sets the start of each release series. The patch number increases with the commit’s first-parent distance from the baseline. Reruns reuse the version. A release batch containing several commits can skip numbers. Run `pnpm release:version for-commit` in a full clone to see a commit’s installer version. To start a new series, run `pnpm release:version set X.Y.Z` and commit all version changes together.
 
-Stable Scarlet on macOS, Windows and Ubuntu checks the public update feed at startup and every five minutes while open. It downloads the right installer, app archive or `.deb`, verifies its signature and version, then offers **Update Scarlet**. On macOS, quitting also installs a ready update silently. On Windows and Ubuntu, only **Update Scarlet** installs it: Windows runs its installer window and Ubuntu runs `apt-get install` on the verified package through `pkexec` (asking for the editor's password and bringing any new system packages the release needs), so closing Scarlet normally never pops up an installer or password prompt. Only the copy the package installed at `/usr/bin/scarlet-desktop` updates itself. Users on 0.1.20 or earlier need to install a release containing the updater once.
+Stable Scarlet on macOS, Windows, Ubuntu and Fedora checks the public update feed at startup and every five minutes while open. It downloads the right installer, app archive, `.deb` or `.rpm`, verifies its signature and version, then offers **Update Scarlet**. On macOS, quitting also installs a ready update silently. On Windows, Ubuntu and Fedora, only **Update Scarlet** installs it: Windows runs its installer window, and Ubuntu runs `apt-get install` (Fedora `dnf install`) on the verified package through `pkexec` (asking for the editor's password and bringing any new system packages the release needs), so closing Scarlet normally never pops up an installer or password prompt. Only the copy the package installed at `/usr/bin/scarlet-desktop` updates itself. Users on 0.1.20 or earlier need to install a release containing the updater once.
 
-Set the encrypted `TAURI_SIGNING_PRIVATE_KEY` secret in the GitHub `release` environment, restricted to `main`. Its public half must match `apps/desktop/src-tauri/tauri.stable.conf.json`. Keep a secure backup. The publisher verifies all five update signatures with that pinned key before making a version visible.
+Set the encrypted `TAURI_SIGNING_PRIVATE_KEY` secret in the GitHub `release` environment, restricted to `main`. Its public half must match `apps/desktop/src-tauri/tauri.stable.conf.json`. Keep a secure backup. The publisher verifies all six update signatures with that pinned key before making a version visible.
 
 With `SCARLET_BATCH_RELEASES=true`, the repository Actions variable `SCARLET_STABLE_RELEASES` selects the signing mode for each scheduled release.
 

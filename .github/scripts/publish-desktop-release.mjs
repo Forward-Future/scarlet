@@ -18,7 +18,7 @@ function retryDelayMs(attempt, baseDelayMs, retryAfterHeader) {
 }
 
 function releaseNotes(repository, sha, signing, version) {
-  const notes = ["Download the DMG for your Mac’s chip (Apple Silicon or Intel), the Setup EXE or MSI for Windows x64, or the DEB for Ubuntu 24.04 x86-64."];
+  const notes = ["Download the DMG for your Mac’s chip (Apple Silicon or Intel), the Setup EXE or MSI for Windows x64, the DEB for Ubuntu 24.04 x86-64, or the RPM for Fedora x86-64."];
   if (signing === "macos-signed") {
     notes.push("The macOS apps are signed with Developer ID and notarized by Apple. Both Windows installers are unsigned. Windows may display a publisher warning when you open either installer.");
   } else if (signing !== "true") {
@@ -27,11 +27,13 @@ function releaseNotes(repository, sha, signing, version) {
   notes.push(
     "If you’re using stable Scarlet 0.1.20 or earlier, quit Scarlet and install the download for your computer over your existing copy once. Your stable project library stays in place.",
     "After that, Scarlet downloads and verifies new stable releases in the background. Choose **Restart to update** when it’s ready.",
-    "If you’re using Scarlet Ubuntu Preview, install this DEB over it once. Your project library stays in place, and later releases update the same way. On Ubuntu, Scarlet asks for your password to install an update.",
+    "If you’re using Scarlet Ubuntu Preview, install this DEB over it once. Your project library stays in place, and later releases update the same way. On Ubuntu and Fedora, Scarlet asks for your password to install an update.",
   );
   const downloads = `https://github.com/${repository}/releases/download/v${version}`;
   const deb = `Scarlet-${version}-Ubuntu-24.04-amd64.deb`;
+  const rpm = `Scarlet-${version}-Fedora-x86_64.rpm`;
   const ubuntuGuide = `https://github.com/${repository}/blob/${sha}/docs/development.md#verify-and-install-scarlet-on-ubuntu`;
+  const fedoraGuide = `https://github.com/${repository}/blob/${sha}/docs/development.md#verify-and-install-scarlet-on-fedora`;
   const helper = "apps/desktop/scripts/Install-Scarlet-FFmpeg-macOS.sh";
   const helperLink = `[View the helper source](https://github.com/${repository}/blob/${sha}/${helper})`;
   notes.push(
@@ -39,15 +41,29 @@ function releaseNotes(repository, sha, signing, version) {
     "**macOS.** Drag Scarlet into Applications. To install the media tools, run `bash /Applications/Scarlet.app/Contents/Resources/Install-Scarlet-FFmpeg-macOS.sh` in Terminal, then open Scarlet. " + helperLink,
     "**Windows.** Run `winget install --id Gyan.FFmpeg.Essentials --exact` in PowerShell, then run Scarlet Setup and open Scarlet from your regular Windows account.",
     `**Ubuntu.** Download [${deb}](${downloads}/${deb}) and [latest.json](${downloads}/latest.json) into the same empty folder. [Verify the signature and install Scarlet](${ubuntuGuide}) using version ${version}. This installs FFmpeg too.`,
+    `**Fedora.** Enable RPM Fusion for full FFmpeg and H.264/AAC codecs, then download [${rpm}](${downloads}/${rpm}) and [latest.json](${downloads}/latest.json) into the same empty folder. [Verify the signature and install Scarlet](${fedoraGuide}) using version ${version}.`,
     "Early Access and stable Scarlet use separate project libraries. Continue opening existing Early Access projects in Scarlet Early Access.",
   );
   return notes.join("\n\n");
 }
 
+export const releaseAssetSuffixes = [
+  "macOS-Apple-Silicon.dmg",
+  "macOS-Intel.dmg",
+  "Windows-x64-Setup.exe",
+  "Windows-x64.msi",
+  "Ubuntu-24.04-amd64.deb",
+  "Fedora-x86_64.rpm",
+  "macOS-Apple-Silicon.app.tar.gz",
+  "macOS-Intel.app.tar.gz",
+];
+
+export function releaseAssetNames(version) {
+  return [...releaseAssetSuffixes.map(suffix => `Scarlet-${version}-${suffix}`), "latest.json"];
+}
+
 async function localInstallers(version, directory) {
-  const suffixes = ["macOS-Apple-Silicon.dmg", "macOS-Intel.dmg", "Windows-x64-Setup.exe", "Windows-x64.msi", "Ubuntu-24.04-amd64.deb",
-    "macOS-Apple-Silicon.app.tar.gz", "macOS-Intel.app.tar.gz"];
-  const names = [...suffixes.map(suffix => `Scarlet-${version}-${suffix}`), "latest.json"];
+  const names = releaseAssetNames(version);
   const entries = await readdir(directory, { withFileTypes: true });
   if (entries.length !== names.length || entries.some(entry => !entry.isFile() || !names.includes(entry.name))) {
     throw new Error(`Expected exactly these release files in ${directory}: ${names.join(", ")}`);

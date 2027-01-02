@@ -4,20 +4,30 @@
  * busy for each preview section; the chip's decoder does it beside them. Only HEVC: AVC decodes quickly on the CPU,
  * and a frame read back from the chip costs more than decoding it there.
  *
- * FFmpeg falls back to its own decoder for a stream the chip can't read. A computer where the chip can't be opened at
- * all fails the render, which `renderRange` retries on the CPU; then the engine stops asking (`platformDecoderFailed`)
- * and says so once in the log.
+ * Try each Linux render node before switching to software. A failed attempt is remembered only after another
+ * decoder succeeds, so a broken source can't disable hardware decoding for the rest of the session.
  */
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { logReason, logRender, resolveFfmpeg, runCapture } from "./exec.js";
 
-export type PlatformDecoder = "d3d11va-hevc" | "vaapi-hevc";
+export type VaapiDecoder = { device: string; remaining: string[] };
+export type PlatformDecoder = "d3d11va-hevc" | VaapiDecoder;
 
-/** The render node VA-API opens. A computer without one has no chip VA-API can use. */
-const VAAPI_DEVICE = "/dev/dri/renderD128";
+/** Keep the device order stable, including on machines with both integrated and discrete graphics. */
+export function vaapiDevices(exists: (path: string) => boolean = existsSync,
+  readdir: (path: string) => string[] = dir => readdirSync(dir)): string[] {
+  const names = new Set(["renderD128"]);
+  try {
+    for (const name of readdir("/dev/dri")) if (/^renderD\d+$/.test(name)) names.add(name);
+  } catch {
+    // A sandbox may allow opening the default device but not listing its directory.
+  }
+  return [...names].sort((a, b) => Number(a.slice(7)) - Number(b.slice(7)))
+    .map(name => "/dev/dri/" + name).filter(path => exists(path));
+}
 
 const hwaccels = new Map<string, Promise<Set<string>>>();
-let failed = false;
+const failed = new Set<string>();
 
 /** The hardware decoders this FFmpeg build lists (`ffmpeg -hwaccels`), asked once per binary. */
 function listedHwaccels(bin: string): Promise<Set<string>> {
@@ -34,30 +44,35 @@ function listedHwaccels(bin: string): Promise<Set<string>> {
 /** The decoder to read HEVC originals with on this computer, if it has one FFmpeg can use. */
 export async function platformDecoder(ffmpegPath?: string, platform: string = process.platform,
   exists: (path: string) => boolean = existsSync, listed: (bin: string) => Promise<Set<string>> = listedHwaccels): Promise<PlatformDecoder | undefined> {
-  if (failed) return;
-  const want = platform === "win32" ? "d3d11va" : platform === "linux" && exists(VAAPI_DEVICE) ? "vaapi" : undefined;
+  const want = platform === "win32" ? "d3d11va" : platform === "linux" ? "vaapi" : undefined;
   if (!want || !(await listed(resolveFfmpeg(ffmpegPath))).has(want)) return;
-  return want === "d3d11va" ? "d3d11va-hevc" : "vaapi-hevc";
+  if (want === "d3d11va") return failed.has("d3d11va-hevc") ? undefined : "d3d11va-hevc";
+  return nextVaapiDecoder(vaapiDevices(exists));
+}
+
+export function nextVaapiDecoder(devices: string[]): VaapiDecoder | undefined {
+  const [device, ...remaining] = devices.filter(path => !failed.has(path));
+  return device ? { device, remaining } : undefined;
 }
 
 /** FFmpeg's input arguments for one. Frames come back to memory, as the filters that follow expect. */
 export function platformDecodeArgs(decoder: PlatformDecoder): string[] {
-  return decoder === "d3d11va-hevc" ? ["-hwaccel", "d3d11va"] : ["-hwaccel", "vaapi", "-hwaccel_device", VAAPI_DEVICE];
+  return decoder === "d3d11va-hevc" ? ["-hwaccel", "d3d11va"] : ["-hwaccel", "vaapi", "-hwaccel_device", decoder.device];
 }
 
-export function isPlatformDecoder(decoder: string | undefined): decoder is PlatformDecoder {
-  return decoder === "d3d11va-hevc" || decoder === "vaapi-hevc";
+export function isPlatformDecoder(decoder: string | VaapiDecoder | undefined): decoder is PlatformDecoder {
+  return decoder === "d3d11va-hevc" || typeof decoder === "object";
 }
 
-/** A render with it failed and succeeded on the CPU: the engine reads every original on the CPU from now on. */
 export function platformDecoderFailed(decoder: PlatformDecoder, error: unknown) {
-  if (failed) return;
-  failed = true;
-  logRender(() => `[media] gpu_decode_off decoder=${decoder.replace(/-hevc$/, "")} why=render_failed error="${logReason(error, 160).replace(/"/g, "'")}"`);
+  const key = typeof decoder === "string" ? decoder : decoder.device;
+  if (failed.has(key)) return;
+  failed.add(key);
+  logRender(() => `[media] gpu_decode_off decoder=${key.replace(/-hevc$/, "")} why=render_failed error="${logReason(error, 160).replace(/"/g, "'")}"`);
 }
 
 /** For tests: forget a failure and the decoders listed. */
 export function resetPlatformDecoder() {
-  failed = false;
+  failed.clear();
   hwaccels.clear();
 }

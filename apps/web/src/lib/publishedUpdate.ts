@@ -32,7 +32,7 @@ function newer(left: string, right: string) {
 function hasInstallers(release: Release, channel: ReleaseChannel, version: string) {
   const name = (channel === "early-access" ? "Scarlet-Early-Access-" : "Scarlet-") + version + "-";
   const required = ["macOS-Apple-Silicon.dmg", "macOS-Intel.dmg", "Windows-x64-Setup.exe"];
-  if (channel === "stable") required.push("Windows-x64.msi");
+  if (channel === "stable") required.push("Windows-x64.msi", "Ubuntu-24.04-amd64.deb", "Fedora-x86_64.rpm");
   return required.every(suffix => release.assets.some(asset => asset.name === name + suffix && asset.state === "uploaded" && asset.size > 0));
 }
 

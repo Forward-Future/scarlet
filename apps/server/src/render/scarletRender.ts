@@ -16,7 +16,7 @@ export const renderLog = R.renderLog;
 
 function hwaccel(opts: RenderOptions): R.HwAccel {
   const h = (opts as { hwaccel?: string }).hwaccel;
-  return h === "none" || h === "nvenc" || h === "qsv" || h === "amf" || h === "videotoolbox" ? h : "auto";
+  return h === "none" || h === "nvenc" || h === "qsv" || h === "amf" || h === "vaapi" || h === "videotoolbox" ? h : "auto";
 }
 
 function rangeSources(timeline: Timeline, range?: TimeRange): Set<string> {

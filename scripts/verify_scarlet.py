@@ -17,7 +17,15 @@ TARGETS = {
     "windows-x86_64-nsis": "Windows-x64-Setup.exe",
     "windows-x86_64-msi": "Windows-x64.msi",
     "linux-x86_64-deb": "Ubuntu-24.04-amd64.deb",
+    "linux-x86_64-rpm": "Fedora-x86_64.rpm",
 }
+
+
+def expected_assets(version):
+    names = {f"Scarlet-{version}-{suffix}": target for target, suffix in TARGETS.items()}
+    for chip in ("Apple-Silicon", "Intel"):
+        names[f"Scarlet-{version}-macOS-{chip}.dmg"] = None
+    return names
 
 
 def check(ok, message):
@@ -46,9 +54,7 @@ def verify(root, release, sha):
     feed = json.loads(raw)
     check(feed["version"] == version and set(feed["platforms"]) == set(TARGETS), "Feed mismatch")
     check(assets["latest.json"]["digest"] == "sha256:" + sha256(raw).hexdigest(), "Feed digest")
-    names = {f"Scarlet-{version}-{suffix}": target for target, suffix in TARGETS.items()}
-    for chip in ("Apple-Silicon", "Intel"):
-        names[f"Scarlet-{version}-macOS-{chip}.dmg"] = None
+    names = expected_assets(version)
     check(set(assets) == set(names) | {"latest.json"}, "Unexpected asset list")
 
     def download(name):
