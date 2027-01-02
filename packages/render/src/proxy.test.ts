@@ -344,7 +344,7 @@ it("keeps HEVC hardware decode when encoding falls back to libx264", async () =>
     fps: 30, hasVideo: true, videoCodec: "hevc", duration: 5, width: 3840, height: 2160,
   } as probe.ProbeResult);
   vi.spyOn(encoder, "resolveEncoding").mockResolvedValue(encoder.softwareEncoder("preview"));
-  const decodeSpy = vi.spyOn(platformDecode, "platformDecoder").mockResolvedValue("vaapi-hevc");
+  const decodeSpy = vi.spyOn(platformDecode, "platformDecoder").mockResolvedValue({ device: "/dev/dri/renderD128", remaining: [] });
   const run = vi.spyOn(exec, "runFfmpeg").mockResolvedValue({ stderr: "" });
   try {
     const result = await makeProxy("camera.mp4", "copy.mp4", { height: 540, hwaccel: "auto" });
@@ -369,7 +369,7 @@ it("honors software hwaccel settings by skipping HEVC hardware decode", async ()
     fps: 30, hasVideo: true, videoCodec: "hevc", duration: 5, width: 3840, height: 2160,
   } as probe.ProbeResult);
   vi.spyOn(encoder, "resolveEncoding").mockResolvedValue(encoder.softwareEncoder("preview"));
-  const decodeSpy = vi.spyOn(platformDecode, "platformDecoder").mockResolvedValue("vaapi-hevc");
+  const decodeSpy = vi.spyOn(platformDecode, "platformDecoder").mockResolvedValue({ device: "/dev/dri/renderD128", remaining: [] });
   const run = vi.spyOn(exec, "runFfmpeg").mockResolvedValue({ stderr: "" });
   try {
     for (const hwaccel of ["none", undefined] as const) {
@@ -389,7 +389,7 @@ it("falls back to CPU decode and disables the chip decoder when VA-API HEVC deco
     fps: 30, hasVideo: true, videoCodec: "hevc", duration: 5, width: 3840, height: 2160,
   } as probe.ProbeResult);
   vi.spyOn(encoder, "resolveEncoding").mockResolvedValue(encoder.softwareEncoder("preview"));
-  const decodeSpy = vi.spyOn(platformDecode, "platformDecoder").mockResolvedValue("vaapi-hevc");
+  const decodeSpy = vi.spyOn(platformDecode, "platformDecoder").mockResolvedValue({ device: "/dev/dri/renderD128", remaining: [] });
   const fallbacks: string[] = [];
   const run = vi.spyOn(exec, "runFfmpeg")
     .mockRejectedValueOnce(new exec.FfmpegError("vaapi decode failed", "ffmpeg", ["-hwaccel", "vaapi"], 1, "vaapi decode failed"))
@@ -410,10 +410,53 @@ it("falls back to CPU decode and disables the chip decoder when VA-API HEVC deco
     expect(await platformDecode.platformDecoder(undefined, "linux", () => true, async () => new Set(["vaapi"]))).toBeUndefined();
 
     // If the CPU libx264 retry also fails, reject immediately without looping.
-    vi.spyOn(platformDecode, "platformDecoder").mockResolvedValue("vaapi-hevc");
+    vi.spyOn(platformDecode, "platformDecoder").mockResolvedValue({ device: "/dev/dri/renderD128", remaining: [] });
     run.mockReset().mockRejectedValue(new exec.FfmpegError("broken stream", "ffmpeg", [], 1, "broken stream"));
     await expect(makeProxy("camera.mp4", "copy.mp4", { height: 540, hwaccel: "auto" })).rejects.toThrow("broken stream");
     expect(run).toHaveBeenCalledTimes(2);
+  } finally {
+    platformDecode.resetPlatformDecoder();
+    vi.restoreAllMocks();
+  }
+});
+
+it("uses the next VA-API encoder when the first device can't open and uploads preview frames to that device", async () => {
+  const devices = ["/dev/dri/renderD128", "/dev/dri/renderD129"];
+  vi.spyOn(platformDecode, "vaapiDevices").mockReturnValue(devices);
+  vi.spyOn(probe, "probeMedia").mockResolvedValue({
+    fps: 30, hasVideo: true, videoCodec: "h264", duration: 5, width: 1920, height: 1080,
+  } as probe.ProbeResult);
+  vi.spyOn(exec, "ffmpegEncoders").mockResolvedValue(new Set(["h264_vaapi"]));
+  const capture = vi.spyOn(exec, "runCapture").mockRejectedValueOnce(new Error("permission denied"))
+    .mockResolvedValue({ stdout: Buffer.alloc(0), stderr: "" });
+  const run = vi.spyOn(exec, "runFfmpeg").mockResolvedValue({ stderr: "" });
+  try {
+    const result = await makeProxy("camera.mp4", "copy.mp4", { height: 540, hwaccel: "vaapi", ffmpegPath: "test-vaapi" });
+    expect(capture.mock.calls.map(([, args]) => args[args.indexOf("-vaapi_device") + 1])).toEqual(devices);
+    const args = run.mock.calls[0]![0];
+    expect(result.encoder).toBe("h264_vaapi");
+    expect(args[args.indexOf("-vaapi_device") + 1]).toBe(devices[1]);
+    expect(args[args.indexOf("-vf") + 1]).toMatch(/format=nv12,hwupload$/);
+    expect(args).not.toContain("-pix_fmt");
+  } finally { vi.restoreAllMocks(); }
+});
+
+it("tries a second HEVC decoder before the CPU and remembers only the failed device", async () => {
+  const devices = ["/dev/dri/renderD128", "/dev/dri/renderD129"];
+  vi.spyOn(probe, "probeMedia").mockResolvedValue({
+    fps: 30, hasVideo: true, videoCodec: "hevc", duration: 5, width: 3840, height: 2160,
+  } as probe.ProbeResult);
+  vi.spyOn(encoder, "resolveEncoding").mockResolvedValue(encoder.softwareEncoder("preview"));
+  vi.spyOn(platformDecode, "platformDecoder").mockImplementation(async () => platformDecode.nextVaapiDecoder(devices));
+  const run = vi.spyOn(exec, "runFfmpeg")
+    .mockRejectedValueOnce(new exec.FfmpegError("cannot open device", "ffmpeg", [], 1, "cannot open device"))
+    .mockResolvedValue({ stderr: "" });
+  try {
+    for (const output of ["first.mp4", "second.mp4"]) {
+      const result = await makeProxy("camera.mp4", output, { height: 540, hwaccel: "auto" });
+      expect(result.warnings.join(" ")).not.toContain("decoded on the CPU");
+    }
+    expect(run.mock.calls.map(([args]) => args[args.indexOf("-hwaccel_device") + 1])).toEqual([...devices, devices[1]]);
   } finally {
     platformDecode.resetPlatformDecoder();
     vi.restoreAllMocks();

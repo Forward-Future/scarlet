@@ -81,7 +81,7 @@ test("Ubuntu first-install instructions check the signed bytes, filename and ver
   const version = "0.2.0";
   const deb = `Scarlet-${version}-Ubuntu-24.04-amd64.deb`;
   const signed = (file, release) => {
-    run(["-S", "-s", "fixture.key", "-m", deb, "-t", `timestamp:1\tfile:${file}\tversion:${release}`]);
+    run(["-S", "-s", "fixture.key", "-m", deb, "-x", deb + ".minisig", "-t", `timestamp:1\tfile:${file}\tversion:${release}`]);
     const signature = readFileSync(join(cwd, deb + ".minisig")).toString("base64");
     writeFileSync(join(cwd, "latest.json"), JSON.stringify({ version, platforms: { "linux-x86_64-deb": { signature } } }));
   };
@@ -123,7 +123,7 @@ test("Fedora first-install instructions check the signed bytes, filename and ver
   const version = "0.2.0";
   const rpm = `Scarlet-${version}-Fedora-x86_64.rpm`;
   const signed = (file, release) => {
-    run(["-S", "-s", "fixture.key", "-m", rpm, "-t", `timestamp:1\tfile:${file}\tversion:${release}`]);
+    run(["-S", "-s", "fixture.key", "-m", rpm, "-x", rpm + ".minisig", "-t", `timestamp:1\tfile:${file}\tversion:${release}`]);
     const signature = readFileSync(join(cwd, rpm + ".minisig")).toString("base64");
     writeFileSync(join(cwd, "latest.json"), JSON.stringify({ version, platforms: { "linux-x86_64-rpm": { signature } } }));
   };

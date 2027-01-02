@@ -102,7 +102,7 @@ describe("a section FFmpeg draws", () => {
     const { project, timeline } = edit(name);
     Object.assign(timeline.tracks[0]!.clips[0]!, change);
     project.media[0] = { ...project.media[0]!, originalPlaybackType: 'video/mp4; codecs="hvc1.1.6.L93.B0"' };
-    const built = await buildFilterGraph(project, timeline, { start: 0, end: .5 }, { mediaRoot: dir, pictureOnly: true, decoder: "vaapi-hevc" });
+    const built = await buildFilterGraph(project, timeline, { start: 0, end: .5 }, { mediaRoot: dir, pictureOnly: true, decoder: { device: "/dev/dri/renderD128", remaining: [] } });
     try {
       const at = built.args.indexOf("-hwaccel"), args = [...built.args.slice(0, at), ...built.args.slice(at + 4)], file = args.indexOf("-i") + 1;
       expect(built.args.slice(at, at + 3)).toEqual(["-hwaccel", "vaapi", "-hwaccel_device"]);

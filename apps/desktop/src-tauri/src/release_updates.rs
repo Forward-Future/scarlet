@@ -1,6 +1,6 @@
 //! Updates for an installed release: Scarlet checks the release manifest it was built with, downloads a newer
 //! release in the background, verifies its signature and offers to restart into it. Quitting installs it silently on
-//! macOS; on Windows and Ubuntu, where installing shows an installer or password prompt, only Restart to update
+//! macOS; on Windows and Linux, where installing shows an installer or password prompt, only Restart to update
 //! installs it.
 //!
 //! Only a release build has a manifest to check: CI writes `plugins.updater` (the manifest's address and the public
@@ -47,19 +47,38 @@ enum LinuxPackageManager {
 
 impl LinuxPackageManager {
     fn detect() -> Option<Self> {
-        Self::detect_from(
+        if !cfg!(target_os = "linux") {
+            return None;
+        }
+        // A Fedora machine can have apt installed too. Ask who owns the installed executable
+        // before choosing both the download and the installer. Avoid spawning tools on each poll.
+        static MANAGER: std::sync::OnceLock<Option<LinuxPackageManager>> = std::sync::OnceLock::new();
+        *MANAGER.get_or_init(|| Self::detect_from(
             Path::new(LINUX_APT).exists(),
             Path::new(LINUX_DNF5).exists() || Path::new(LINUX_DNF).exists(),
-        )
+            |manager| {
+                let (program, flag) = match manager {
+                    Self::Apt => ("/usr/bin/dpkg-query", "-S"),
+                    Self::Dnf => ("/usr/bin/rpm", "-qf"),
+                };
+                std::process::Command::new(program)
+                    .args([flag, LINUX_INSTALLED_EXE])
+                    .output()
+                    .is_ok_and(|out| out.status.success())
+            },
+        ))
     }
 
-    fn detect_from(has_apt: bool, has_dnf: bool) -> Option<Self> {
-        if has_apt {
-            Some(Self::Apt)
-        } else if has_dnf {
-            Some(Self::Dnf)
-        } else {
-            None
+    fn detect_from(has_apt: bool, has_dnf: bool, owns: impl Fn(Self) -> bool) -> Option<Self> {
+        match (has_apt, has_dnf) {
+            (true, false) => Some(Self::Apt),
+            (false, true) => Some(Self::Dnf),
+            (true, true) => match (owns(Self::Apt), owns(Self::Dnf)) {
+                (true, false) => Some(Self::Apt),
+                (false, true) => Some(Self::Dnf),
+                _ => None,
+            },
+            (false, false) => None,
         }
     }
 
@@ -116,8 +135,9 @@ fn stall_limits(idle: Duration) -> OnBeforeRequest {
 fn updater(app: &AppHandle) -> tauri_plugin_updater::Result<Updater> {
     let builder = app.updater_builder();
     let builder = if cfg!(target_os = "linux") {
-        let target = LinuxPackageManager::detect().unwrap_or(LinuxPackageManager::Apt).target();
-        builder.target(target)
+        let manager = LinuxPackageManager::detect()
+            .ok_or_else(|| std::io::Error::other("Cannot identify the Linux package that installed Scarlet"))?;
+        builder.target(manager.target())
     } else {
         builder
     };
@@ -792,12 +812,24 @@ mod tests {
         assert!(LINUX_INSTALL.contains("/usr/bin/dnf5 install -y"));
         assert!(linux_install(LinuxPackageManager::Apt, b"<html>not a package</html>", "").unwrap_err().contains("isn't a Debian package"));
         assert!(linux_install(LinuxPackageManager::Dnf, b"<html>not a package</html>", "").unwrap_err().contains("isn't an RPM package"));
-        assert_eq!(LinuxPackageManager::detect_from(true, false), Some(LinuxPackageManager::Apt));
-        assert_eq!(LinuxPackageManager::detect_from(false, true), Some(LinuxPackageManager::Dnf));
-        assert_eq!(LinuxPackageManager::detect_from(false, false), None);
+        assert_eq!(LinuxPackageManager::detect_from(true, false, |_| unreachable!()), Some(LinuxPackageManager::Apt));
+        assert_eq!(LinuxPackageManager::detect_from(false, true, |_| unreachable!()), Some(LinuxPackageManager::Dnf));
+        assert_eq!(LinuxPackageManager::detect_from(false, false, |_| unreachable!()), None);
         assert!(LinuxPackageManager::Apt.matches_magic(b"!<arch>\ndebian-binary\n"));
         assert!(LinuxPackageManager::Dnf.matches_magic(&[0xED, 0xAB, 0xEE, 0xDB, 0x03, 0x00]));
         assert!(!LinuxPackageManager::Dnf.matches_magic(b"!<arch>\ndebian-binary\n"));
+    }
+
+    #[test]
+    fn two_package_managers_use_the_owner_of_scarlet_or_leave_updates_to_the_system() {
+        use LinuxPackageManager::{self as Manager, Apt, Dnf};
+        for owner in [Apt, Dnf] {
+            let installed = Manager::detect_from(true, true, |candidate| candidate == owner);
+            assert_eq!(installed, Some(owner));
+            assert_eq!(installed.unwrap().target().ends_with("-rpm"), owner == Dnf);
+        }
+        assert_eq!(Manager::detect_from(true, true, |_| true), None);
+        assert_eq!(Manager::detect_from(true, true, |_| false), None);
     }
 
     /// Ubuntu's install script compares this with what `sha256sum` prints, so its form matters as much as its value.

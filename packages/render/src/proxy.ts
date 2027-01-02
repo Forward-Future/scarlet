@@ -13,7 +13,7 @@ import { renderBatch } from "./segmentUtils.js";
 import { seekInput } from "./matroskaSeek.js";
 import { CUDA_FRAMES_INPUT, PRORES_INPUT, VIDEOTOOLBOX_INPUT, webmAlphaInput } from "./mediaInput.js";
 import { cudaDecodes, cudaFailedOn } from "./cudaDecode.js";
-import { platformDecodeArgs, platformDecoder, platformDecoderFailed, type PlatformDecoder } from "./platformDecode.js";
+import { nextVaapiDecoder, type VaapiDecoder, platformDecodeArgs, platformDecoder, platformDecoderFailed, type PlatformDecoder } from "./platformDecode.js";
 import { NO_INDEX, OWN_CLOCK, PICTURE_EDGE, declaredRate, fromMoment, heldFrames, isSetRate, onScreenSeek, opensWithin, promisesRate, standsStill } from "./pictureSeek.js";
 import { probeMedia, storedAsShown, unnamedMatrix, type FfprobeOutput, type ProbeResult } from "./probe.js";
 import { toneMapFilters, type PictureColor } from "./hdr.js";
@@ -219,7 +219,7 @@ export async function makeProxy(input: string, output: string, opts: ProxyOption
   return result;
 }
 
-async function encodeProxy(input: string, output: string, opts: ProxyOptions, hardwareDecode: boolean): Promise<ProxyResult> {
+async function encodeProxy(input: string, output: string, opts: ProxyOptions, hardwareDecode: boolean, retryDecoder?: VaapiDecoder): Promise<ProxyResult> {
   // The chip got stuck a moment ago. Read on the CPU from the start, as `renderRange` does.
   if (performance.now() < chipWatch.restUntil) hardwareDecode = false;
   const probe = await probeMedia(input, { ffprobePath: opts.ffprobePath, signal: opts.signal });
@@ -238,7 +238,7 @@ async function encodeProxy(input: string, output: string, opts: ProxyOptions, ha
   // Allow VA-API / D3D11VA HEVC decoding even when encoding falls back to libx264,
   // while honoring an explicit (or default) software setting (`hwaccel: "none"`).
   const chip = !alphaProxy && hasVideo && hardwareDecode && probe.videoCodec === "hevc" && hardwarePolicy !== "none"
-    ? await platformDecoder(opts.ffmpegPath) : undefined;
+    ? retryDecoder ?? await platformDecoder(opts.ffmpegPath) : undefined;
   // FFmpeg turns RGB into BT.601 by itself, and says nothing of it.
   const fromRgb = !probe.color?.hdr && /rgb|bgr|gbr|pal8/.test(probe.pixFmt ?? "")
     ? ["format=gbrp", "scale=out_color_matrix=bt709:out_range=tv", "format=yuv420p", bt709Label(probe.color)] : [];
@@ -275,10 +275,11 @@ async function encodeProxy(input: string, output: string, opts: ProxyOptions, ha
     // The decoder or scale filter can reject this stream even though the encoder works. Completed
     // checkpoints have the same codec and clock, so this retry picks up at the failed part.
     if (video?.input.includes("-hwaccel")) {
-      opts.onFallback?.("decode");
-      const result = await encodeProxy(input, output, opts, false);
+      const next = typeof chip === "object" && video.input.includes("vaapi") ? nextVaapiDecoder(chip.remaining) : undefined;
+      if (!next) opts.onFallback?.("decode");
+      const result = await encodeProxy(input, output, opts, !!next, next);
       if (result.encoder === encoder) {
-        warnings.push(`The accelerated input failed (${failureReason(error)}); decoded on the CPU and encoded with ${encoder}.`);
+        if (!next) warnings.push(`The accelerated input failed (${failureReason(error)}); decoded on the CPU and encoded with ${encoder}.`);
         // The same encoder worked once the CPU decoded: CUDA can't read this format, so its other reads skip it too.
         if (video.input.includes("cuda")) cudaFailedOn(probe, error);
         else if (chip && video.input.some(arg => arg === "d3d11va" || arg === "vaapi")) platformDecoderFailed(chip, error);
@@ -421,7 +422,7 @@ async function encodeProxy(input: string, output: string, opts: ProxyOptions, ha
         // A busy device may still accept one session. All writers have closed and published
         // parts survive the retry, just as they do when an interrupted import resumes.
         if (parallel > 1 && error instanceof FfmpegError && !opts.signal?.aborted) {
-          const result = await encodeProxy(input, output, { ...opts, checkpointConcurrency: 1 }, hardwareDecode);
+          const result = await encodeProxy(input, output, { ...opts, checkpointConcurrency: 1 }, hardwareDecode, retryDecoder);
           result.warnings.unshift(`Could not cache multiple sections at once (${failureReason(error)}); continued one at a time.`);
           return result;
         }

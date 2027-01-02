@@ -16,7 +16,7 @@ import { gradedCameraCut } from "./nativePlan.js";
 import { nativeMovie } from "./nativeMovie.js";
 import { hdrEncoder } from "./hdrExport.js";
 import { setMp4AmbientViewing } from "./joinMovies.js";
-import { isPlatformDecoder, platformDecoder, platformDecoderFailed } from "./platformDecode.js";
+import { isPlatformDecoder, nextVaapiDecoder, platformDecoder, platformDecoderFailed, type VaapiDecoder } from "./platformDecode.js";
 import { directDevice, encodeDirectPicture } from "./directPicture.js";
 import type { ProbeResult } from "./probe.js";
 
@@ -77,6 +77,8 @@ export interface RenderOptions extends FontOptions {
   videoEncoder?: VideoEncoder;
   /** Read originals with the software decoder and scaler. Encoding may still use hardware. */
   softwareDecode?: boolean;
+  /** Remaining Linux devices on a retry of this section. */
+  retryDecoder?: VaapiDecoder;
   /** The editor is waiting on this range to play: a high-core Mac decodes it on the CPU while it has room (`timelinePreviewDecoder`). */
   editorWaiting?: boolean;
   /** Retry without skipping lower layers when a recording did not supply every expected picture. */
@@ -230,7 +232,7 @@ export async function renderRange(
   if (encoder === "h264_nvenc" && !exporting) decoder = "cuda";
   if (appleDecoder) decoder = appleDecoder;
   // Elsewhere a preview reads HEVC originals with the graphics chip's own decoder, unless hardware is turned off.
-  if (!decoder && !exporting && !opts.softwareDecode && opts.hwaccel !== "none") decoder = await platformDecoder(opts.ffmpegPath);
+  if (!decoder && !exporting && !opts.softwareDecode && opts.hwaccel !== "none") decoder = opts.retryDecoder ?? await platformDecoder(opts.ffmpegPath);
   // Trim [aout] by exact sample count rather than duration: when an adelay clip is input 0 of amix,
   // its leading silence carries AV_NOPTS_VALUE PTS, which makes atrim=duration stop at the delay boundary.
   const splitEnd = opts.splits?.length ? Math.max(...opts.splits.map(s => sampleCount(snapped.start, s.range.end, settings.sampleRate))) : 0;
@@ -364,7 +366,8 @@ export async function renderRange(
       // A rejected filter can also leave a hardware encoder with no first frame. Retry the
       // compositor above before treating that secondary diagnostic as a device failure.
       if (hardwareEncoderFailure(error, encoder) || !args.includes("-hwaccel")) throw error;
-      const fallback = await retryWith({ softwareDecode: true },
+      const next = typeof decoder === "object" && nextVaapiDecoder(decoder.remaining);
+      const fallback = next ? await retryWith({ retryDecoder: next }) : await retryWith({ softwareDecode: true },
         `Hardware decoding was unavailable for this range (${failureReason(error)}); used software decoding.`);
       if (isPlatformDecoder(decoder)) platformDecoderFailed(decoder, error);
       return fallback;

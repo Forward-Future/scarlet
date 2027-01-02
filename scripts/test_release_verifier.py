@@ -7,12 +7,14 @@ import plistlib
 import struct
 import subprocess
 import tarfile
+import tempfile
 import unittest
 from unittest.mock import patch
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
+import install_studio
 import verify_scarlet
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -53,6 +55,33 @@ def make_darwin_tar_gz(sha: str, version: str) -> bytes:
 
 
 class ReleaseVerifierTests(unittest.TestCase):
+    def test_verifier_upgrade_preserves_the_local_launcher_and_refuses_active_work(self):
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.object(install_studio, "ROOT", Path(folder)),
+            patch.object(install_studio, "DEPLOY", REPO_ROOT),
+            patch.object(install_studio, "git", return_value="same"),
+            patch.object(install_studio, "load", return_value={}) as journal,
+            patch.object(install_studio.subprocess, "run") as launch,
+        ):
+            installed = Path(folder) / "verify_scarlet.py"
+            installed.write_text("old")
+            worker = Path(folder) / "release_queue.py"
+            worker.write_text("local")
+            launch.return_value.returncode = 0
+            with self.assertRaisesRegex(SystemExit, "Stop the idle"):
+                install_studio.upgrade_verifier()
+            launch.return_value.returncode = 1
+            journal.return_value = {"active": {"revision": "earlier"}}
+            with self.assertRaisesRegex(SystemExit, "current release"):
+                install_studio.upgrade_verifier()
+            self.assertEqual(installed.read_text(), "old")
+            journal.return_value = {}
+            install_studio.upgrade_verifier()
+            self.assertEqual(installed.read_bytes(), Path(verify_scarlet.__file__).read_bytes())
+            self.assertEqual(worker.read_text(), "local")
+            self.assertTrue(all(c.args[0][:2] == ["launchctl", "print"] for c in launch.call_args_list))
+
     def test_verifier_matches_updater_publisher_and_signing_workflow(self):
         script = (
             "import { updatePlatforms } from './.github/scripts/prepare-desktop-updates.mjs';"
